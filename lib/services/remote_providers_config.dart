@@ -38,10 +38,7 @@ class RemoteProvidersConfig {
     'callistanise.com',
     'peytonepre.com',
     'smoothpre.com',
-    'vidhidevip.com',
-    'vidhideplus.com',
-    'bingezove.com',
-    'niikaplayerr.com',
+    'dhtpre.com',
   ];
 
   static const List<String> defaultStreamWishMirrors = [

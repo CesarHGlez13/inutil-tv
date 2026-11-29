@@ -718,8 +718,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       // Penalizar el servidor actual para que futuras películas lo eviten
       if (_current >= 0 && _current < _activePlayables.length) {
-        StreamHostHealth.instance
-            .recordStallOrTimeout(_activePlayables[_current].url);
+        final failedUrl = _activePlayables[_current].url;
+        StreamHostHealth.instance.recordStallOrTimeout(failedUrl);
+        DeadStreamRegistry.instance.recordDead(failedUrl);
       }
 
       // Conservar el segundo exacto donde se pausó la película o episodio
@@ -784,8 +785,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     _stallTimer?.cancel();
     _rebufferTimer?.cancel();
     if (_current >= 0 && _current < _activePlayables.length) {
-      StreamHostHealth.instance
-          .recordStallOrTimeout(_activePlayables[_current].url);
+      final failedUrl = _activePlayables[_current].url;
+      StreamHostHealth.instance.recordStallOrTimeout(failedUrl);
+      DeadStreamRegistry.instance.recordDead(failedUrl);
     }
     final next = _nextUntried();
     if (next != null) {

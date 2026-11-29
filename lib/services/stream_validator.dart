@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/models.dart';
 import 'network_config_service.dart';
 
 /// Resultado granular de la validación de un enlace de video:
@@ -187,6 +191,108 @@ class StreamHostHealth {
   void resetForTest() {
     _byHost.clear();
     _byServer.clear();
+  }
+}
+
+/// Registro persistente de URLs de streams caídos (TTL 12 h) para evitar
+/// reintentar enlaces muertos en TV en Vivo y VOD mientras existan respaldos.
+class DeadStreamRegistry {
+  DeadStreamRegistry._();
+  static final DeadStreamRegistry instance = DeadStreamRegistry._();
+
+  static const String _prefsKey = 'inutiltv_dead_streams_v1';
+  static const Duration ttl = Duration(hours: 12);
+  static const int _maxEntries = 250;
+
+  final Map<String, int> _deadAtMs = {};
+  bool _loaded = false;
+
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final cutoff = DateTime.now().subtract(ttl).millisecondsSinceEpoch;
+          decoded.forEach((k, v) {
+            final ts = (v as num?)?.toInt() ?? 0;
+            if (k is String && k.isNotEmpty && ts >= cutoff) {
+              _deadAtMs[k] = ts;
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  bool isDead(String url, {DateTime? now}) {
+    final ts = _deadAtMs[url];
+    if (ts == null) return false;
+    final cutoff = (now ?? DateTime.now()).subtract(ttl).millisecondsSinceEpoch;
+    if (ts < cutoff) {
+      _deadAtMs.remove(url);
+      return false;
+    }
+    return true;
+  }
+
+  void recordDead(String url, {DateTime? now}) {
+    if (!url.startsWith('http')) return;
+    if (url.contains('://127.0.0.1') || url.contains('://localhost')) return;
+    _deadAtMs[url] = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    unawaited(_persist());
+  }
+
+  void recordAlive(String url) {
+    if (_deadAtMs.remove(url) != null) {
+      unawaited(_persist());
+    }
+  }
+
+  /// Reordena [sources] poniendo primero las URLs vivas/no marcadas y al final
+  /// (o eliminándolas si [dropDeadIfHealthyExists] es true) las caídas.
+  List<StreamSource> orderHealthyFirst(
+    List<StreamSource> sources, {
+    bool dropDeadIfHealthyExists = false,
+    DateTime? now,
+  }) {
+    if (sources.isEmpty) return sources;
+    final healthy = <StreamSource>[];
+    final dead = <StreamSource>[];
+    for (final s in sources) {
+      if (isDead(s.url, now: now)) {
+        dead.add(s);
+      } else {
+        healthy.add(s);
+      }
+    }
+    if (dead.isEmpty) return sources;
+    if (dropDeadIfHealthyExists && healthy.isNotEmpty) return healthy;
+    return [...healthy, ...dead];
+  }
+
+  Future<void> _persist() async {
+    try {
+      final cutoff = DateTime.now().subtract(ttl).millisecondsSinceEpoch;
+      _deadAtMs.removeWhere((_, ts) => ts < cutoff);
+      if (_deadAtMs.length > _maxEntries) {
+        final sorted = _deadAtMs.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+        _deadAtMs
+          ..clear()
+          ..addEntries(sorted.take(_maxEntries));
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsKey, jsonEncode(_deadAtMs));
+    } catch (_) {}
+  }
+
+  void resetForTest() {
+    _deadAtMs.clear();
+    _loaded = false;
   }
 }
 

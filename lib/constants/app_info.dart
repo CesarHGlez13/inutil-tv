@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.59';
+  static const String appVersion = '3.3.60';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,9 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Validación y reparación automática de canales de TV, películas, series y anime caídos: reemplaza señales sin respuesta por respaldos vivos en segundos',
+    'Catálogo de TV en Vivo depurado con más de 1,130 canales verificados, salto automático ante cortes o congelamientos y ocultamiento de títulos rotos',
+    'Aislamiento estricto por cuenta en el mismo dispositivo: métricas, resumen anual y registro diario separados por usuario y sin bloqueos falsos al cambiar de equipo',
     'Vinculación de Smart TV por código QR reparada para cuentas iniciadas con Google y nuevo botón para recargar el QR con cuenta regresiva',
     'Audio en Español Latino siempre prioritario en series y episodios consecutivos: ya no brinca a inglés al avanzar al siguiente capítulo',
     'Control remoto desde el celular preciso e instantáneo en cualquier Wi‑Fi de casa, sin movimientos fantasma hacia la derecha',

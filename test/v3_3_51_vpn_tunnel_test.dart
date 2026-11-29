@@ -278,7 +278,7 @@ void main() {
     expect(net.mpvProxyUrl, isNull);
   });
 
-  group('v3.3.59 — Changelog y versión sincronizados', () {
+  group('v3.3.60 — Changelog y versión sincronizados', () {
     const forbiddenTerms = [
       'pelisflix',
       'jkanime',
@@ -311,14 +311,14 @@ void main() {
           RegExp(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)', multiLine: true)
               .firstMatch(pubspec);
       expect(match, isNotNull);
-      expect(match!.group(1), '3.3.59');
-      expect(match.group(2), '108');
-      expect(AppInfo.appVersion, '3.3.59');
+      expect(match!.group(1), '3.3.60');
+      expect(match.group(2), '109');
+      expect(AppInfo.appVersion, '3.3.60');
 
       final full = File('CHANGELOG.md').readAsStringSync();
-      final start = full.indexOf('## 3.3.59');
+      final start = full.indexOf('## 3.3.60');
       expect(start, greaterThan(0));
-      final end = full.indexOf('## 3.3.58', start);
+      final end = full.indexOf('## 3.3.59', start);
       expect(end, greaterThan(start));
       final entry = full.substring(start, end).toLowerCase();
       final highlights = AppInfo.whatsNewHighlights.join('\n').toLowerCase();

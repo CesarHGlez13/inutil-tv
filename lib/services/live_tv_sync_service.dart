@@ -54,6 +54,7 @@ class LiveTvSyncService {
     List<Channel> baseChannels, {
     bool forceRefresh = false,
   }) async {
+    await DeadStreamRegistry.instance.load();
     try {
       final prefs = await SharedPreferences.getInstance();
       final lastTs = prefs.getInt(_kTimestampKey) ?? 0;
@@ -83,22 +84,137 @@ class LiveTvSyncService {
         }
       }
 
-      if (extra.isEmpty) return baseChannels;
       return mergeChannels(baseChannels, extra);
     } catch (e) {
       debugPrint('[LiveTvSyncService] Sync error: $e');
-      return baseChannels;
+      return mergeChannels(baseChannels, const []);
     }
+  }
+
+  /// Valida las fuentes actuales de [channel] y, si todas están caídas, busca
+  /// una señal viva de reemplazo en los respaldos remotos (TDTChannels / iptv-org / Free-TV).
+  /// Devuelve un [Channel] actualizado si cambió o reparó señales, o `null` si no hubo mejora.
+  Future<Channel?> repairChannel(
+    Channel channel, {
+    Future<StreamProbeResult> Function(String url, Map<String, String> headers)?
+        probe,
+    Future<List<Channel>> Function()? remoteBackupLoader,
+    DeadStreamRegistry? deadRegistry,
+  }) async {
+    final reg = deadRegistry ?? DeadStreamRegistry.instance;
+    await reg.load();
+    final doProbe = probe ??
+        (String url, Map<String, String> headers) => StreamValidator.probeUrl(
+              url,
+              headers: headers,
+              timeout: const Duration(seconds: 6),
+            );
+
+    final alive = <StreamSource>[];
+    final dead = <StreamSource>[];
+    for (final s in channel.sources) {
+      if (!s.url.startsWith('http')) continue;
+      final res = await doProbe(s.url, s.headers);
+      if (res.isValid) {
+        reg.recordAlive(s.url);
+        alive.add(s);
+      } else {
+        reg.recordDead(s.url);
+        dead.add(s);
+      }
+    }
+
+    if (alive.isNotEmpty) {
+      final changed = dead.isNotEmpty ||
+          alive.length != channel.sources.length ||
+          (channel.sources.isNotEmpty && alive.first.url != channel.sources.first.url);
+      return changed
+          ? Channel(
+              id: channel.id,
+              name: channel.name,
+              logo: channel.logo,
+              group: channel.group,
+              country: channel.country,
+              nsfw: channel.nsfw,
+              sources: alive,
+            )
+          : null;
+    }
+
+    // Todas las fuentes actuales fallaron: buscar en respaldos remotos por nombre.
+    final key = _channelKey(channel.name);
+    if (key.isEmpty) return null;
+    final backups = await (remoteBackupLoader ?? _getCachedOrFetchBackups)();
+    final existingUrls = channel.sources.map((s) => s.url).toSet();
+    final candidates = <StreamSource>[];
+    for (final b in backups) {
+      if (_channelKey(b.name) != key) continue;
+      for (final s in b.sources) {
+        if (s.url.startsWith('http') &&
+            !existingUrls.contains(s.url) &&
+            !reg.isDead(s.url)) {
+          candidates.add(s);
+          if (candidates.length >= 5) break;
+        }
+      }
+      if (candidates.length >= 5) break;
+    }
+
+    final repaired = <StreamSource>[];
+    for (final c in candidates) {
+      final res = await doProbe(c.url, c.headers);
+      if (res.isValid) {
+        reg.recordAlive(c.url);
+        repaired.add(StreamSource(
+          url: c.url,
+          quality: 'HD · Señal Reparada',
+          headers: c.headers,
+          server: c.server,
+        ));
+        if (repaired.length >= 2) break;
+      } else {
+        reg.recordDead(c.url);
+      }
+    }
+
+    if (repaired.isEmpty) return null;
+    return Channel(
+      id: channel.id,
+      name: channel.name,
+      logo: channel.logo,
+      group: channel.group,
+      country: channel.country,
+      nsfw: channel.nsfw,
+      sources: repaired,
+    );
+  }
+
+  Future<List<Channel>> _getCachedOrFetchBackups() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kCacheKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List;
+        final cached = decoded
+            .map((e) => Channel.fromJson((e as Map).cast<String, dynamic>()))
+            .toList();
+        if (cached.isNotEmpty) return cached;
+      }
+    } catch (_) {}
+    return _fetchRemoteBackups();
   }
 
   /// Fusiona [remoteChannels] sobre [baseChannels]:
   /// - Si el canal ya existe (mismo nombre normalizado), agrega sus URLs nuevas
-  ///   como fuentes de respaldo (`sources[]`, hasta 4 por canal) sin duplicar.
+  ///   como fuentes de respaldo (`sources[]`, hasta 4 vivas/no-marcadas) sin duplicar.
+  /// - Relega/descarta URLs marcadas caídas en [DeadStreamRegistry] cuando existen fuentes sanas.
   /// - Conserva el orden curado de los canales verificados en `baseChannels`.
   static List<Channel> mergeChannels(
     List<Channel> baseChannels,
-    List<Channel> remoteChannels,
-  ) {
+    List<Channel> remoteChannels, {
+    DeadStreamRegistry? deadRegistry,
+  }) {
+    final reg = deadRegistry ?? DeadStreamRegistry.instance;
     final byKey = <String, _MutableChannel>{};
     final order = <String>[];
 
@@ -106,10 +222,10 @@ class LiveTvSyncService {
       final k = _channelKey(ch.name);
       if (k.isEmpty) continue;
       if (!byKey.containsKey(k)) {
-        byKey[k] = _MutableChannel.from(ch);
+        byKey[k] = _MutableChannel.from(ch, reg);
         order.add(k);
       } else {
-        byKey[k]!.mergeFrom(ch);
+        byKey[k]!.mergeFrom(ch, reg);
       }
     }
 
@@ -119,11 +235,11 @@ class LiveTvSyncService {
       if (k.isEmpty) continue;
       final existing = byKey[k];
       if (existing != null) {
-        existing.mergeFrom(r);
+        existing.mergeFrom(r, reg);
       }
     }
 
-    return [for (final k in order) byKey[k]!.toChannel()];
+    return [for (final k in order) byKey[k]!.toChannel(reg)];
   }
 
   Future<List<Channel>> _fetchRemoteBackups() async {
@@ -289,23 +405,30 @@ class _MutableChannel {
     required this.seenUrls,
   });
 
-  factory _MutableChannel.from(Channel ch) => _MutableChannel(
-        id: ch.id,
-        name: ch.name,
-        logo: ch.logo,
-        group: ch.group,
-        country: ch.country,
-        sources: List.of(ch.sources),
-        seenUrls: ch.sources.map((s) => s.url).toSet(),
-      );
+  factory _MutableChannel.from(Channel ch, DeadStreamRegistry reg) {
+    final ordered = reg.orderHealthyFirst(ch.sources);
+    return _MutableChannel(
+      id: ch.id,
+      name: ch.name,
+      logo: ch.logo,
+      group: ch.group,
+      country: ch.country,
+      sources: List.of(ordered),
+      seenUrls: ordered.map((s) => s.url).toSet(),
+    );
+  }
 
-  void mergeFrom(Channel other) {
+  void mergeFrom(Channel other, DeadStreamRegistry reg) {
     if (logo.isEmpty && other.logo.isNotEmpty) {
       logo = other.logo;
     }
-    for (final s in other.sources) {
-      if (sources.length >= 4) break;
-      if (s.url.startsWith('http') && seenUrls.add(s.url)) {
+    final incoming = reg.orderHealthyFirst(other.sources);
+    for (final s in incoming) {
+      final healthyCount = sources.where((x) => !reg.isDead(x.url)).length;
+      if (healthyCount >= 4) break;
+      if (s.url.startsWith('http') &&
+          !reg.isDead(s.url) &&
+          seenUrls.add(s.url)) {
         sources.add(StreamSource(
           url: s.url,
           quality: 'HD · Señal ${sources.length + 1}',
@@ -316,12 +439,15 @@ class _MutableChannel {
     }
   }
 
-  Channel toChannel() => Channel(
+  Channel toChannel(DeadStreamRegistry reg) => Channel(
         id: id,
         name: name,
         logo: logo,
         group: group,
         country: country,
-        sources: sources,
+        sources: reg.orderHealthyFirst(
+          sources,
+          dropDeadIfHealthyExists: true,
+        ),
       );
 }

@@ -54,15 +54,15 @@ void main() {
         isSeries: true,
       );
 
-  group('v3.3.22 a v3.3.59 — pins de versión', () {
-    test('pubspec.yaml en 3.3.59+108', () {
-      expect(_pubspecVersion(), '3.3.59+108');
+  group('v3.3.22 a v3.3.60 — pins de versión', () {
+    test('pubspec.yaml en 3.3.60+109', () {
+      expect(_pubspecVersion(), '3.3.60+109');
     });
 
-    test('lib/constants/app_info.dart en 3.3.59', () {
+    test('lib/constants/app_info.dart en 3.3.60', () {
       expect(File('lib/constants/app_info.dart').readAsStringSync(),
-          contains("static const String appVersion = '3.3.59'"));
-      expect(AppInfo.appVersion, '3.3.59');
+          contains("static const String appVersion = '3.3.60'"));
+      expect(AppInfo.appVersion, '3.3.60');
     });
 
     test('CHANGELOG.md documenta versiones recientes', () {

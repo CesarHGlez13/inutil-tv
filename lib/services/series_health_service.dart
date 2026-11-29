@@ -97,8 +97,8 @@ class SeriesHealthService {
     return (providerBase * 0.4 + empirical * 0.6 + latencyBonus).clamp(0.0, 1.0);
   }
 
-  /// Filtra series rotas conocidas y mantiene el catálogo limpio y confiable.
-  List<VodItem> filterAndRankSeries(List<VodItem> items) {
+  /// Filtra títulos rotos conocidos (series o películas) y prioriza sanos.
+  List<VodItem> filterAndRankItems(List<VodItem> items) {
     if (items.isEmpty) return items;
     final clean = items.where((it) => !isKnownBroken(it.title)).toList();
     final pool = clean.isNotEmpty ? clean : List<VodItem>.of(items);
@@ -106,6 +106,10 @@ class SeriesHealthService {
     pool.sort((a, b) => healthScore(b).compareTo(healthScore(a)));
     return pool;
   }
+
+  /// Alias compatible para series.
+  List<VodItem> filterAndRankSeries(List<VodItem> items) =>
+      filterAndRankItems(items);
 
   Future<void> _persist() async {
     try {

@@ -103,7 +103,8 @@ class InutilTvWrappedSummary {
       return (
         emoji: '⚡',
         title: 'Función de Tarde',
-        subtitle: 'Las tardes son tu momento favorito para desconectar frente a la pantalla.',
+        subtitle:
+            'Las tardes son tu momento favorito para desconectar frente a la pantalla.',
       );
     }
     return (
@@ -165,17 +166,16 @@ class TvDailyTotals {
 }
 
 /// Motor de estadísticas anuales («Tu Año en InútilTV») portado desde Inútil Music,
-/// con respaldo automático en Firestore (`users/{uid}/data/tv_wrapped_<year>`).
+/// aislado por `uid` en `SharedPreferences` y respaldado en Firestore
+/// (`users/{uid}/data/tv_wrapped_<year>`) incluyendo `dailyCounters`.
 class InutilTvWrappedService {
   InutilTvWrappedService._();
   static final InutilTvWrappedService instance = InutilTvWrappedService._();
 
-  static const _prefsPrefix = 'inutiltv_wrapped_stats_v1_';
+  static const prefsPrefix = 'inutiltv_wrapped_stats_v1_';
+  static const dailyKeyPrefix = 'inutiltv_daily_usage_v1';
   static const _maxStoredTitles = 100;
-
-  /// Contabilidad diaria del store, clave aparte del bucket anual para no cambiar
-  /// la forma del documento `tv_wrapped_<año>` que ya lee la consola del relay.
-  static const _dailyKey = 'inutiltv_daily_usage_v1';
+  static const _maxStoredDays = 400;
   static const _dailyRetentionDays = 7;
 
   final Map<int, _TvYearBucket> _buckets = {};
@@ -187,10 +187,59 @@ class InutilTvWrappedService {
   /// telemetría diaria que sube al relay (`tvMinutes`/`tvSessions`/`tvOpens`).
   final Map<String, _TvDayUsage> _dailyUsage = {};
   bool _dailyHydrated = false;
+  String? _dailyHydratedKey;
+
+  String? _uidOverride;
+  DateTime Function() _clock = DateTime.now;
+
+  @visibleForTesting
+  set uidForTesting(String? uid) => _uidOverride = uid;
+
+  @visibleForTesting
+  set clockForTesting(DateTime Function()? clock) =>
+      _clock = clock ?? DateTime.now;
+
+  String _uidForScope() =>
+      (_uidOverride ?? InutilAuthService.instance.currentUser?.uid ?? '').trim();
+
+  /// Clave del cubo anual aislada por `uid`: `inutiltv_wrapped_stats_v1_<uid>_<año>`.
+  @visibleForTesting
+  String prefsKeyForYear(int year, {String? uid}) {
+    final cleanUid = (uid ?? _uidForScope()).trim();
+    if (cleanUid.isEmpty) return '$prefsPrefix$year';
+    return '$prefsPrefix${cleanUid}_$year';
+  }
+
+  /// Clave de contabilidad diaria aislada por `uid`: `inutiltv_daily_usage_v1_<uid>`.
+  @visibleForTesting
+  String dailyKeyForScope({String? uid}) {
+    final cleanUid = (uid ?? _uidForScope()).trim();
+    if (cleanUid.isEmpty) return dailyKeyPrefix;
+    return '${dailyKeyPrefix}_$cleanUid';
+  }
 
   bool get _canSyncCloud =>
       InutilAuthService.instance.currentUser?.idToken.isNotEmpty == true &&
       InutilAuthService.instance.isAccessAllowed;
+
+  /// Cambió la cuenta en este dispositivo (login, cambio de cuenta, logout).
+  /// Cancela timers pendientes, limpia los contadores en memoria de la cuenta
+  /// anterior y recarga el año + contabilidad diaria de la cuenta activa.
+  Future<void> onAccountSwitch() async {
+    _persistTimer?.cancel();
+    _cloudTimer?.cancel();
+    _persistTimer = null;
+    _cloudTimer = null;
+    _buckets.clear();
+    _dailyUsage.clear();
+    _dailyHydrated = false;
+    _dailyHydratedKey = null;
+    _lastCountedSessionKey = null;
+
+    if (_uidForScope().isEmpty) return;
+    await _loadBucket(_clock().year);
+    await _hydrateDaily();
+  }
 
   /// Registra segundos reales de visualización desde `PlayerScreen` o `TvScreen`.
   void recordWatchDelta({
@@ -203,7 +252,7 @@ class InutilTvWrappedService {
     final cleanId = id.trim();
     if (cleanId.isEmpty || deltaSeconds <= 0 || deltaSeconds > 120) return;
 
-    final now = DateTime.now();
+    final now = _clock();
     final bucket = _buckets.putIfAbsent(now.year, () => _TvYearBucket(now.year));
     bucket.totalSeconds += deltaSeconds;
     bucket.hourBuckets[now.hour] =
@@ -222,6 +271,19 @@ class InutilTvWrappedService {
       bucket.totalSessions += 1;
     }
 
+    final utcNow = now.toUtc();
+    final utcBucket = utcNow.year == now.year
+        ? bucket
+        : _buckets.putIfAbsent(utcNow.year, () => _TvYearBucket(utcNow.year));
+    final utcDayKey = _utcDayKey(utcNow);
+    final utcCounter = utcBucket.dayFor(utcDayKey);
+    utcCounter.seconds += deltaSeconds;
+    final alreadySeenInDaily =
+        _dailyUsage[utcDayKey]?.sessionIds.contains(cleanId) ?? false;
+    if (!alreadySeenInDaily && utcCounter.sessionIds.add(cleanId)) {
+      utcCounter.plays += 1;
+    }
+
     final prev = bucket.titles[cleanId];
     bucket.titles[cleanId] = TvWrappedTitleStat(
       id: cleanId,
@@ -235,7 +297,7 @@ class InutilTvWrappedService {
     // Contabilidad diaria (día calendario UTC, no local como `activeDays`): es la
     // fuente del reporte al relay. Se persiste enseguida porque en Android TV la
     // app la matan sin avisar y el cierre nunca llega a ocurrir.
-    unawaited(_noteDay(now.toUtc(), deltaSeconds: deltaSeconds, sessionId: cleanId));
+    unawaited(_noteDay(utcNow, deltaSeconds: deltaSeconds, sessionId: cleanId));
 
     _schedulePersist();
   }
@@ -244,7 +306,12 @@ class InutilTvWrappedService {
   /// sesión en el arranque en primer plano / `resumed`, que es el hook que ya
   /// existía; no se le agregaron timers ni polls a este servicio.
   void noteAppOpen() {
-    unawaited(_noteDay(DateTime.now().toUtc(), opens: 1));
+    final utcNow = _clock().toUtc();
+    final utcBucket =
+        _buckets.putIfAbsent(utcNow.year, () => _TvYearBucket(utcNow.year));
+    utcBucket.dayFor(_utcDayKey(utcNow)).opens += 1;
+    _schedulePersist();
+    unawaited(_noteDay(utcNow, opens: 1));
   }
 
   /// Totales acumulados por día calendario UTC (`YYYYMMDD`), ordenados del más
@@ -263,24 +330,34 @@ class InutilTvWrappedService {
     int opens = 0,
   }) async {
     final dayKey = _utcDayKey(utcNow);
+    final scopedKey = dailyKeyForScope();
+    if (_dailyHydratedKey != null && _dailyHydratedKey != scopedKey) {
+      _dailyUsage.clear();
+      _dailyHydrated = false;
+    }
     final day = _dailyUsage.putIfAbsent(dayKey, () => _TvDayUsage());
     day.seconds += deltaSeconds;
     if (sessionId != null && day.sessionIds.add(sessionId)) {
       day.sessions += 1;
     }
     day.opens += opens;
-    await _persistDaily();
+    await _persistDaily(scopedKey: scopedKey);
   }
 
   /// Carga del disco la contabilidad diaria que quedó pendiente tras un cierre sin
   /// reporte. Lo ya visto en esta sesión manda sobre lo del disco: el proceso actual
   /// es la fuente de sus propios contadores.
   Future<void> _hydrateDaily() async {
-    if (_dailyHydrated) return;
+    final scopedKey = dailyKeyForScope();
+    if (_dailyHydrated && _dailyHydratedKey == scopedKey) return;
+    if (_dailyHydratedKey != null && _dailyHydratedKey != scopedKey) {
+      _dailyUsage.clear();
+    }
     _dailyHydrated = true;
+    _dailyHydratedKey = scopedKey;
     try {
       final sp = await SharedPreferences.getInstance();
-      final raw = sp.getString(_dailyKey);
+      final raw = sp.getString(scopedKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
@@ -306,7 +383,7 @@ class InutilTvWrappedService {
     }
   }
 
-  Future<void> _persistDaily() async {
+  Future<void> _persistDaily({String? scopedKey}) async {
     try {
       final sp = await SharedPreferences.getInstance();
       _pruneDaily();
@@ -314,18 +391,17 @@ class InutilTvWrappedService {
       for (final entry in _dailyUsage.entries) {
         out[entry.key] = entry.value.toMap();
       }
-      await sp.setString(_dailyKey, jsonEncode(out));
+      await sp.setString(scopedKey ?? dailyKeyForScope(), jsonEncode(out));
     } catch (e) {
       debugPrint('[TvWrapped] Daily persist err: $e');
     }
   }
 
-  /// Deja sólo los últimos `_dailyRetentionDays` días: el reporte manda el
-  /// acumulado del día, así que un día ya cerrado nunca vuelve a cambiar.
+  /// Deja sólo los últimos `_dailyRetentionDays` días en la clave diaria activa.
   void _pruneDaily() {
-    final cutoff = DateTime.now().toUtc().subtract(
-      const Duration(days: _dailyRetentionDays - 1),
-    );
+    final cutoff = _clock().toUtc().subtract(
+          const Duration(days: _dailyRetentionDays - 1),
+        );
     final cutoffKey = _utcDayKey(cutoff);
     _dailyUsage.removeWhere((day, _) => day.compareTo(cutoffKey) < 0);
   }
@@ -342,7 +418,24 @@ class InutilTvWrappedService {
   void resetDailyCountersForTest() {
     _dailyUsage.clear();
     _dailyHydrated = false;
+    _dailyHydratedKey = null;
     _lastCountedSessionKey = null;
+  }
+
+  /// Limpia todo el estado en memoria (pruebas).
+  @visibleForTesting
+  void resetAllForTest() {
+    _persistTimer?.cancel();
+    _cloudTimer?.cancel();
+    _persistTimer = null;
+    _cloudTimer = null;
+    _buckets.clear();
+    _dailyUsage.clear();
+    _dailyHydrated = false;
+    _dailyHydratedKey = null;
+    _lastCountedSessionKey = null;
+    _uidOverride = null;
+    _clock = DateTime.now;
   }
 
   void _schedulePersist() {
@@ -359,20 +452,21 @@ class InutilTvWrappedService {
   }
 
   Future<void> persistNow({int? year}) async {
-    final targetYear = year ?? DateTime.now().year;
+    final targetYear = year ?? _clock().year;
     final bucket = _buckets[targetYear];
     if (bucket == null) return;
     try {
       final sp = await SharedPreferences.getInstance();
+      final key = prefsKeyForYear(targetYear);
       if (!bucket.hydratedFromDisk) {
-        final raw = sp.getString('$_prefsPrefix$targetYear');
+        final raw = sp.getString(key);
         if (raw != null && raw.isNotEmpty) {
           bucket.mergeFrom(_TvYearBucket.fromJsonString(targetYear, raw));
         }
         bucket.hydratedFromDisk = true;
       }
-      bucket.prune(_maxStoredTitles);
-      await sp.setString('$_prefsPrefix$targetYear', bucket.toJsonString());
+      bucket.prune(_maxStoredTitles, _maxStoredDays);
+      await sp.setString(key, bucket.toJsonString());
     } catch (e) {
       debugPrint('[TvWrapped] Local persist err: $e');
     }
@@ -382,7 +476,7 @@ class InutilTvWrappedService {
     final bucket = _buckets.putIfAbsent(year, () => _TvYearBucket(year));
     if (!bucket.hydratedFromDisk) {
       final sp = await SharedPreferences.getInstance();
-      final raw = sp.getString('$_prefsPrefix$year');
+      final raw = sp.getString(prefsKeyForYear(year));
       if (raw != null && raw.isNotEmpty) {
         bucket.mergeFrom(_TvYearBucket.fromJsonString(year, raw));
       }
@@ -391,14 +485,34 @@ class InutilTvWrappedService {
     return bucket;
   }
 
+  /// Fusiona los máximos de `_dailyUsage` (año coincidente) dentro de `bucket.days`
+  /// para garantizar que `dailyCounters` siempre refleje lo visto incluso tras
+  /// reinicios antes de persistir el bucket anual.
+  Future<void> _foldDailyIntoBucket(_TvYearBucket bucket) async {
+    await _hydrateDaily();
+    final prefix = bucket.year.toString();
+    _dailyUsage.forEach((dayKey, usage) {
+      if (!dayKey.startsWith(prefix) || dayKey.length != 8) return;
+      final c = bucket.dayFor(dayKey);
+      if (usage.seconds > c.seconds) c.seconds = usage.seconds;
+      if (usage.sessions > c.plays) c.plays = usage.sessions;
+      if (usage.opens > c.opens) c.opens = usage.opens;
+    });
+  }
+
   Future<void> syncCurrentYearToCloud({int? year}) async {
     if (!_canSyncCloud) return;
-    final targetYear = year ?? DateTime.now().year;
+    final targetYear = year ?? _clock().year;
     try {
       final bucket = await _loadBucket(targetYear);
-      if (bucket.totalSeconds == 0 && bucket.totalSessions == 0) return;
+      await _foldDailyIntoBucket(bucket);
+      if (bucket.totalSeconds == 0 &&
+          bucket.totalSessions == 0 &&
+          bucket.days.isEmpty) {
+        return;
+      }
       final uid = InutilAuthService.instance.currentUser!.uid;
-      bucket.prune(_maxStoredTitles);
+      bucket.prune(_maxStoredTitles, _maxStoredDays);
       final payload = bucket.toMap();
       final taste = TvTasteProfileService.instance.computeSummary();
       if (taste.hasSignals) {
@@ -425,7 +539,7 @@ class InutilTvWrappedService {
 
   Future<void> pullYearFromCloud({int? year}) async {
     if (!_canSyncCloud) return;
-    final targetYear = year ?? DateTime.now().year;
+    final targetYear = year ?? _clock().year;
     try {
       final uid = InutilAuthService.instance.currentUser!.uid;
       final remote = await InutilFirestoreService.instance.getDocument(
@@ -435,18 +549,32 @@ class InutilTvWrappedService {
       final remoteBucket = _TvYearBucket.fromMap(targetYear, remote);
       final local = await _loadBucket(targetYear);
       local.mergeTakingMax(remoteBucket);
-      local.prune(_maxStoredTitles);
+      local.prune(_maxStoredTitles, _maxStoredDays);
       final sp = await SharedPreferences.getInstance();
-      await sp.setString('$_prefsPrefix$targetYear', local.toJsonString());
+      await sp.setString(
+        prefsKeyForYear(targetYear, uid: uid),
+        local.toJsonString(),
+      );
     } catch (e) {
       debugPrint('[TvWrapped] Cloud pull err: $e');
     }
   }
 
+  /// Construye el mapa de Firestore / disco del año actual sin tocar la red
+  /// (expuesto para pruebas de esquema como `dailyCounters`).
+  @visibleForTesting
+  Future<Map<String, dynamic>> exportYearMapForTest({int? year}) async {
+    final targetYear = year ?? _clock().year;
+    final bucket = await _loadBucket(targetYear);
+    await _foldDailyIntoBucket(bucket);
+    bucket.prune(_maxStoredTitles, _maxStoredDays);
+    return bucket.toMap();
+  }
+
   /// Construye el resumen del año (complementando con `WatchHistory` si aún no
   /// hay suficientes segundos registrados en el motor nuevo).
   Future<InutilTvWrappedSummary> buildSummary({int? year}) async {
-    final targetYear = year ?? DateTime.now().year;
+    final targetYear = year ?? _clock().year;
     final bucket = await _loadBucket(targetYear);
 
     if (bucket.totalSeconds >= 60 && bucket.titles.isNotEmpty) {
@@ -522,7 +650,7 @@ class InutilTvWrappedService {
 }
 
 /// Contadores de un día calendario UTC, persistidos en SharedPreferences para que
-/// sobrevivan a los cierres brusos de Android TV.
+/// sobrevivan a los cierres bruscos de Android TV.
 class _TvDayUsage {
   _TvDayUsage();
 
@@ -551,8 +679,19 @@ class _TvDayUsage {
     ..seconds = (m['seconds'] as num?)?.toInt() ?? 0
     ..sessions = (m['sessions'] as num?)?.toInt() ?? 0
     ..opens = (m['opens'] as num?)?.toInt() ?? 0
-    ..sessionIds
-        .addAll(((m['sessionIds'] as List?) ?? const <dynamic>[]).map((e) => e.toString()));
+    ..sessionIds.addAll(
+      ((m['sessionIds'] as List?) ?? const <dynamic>[]).map((e) => e.toString()),
+    );
+}
+
+class _TvDayCounters {
+  _TvDayCounters({required this.dayKey});
+
+  final String dayKey;
+  int seconds = 0;
+  int plays = 0;
+  int opens = 0;
+  final Set<String> sessionIds = {};
 }
 
 class _TvYearBucket {
@@ -565,7 +704,11 @@ class _TvYearBucket {
   final Map<String, int> categorySeconds = {};
   final Map<int, int> hourBuckets = {};
   final Set<String> activeDays = {};
+  final Map<String, _TvDayCounters> days = {};
   bool hydratedFromDisk = false;
+
+  _TvDayCounters dayFor(String dayKey) =>
+      days.putIfAbsent(dayKey, () => _TvDayCounters(dayKey: dayKey));
 
   void mergeFrom(_TvYearBucket other) {
     totalSeconds += other.totalSeconds;
@@ -592,6 +735,13 @@ class _TvYearBucket {
         );
       }
     });
+    other.days.forEach((k, v) {
+      final cur = dayFor(k);
+      cur.seconds += v.seconds;
+      cur.plays += v.plays;
+      cur.opens += v.opens;
+      cur.sessionIds.addAll(v.sessionIds);
+    });
   }
 
   void mergeTakingMax(_TvYearBucket remote) {
@@ -614,27 +764,55 @@ class _TvYearBucket {
         titles[k] = v;
       }
     });
+    remote.days.forEach((k, v) {
+      final cur = dayFor(k);
+      if (v.seconds > cur.seconds) cur.seconds = v.seconds;
+      if (v.plays > cur.plays) cur.plays = v.plays;
+      if (v.opens > cur.opens) cur.opens = v.opens;
+    });
   }
 
-  void prune(int maxTitles) {
-    if (titles.length <= maxTitles) return;
-    final sorted = titles.entries.toList()
-      ..sort((a, b) => b.value.seconds.compareTo(a.value.seconds));
-    titles
-      ..clear()
-      ..addEntries(sorted.take(maxTitles));
+  void prune(int maxTitles, [int maxDays = 400]) {
+    if (titles.length > maxTitles) {
+      final sorted = titles.entries.toList()
+        ..sort((a, b) => b.value.seconds.compareTo(a.value.seconds));
+      titles
+        ..clear()
+        ..addEntries(sorted.take(maxTitles));
+    }
+    if (days.length > maxDays) {
+      final sortedDays = days.keys.toList()..sort();
+      final drop = sortedDays.length - maxDays;
+      for (var i = 0; i < drop; i++) {
+        days.remove(sortedDays[i]);
+      }
+    }
   }
 
-  Map<String, dynamic> toMap() => {
-        'year': year,
-        'totalSeconds': totalSeconds,
-        'totalSessions': totalSessions,
-        'titles': titles.values.map((e) => e.toJson()).toList(),
-        'categorySeconds': categorySeconds,
-        'hourBuckets': hourBuckets.map((k, v) => MapEntry(k.toString(), v)),
-        'activeDays': activeDays.toList(),
-        'updatedAt': DateTime.now().toIso8601String(),
-      };
+  Map<String, dynamic> toMap() {
+    final sortedDays = days.values.toList()
+      ..sort((a, b) => a.dayKey.compareTo(b.dayKey));
+    return <String, dynamic>{
+      'year': year,
+      'totalSeconds': totalSeconds,
+      'totalSessions': totalSessions,
+      'titles': titles.values.map((e) => e.toJson()).toList(),
+      'categorySeconds': categorySeconds,
+      'hourBuckets': hourBuckets.map((k, v) => MapEntry(k.toString(), v)),
+      'activeDays': activeDays.toList(),
+      'dailyCounters': sortedDays
+          .map(
+            (c) => <String, dynamic>{
+              'day': c.dayKey,
+              'seconds': c.seconds,
+              'plays': c.plays,
+              'opens': c.opens,
+            },
+          )
+          .toList(growable: false),
+      'updatedAt': DateTime.now().toIso8601String(),
+    };
+  }
 
   String toJsonString() => jsonEncode(toMap());
 
@@ -676,6 +854,21 @@ class _TvYearBucket {
     final rawDays = m['activeDays'];
     if (rawDays is List) {
       b.activeDays.addAll(rawDays.map((e) => e.toString()));
+    }
+    final rawDaily = m['dailyCounters'];
+    if (rawDaily is List) {
+      for (final item in rawDaily) {
+        if (item is! Map) continue;
+        final dayKey = item['day']?.toString().trim() ?? '';
+        if (dayKey.length != 8) continue;
+        final c = b.dayFor(dayKey)
+          ..seconds = (item['seconds'] as num?)?.toInt() ?? 0
+          ..plays = (item['plays'] as num?)?.toInt() ?? 0
+          ..opens = (item['opens'] as num?)?.toInt() ?? 0;
+        if (c.seconds == 0 && c.plays == 0 && c.opens == 0) {
+          b.days.remove(dayKey);
+        }
+      }
     }
     return b;
   }

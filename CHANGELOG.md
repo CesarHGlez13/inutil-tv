@@ -1,5 +1,10 @@
 # Changelog — Inutix TV
 
+## 3.3.60 — 2026-11-29
+- **Validación y auto-reparación de canales, películas, series y anime:** Detecta enlaces caídos o congelamientos en reproducción, recuerda señales muertas para evitar reintentos inútiles, salta automáticamente a respaldos activos y oculta o relega títulos temporalmente rotos.
+- **Catálogo de TV en Vivo y clásicos verificado:** Limpieza de canales caídos en el catálogo base (`1,134` canales activos verificados, señales muertas removidas o reparadas con respaldos en vivo) y validación directa de clásicos y enlaces disponibles.
+- **Aislamiento total por cuenta y estabilidad de licencia:** Separa estadísticas de uso y resumen anual por cuenta dentro del mismo dispositivo, registra progreso diario de forma incremental y renueva automáticamente tu pase de acceso tras reclamar una ranura de dispositivo.
+
 ## 3.3.59 — 2026-11-27
 - **Vinculación por código QR en Smart TV reparada:** Corrige el error al enlazar tu televisor desde el celular cuando iniciaste sesión con Google, manteniendo tu cuenta y tu acceso sincronizados al instante.
 - **Botón para recargar código QR en pantalla:** Ahora la Smart TV muestra cuánto tiempo le queda al código (5 minutos) e incluye un botón directo navegable con el control remoto para generar un nuevo QR si expira o ocurre cualquier error.

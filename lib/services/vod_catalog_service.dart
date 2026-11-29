@@ -261,7 +261,7 @@ class VodCatalogService {
       }
     }
 
-    final unique = _dedupeByTitle(combined);
+    final unique = _health.filterAndRankItems(_dedupeByTitle(combined));
     // La bandera honesta es «la red no trajo títulos», aunque un respaldo
     // local haya llenado la pestaña: así el aviso nunca miente.
     ultimoErrorDeRed = primary.isEmpty;
@@ -427,7 +427,9 @@ class VodCatalogService {
     }
 
     ultimoErrorDeRed = !vinoDeRed;
-    list = _dedupeGroupedByShow(list, reset: page == 1, stream: 'anime');
+    list = _health.filterAndRankItems(
+      _dedupeGroupedByShow(list, reset: page == 1, stream: 'anime'),
+    );
     if (list.isEmpty) return list; // vacío: se reintenta al tocar
     if (page == 1 && !falloDeRed) _guardarCopia('anime', list);
     _animePageCache[key] = list;
@@ -823,7 +825,70 @@ class VodCatalogService {
     );
   }
 
+  @visibleForTesting
+  Future<StreamProbeResult> Function(String url, Map<String, String> headers)?
+      directProbeOverride;
+
+  Future<List<StreamSource>> _verifyDirectSources(
+    List<StreamSource> rawSources,
+  ) async {
+    final ordered = DeadStreamRegistry.instance.orderHealthyFirst(
+      rawSources.where((s) => !s.url.contains('pluto.tv')).toList(),
+      dropDeadIfHealthyExists: true,
+    );
+    if (ordered.isEmpty) return const [];
+
+    final doProbe = directProbeOverride ??
+        (String url, Map<String, String> headers) => StreamValidator.probeUrl(
+              url,
+              headers: headers,
+              timeout: const Duration(seconds: 5),
+            );
+
+    final verified = <StreamSource>[];
+    for (final s in ordered.take(2)) {
+      if (DeadStreamRegistry.instance.isDead(s.url)) continue;
+      final res = await doProbe(s.url, s.headers);
+      if (res.isValid) {
+        DeadStreamRegistry.instance.recordAlive(s.url);
+        verified.add(s);
+        break;
+      }
+      // Un timeout aislado puede deberse a throttling momentáneo; solo marcamos
+      // muerto definitivo cuando respondió inválido (404/403/HTML/vacío).
+      if (res.status == StreamValidationStatus.invalid) {
+        DeadStreamRegistry.instance.recordDead(s.url);
+      } else {
+        StreamHostHealth.instance.recordStallOrTimeout(s.url, server: s.server);
+      }
+    }
+    return verified;
+  }
+
   Future<List<StreamSource>> resolveAllPlaybackSources(
+    VodItem item, [
+    VodEpisode? episode,
+    void Function(String status)? onStatus,
+    String? preferredAudioLang,
+  ]) async {
+    await Future.wait([
+      _health.load(),
+      DeadStreamRegistry.instance.load(),
+    ]);
+    final sources = await _resolveAllPlaybackSourcesRaw(
+      item,
+      episode,
+      onStatus,
+      preferredAudioLang,
+    );
+    if (sources.isEmpty) return const [];
+    return DeadStreamRegistry.instance.orderHealthyFirst(
+      sources,
+      dropDeadIfHealthyExists: true,
+    );
+  }
+
+  Future<List<StreamSource>> _resolveAllPlaybackSourcesRaw(
     VodItem item, [
     VodEpisode? episode,
     void Function(String status)? onStatus,
@@ -834,12 +899,13 @@ class VodCatalogService {
       activeSessionLang: preferredAudioLang,
     );
 
-    // 1. Fuentes directas precargadas (clásicos / direct MP4)
+    // 1. Fuentes directas precargadas (clásicos / direct MP4), verificadas en vivo;
+    //    si la URL directa murió, cae automáticamente a búsqueda en Poseidon/PelisFlix.
     if (episode != null && episode.sources.isNotEmpty) {
-      final valid =
-          episode.sources.where((s) => !s.url.contains('pluto.tv')).toList();
+      final valid = await _verifyDirectSources(episode.sources);
       if (valid.isNotEmpty) {
         onStatus?.call('Enlace directo verificado...');
+        _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
         return AudioLanguagePriority.prioritizeSources(
           valid,
           desiredLang: desired,
@@ -847,15 +913,16 @@ class VodCatalogService {
       }
     }
     if (episode == null && item.sources.isNotEmpty) {
-      final valid =
-          item.sources.where((s) => !s.url.contains('pluto.tv')).toList();
+      final valid = await _verifyDirectSources(item.sources);
       if (valid.isNotEmpty) {
         onStatus?.call('Enlace directo verificado...');
+        _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
         return AudioLanguagePriority.prioritizeSources(
           valid,
           desiredLang: desired,
         );
       }
+      onStatus?.call('Enlace directo caído; buscando respaldo HD...');
     }
 
     // 2. Anime: respeta el proveedor real del episodio (SeriesKao Latino / JKAnime / TioAnime)
@@ -876,6 +943,7 @@ class VodCatalogService {
           preferredAudioLang: desired,
         );
         if (skSources.isNotEmpty) {
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
           return AudioLanguagePriority.prioritizeSources(
             skSources,
             desiredLang: desired,
@@ -893,7 +961,10 @@ class VodCatalogService {
           epNum,
           onStatus: onStatus,
         );
-        if (tioSources.isNotEmpty) return tioSources;
+        if (tioSources.isNotEmpty) {
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+          return tioSources;
+        }
       }
 
       // 2c. JKAnime: usar el slug de la TEMPORADA del episodio (`episode.slug`)
@@ -912,16 +983,43 @@ class VodCatalogService {
           epNum,
           onStatus: onStatus,
         );
-        if (sources.isNotEmpty) return sources;
+        if (sources.isNotEmpty) {
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+          return sources;
+        }
       }
 
-      // 2d. Respaldo cruzado a TioAnime
+      // 2d. Respaldo cruzado a TioAnime y PoseidonHD2
       final tioBackup = await _tioanime.resolveEpisodeFallback(
         epSlugPrefix.isNotEmpty ? epSlugPrefix : item.title,
         epNum,
         onStatus: onStatus,
       );
-      if (tioBackup.isNotEmpty) return tioBackup;
+      if (tioBackup.isNotEmpty) {
+        _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+        return tioBackup;
+      }
+
+      final cpHits = await _poseidon.search(item.title);
+      final cpMatch = _pickBestMatch(cpHits, item.title, isSeries: item.isSeries);
+      if (cpMatch != null) {
+        final cpRes = await _poseidon.resolveAllStreamSources(
+          cpMatch,
+          episode: episode,
+          onStatus: onStatus,
+          preferredAudioLang: desired,
+        );
+        if (cpRes.isNotEmpty) {
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+          return AudioLanguagePriority.prioritizeSources(
+            cpRes,
+            desiredLang: desired,
+          );
+        }
+      }
+
+      _health.recordFailure(item.title);
+      return const [];
     }
 
     // 2.5. Si el episodio fue completado desde un proveedor alterno, respetarlo primero
@@ -1138,6 +1236,7 @@ class VodCatalogService {
             onStatus: onStatus,
           );
           if (pfSources.isNotEmpty) {
+            _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
             return AudioLanguagePriority.prioritizeSources(
               pfSources,
               desiredLang: desired,
@@ -1145,6 +1244,7 @@ class VodCatalogService {
           }
         }
       }
+      _health.recordFailure(item.title);
       return [];
     }
 
@@ -1162,9 +1262,7 @@ class VodCatalogService {
       onStatus: onStatus,
     );
     if (pfSources.isNotEmpty) {
-      if (item.isSeries) {
-        _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
-      }
+      _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
       return AudioLanguagePriority.prioritizeSources(
         pfSources,
         desiredLang: desired,
@@ -1198,7 +1296,7 @@ class VodCatalogService {
         onStatus: onStatus,
         preferredAudioLang: desired,
       );
-      if (cpRes.isNotEmpty && item.isSeries) {
+      if (cpRes.isNotEmpty) {
         _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
       }
       return AudioLanguagePriority.prioritizeSources(
@@ -1207,7 +1305,7 @@ class VodCatalogService {
       );
     }
 
-    if (item.isSeries) _health.recordFailure(item.title);
+    _health.recordFailure(item.title);
     return [];
   }
 
@@ -1297,23 +1395,8 @@ class VodCatalogService {
         return const [];
       }
 
-      // Películas: cruzar PoseidonHD2 <-> PelisFlix
-      if (item.provider == 'poseidon') {
-        final pfHits = await _pelisflix.search(item.title);
-        final match = _pickBestMatch(pfHits, item.title, isSeries: false);
-        if (match != null) {
-          final pfRes = await _pelisflix.resolveAllStreamSources(
-            match.slug,
-            onStatus: onStatus,
-          );
-          if (pfRes.isNotEmpty) {
-            return AudioLanguagePriority.prioritizeSources(
-              pfRes,
-              desiredLang: desired,
-            );
-          }
-        }
-      } else {
+      // Películas: cruzar PoseidonHD2 <-> PelisFlix (también si venía de fuente directa)
+      if (item.provider != 'poseidon') {
         final cpHits = await _poseidon.search(item.title);
         final match = _pickBestMatch(cpHits, item.title, isSeries: false);
         if (match != null) {
@@ -1325,6 +1408,22 @@ class VodCatalogService {
           if (cpRes.isNotEmpty) {
             return AudioLanguagePriority.prioritizeSources(
               cpRes,
+              desiredLang: desired,
+            );
+          }
+        }
+      }
+      if (item.provider != 'pelisflix') {
+        final pfHits = await _pelisflix.search(item.title);
+        final match = _pickBestMatch(pfHits, item.title, isSeries: false);
+        if (match != null) {
+          final pfRes = await _pelisflix.resolveAllStreamSources(
+            match.slug,
+            onStatus: onStatus,
+          );
+          if (pfRes.isNotEmpty) {
+            return AudioLanguagePriority.prioritizeSources(
+              pfRes,
               desiredLang: desired,
             );
           }

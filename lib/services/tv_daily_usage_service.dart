@@ -13,6 +13,14 @@ import 'my_list_service.dart';
 import 'tv_taste_profile_service.dart';
 import 'watch_history.dart';
 
+/// Último reporte enviado al relay para un `uid|YYYYMMDD` dado.
+typedef TvSentDayReport = ({
+  double tvMinutes,
+  int tvSessions,
+  int tvOpens,
+  DateTime postedAt,
+});
+
 /// Reporte diario de telemetría de Inutix TV al relay
 /// (`POST {BASE}/metrics/<uid>/daily`) + resumen agregado de uso y gustos
 /// (`users/{uid}/data/tv_analytics`, máx. 1 escritura/día en S7 autoritativo).
@@ -21,29 +29,38 @@ import 'watch_history.dart';
 /// - El cuerpo trae únicamente las claves de esta app (`tvMinutes`, `tvSessions`,
 ///   `tvOpens`, `source: "tv"`, `day: "YYYYMMDD"`) como TOTAL ACUMULADO del día
 ///   calendario UTC (idempotente, merge por columna en `daily_usage`).
-/// - Máximo UNA escritura por día por app.
-///
-/// Telemetría rica (`flushRichAnalytics`):
-/// - Publica en `users/{uid}/data/tv_analytics` (sólo contra relay, máx. 1/día)
-///   métricas agregadas limpias para `inutix_console`: tiempo visto por día,
-///   top géneros, proporción películas/series/anime/TV, top títulos, tasa de
-///   finalización vs abandono, audio preferido y horarios habituales.
+/// - Guarda `(tvMinutes, tvSessions, tvOpens, epochMillis)` por `uid|YYYYMMDD`
+///   y vuelve a reportar cuando alguno de esos contadores crece tras cumplir el
+///   cooldown de 15 minutos (`minGapBetweenReports`).
 class TvDailyUsageService {
   TvDailyUsageService._();
   static final TvDailyUsageService instance = TvDailyUsageService._();
 
-  /// Días (por uid) de los que ya se logró una escritura en `/metrics/<uid>/daily`.
-  static const _sentKey = 'inutiltv_daily_report_sent_v1';
+  /// Marcadores de último reporte enviado por `uid|YYYYMMDD`.
+  static const String sentKey = 'inutiltv_daily_report_sent_v1';
+
+  /// Cooldown mínimo entre dos re-reportes incrementales del mismo día/cuenta.
+  static const Duration minGapBetweenReports = Duration(minutes: 15);
+
+  /// Máximo de días históricos de marcadores retenidos en disco.
+  static const int _markerRetentionDays = 14;
 
   /// Días (por uid) de los que ya se publicó `users/{uid}/data/tv_analytics`.
   static const _richSentKey = 'inutiltv_rich_analytics_sent_v1';
 
-  final Map<String, Set<String>> _sentDays = {};
+  /// Mapa en memoria por clave compuesta `'$uid|$day'`.
+  final Map<String, TvSentDayReport> _sentReports = {};
   final Map<String, Set<String>> _richSentDays = {};
   bool _loadingSent = false;
   bool _loadingRichSent = false;
   bool _flushing = false;
   bool _flushingRich = false;
+
+  DateTime Function() _clock = DateTime.now;
+
+  @visibleForTesting
+  set clockForTesting(DateTime Function()? clock) =>
+      _clock = clock ?? DateTime.now;
 
   /// Último reporte que se armó (día + cuerpo exacto), para poder reenviarlo tal
   /// cual. El relay hace merge por columna, así que reenviar el mismo total deja
@@ -52,8 +69,8 @@ class TvDailyUsageService {
   Map<String, dynamic>? _lastBody;
   Map<String, dynamic>? _lastRichSnapshot;
 
-  /// Reenvía el último reporte sin respetar la marca de «ya enviado», que es lo que
-  /// haría un reintento tras un cierre incierto. Expuesto sólo para pruebas.
+  /// Reenvía el último reporte sin respetar el cooldown ni el cambio de totales,
+  /// simulando un reintento tras un cierre incierto. Expuesto sólo para pruebas.
   @visibleForTesting
   Future<bool> resendLastForTest() async {
     final user = InutilAuthService.instance.currentUser;
@@ -73,8 +90,9 @@ class TvDailyUsageService {
   /// que el gate de sesión tenga un punto único de entrada.
   void noteAppOpen() => InutilTvWrappedService.instance.noteAppOpen();
 
-  /// Cierra el día: manda el acumulado del día más viejo pendiente, uno solo por
-  /// cierre. Devuelve `true` sólo si el relay aceptó la escritura.
+  /// Reporta el día pendiente más antiguo cuyo acumulado aún no se envió o que
+  /// creció tras superar `minGapBetweenReports` (15 min). Devuelve `true` sólo si
+  /// el relay aceptó la escritura.
   Future<bool> flush() async {
     if (_flushing) return false;
     final user = InutilAuthService.instance.currentUser;
@@ -88,9 +106,15 @@ class TvDailyUsageService {
     _flushing = true;
     try {
       final uid = user.uid;
+      final now = _clock();
       final totals = await InutilTvWrappedService.instance.dailyTotalsUtc();
-      final sent = await _loadSentDays(uid);
-      final pending = _pendingDays(totals, sent);
+      await _loadSentReports(uid);
+      final pending = _pendingIncrementalDays(
+        uid: uid,
+        totals: totals,
+        sentReports: _sentReports,
+        now: now,
+      );
       if (pending.isEmpty) return false;
 
       final day = pending.first;
@@ -119,9 +143,13 @@ class TvDailyUsageService {
         return false;
       }
 
-      sent.add(day);
-      _sentDays[uid] = sent;
-      await _persistSentDays(uid);
+      _sentReports['$uid|$day'] = (
+        tvMinutes: totalsDay.minutes,
+        tvSessions: totalsDay.sessions,
+        tvOpens: totalsDay.opens,
+        postedAt: now.toUtc(),
+      );
+      await _persistSentReports();
       debugPrint('[TvDailyUsage] Reporte aceptado: $day $body');
       return true;
     } catch (e) {
@@ -130,6 +158,39 @@ class TvDailyUsageService {
     } finally {
       _flushing = false;
     }
+  }
+
+  static bool shouldReportDay({
+    required TvDailyTotals totals,
+    required TvSentDayReport? previous,
+    required DateTime now,
+  }) {
+    if (totals.isEmpty) return false;
+    if (previous == null) return true;
+    final grew = totals.minutes > previous.tvMinutes ||
+        totals.sessions > previous.tvSessions ||
+        totals.opens > previous.tvOpens;
+    if (!grew) return false;
+    return now.toUtc().difference(previous.postedAt.toUtc()) >=
+        minGapBetweenReports;
+  }
+
+  static List<String> _pendingIncrementalDays({
+    required String uid,
+    required Map<String, TvDailyTotals> totals,
+    required Map<String, TvSentDayReport> sentReports,
+    required DateTime now,
+  }) {
+    final keys = totals.keys.toList()..sort();
+    return [
+      for (final d in keys)
+        if (shouldReportDay(
+          totals: totals[d]!,
+          previous: sentReports['$uid|$d'],
+          now: now,
+        ))
+          d,
+    ];
   }
 
   /// Construye un snapshot limpio y agregado de uso y gustos compatible con
@@ -143,7 +204,7 @@ class TvDailyUsageService {
       MyListService.instance.load(),
     ]);
 
-    final utc = (nowUtc ?? DateTime.now().toUtc());
+    final utc = nowUtc ?? _clock().toUtc();
     final todayKey = _utcDayKey(utc);
     final dailyTotals = await InutilTvWrappedService.instance.dailyTotalsUtc();
     final today = dailyTotals[todayKey] ??
@@ -253,7 +314,7 @@ class TvDailyUsageService {
     _flushingRich = true;
     try {
       final uid = user.uid;
-      final todayKey = _utcDayKey(DateTime.now().toUtc());
+      final todayKey = _utcDayKey(_clock().toUtc());
       final sent = await _loadRichSentDays(uid);
       if (!force && sent.contains(todayKey)) return false;
 
@@ -284,8 +345,7 @@ class TvDailyUsageService {
     }
   }
 
-  /// Días con contabilidad que aún no se han mandado, del más viejo al más nuevo.
-  /// Es la regla de una escritura por día: un día ya enviado no vuelve a escribirse.
+  /// Días con contabilidad que aún no se han mandado (helper legado).
   static List<String> _pendingDays(
     Map<String, TvDailyTotals> totals,
     Set<String> sentDays,
@@ -310,28 +370,126 @@ class TvDailyUsageService {
   ) =>
       _pendingDays(totals, sentDays);
 
-  Future<Set<String>> _loadSentDays(String uid) async {
-    if (_loadingSent) return _sentDays[uid] ?? {};
+  static TvSentDayReport? _parseReportEntry(Object? raw) {
+    if (raw is Map) {
+      final mins = (raw['tvMinutes'] as num?)?.toDouble();
+      final sess = (raw['tvSessions'] as num?)?.toInt();
+      final opens = (raw['tvOpens'] as num?)?.toInt();
+      final millis = (raw['epochMillis'] as num?)?.toInt();
+      if (mins == null || sess == null || opens == null || millis == null) {
+        return null;
+      }
+      return (
+        tvMinutes: mins,
+        tvSessions: sess,
+        tvOpens: opens,
+        postedAt: DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true),
+      );
+    }
+    if (raw is String && raw.isNotEmpty) {
+      final parts = raw.split('|');
+      if (parts.length == 4) {
+        final mins = double.tryParse(parts[0]);
+        final sess = int.tryParse(parts[1]);
+        final opens = int.tryParse(parts[2]);
+        final millis = int.tryParse(parts[3]);
+        if (mins != null && sess != null && opens != null && millis != null) {
+          return (
+            tvMinutes: mins,
+            tvSessions: sess,
+            tvOpens: opens,
+            postedAt: DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true),
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _loadSentReports(String uid) async {
+    if (_loadingSent) return;
     _loadingSent = true;
     try {
       final sp = await SharedPreferences.getInstance();
-      final raw = sp.getString(_sentKey);
-      if (raw == null || raw.isEmpty) return _sentDays[uid] ?? {};
+      final raw = sp.getString(sentKey);
+      if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) return _sentDays[uid] ?? {};
-      final stored = decoded[uid];
-      if (stored is! List) return _sentDays[uid] ?? {};
-      return _sentDays[uid] = stored.map((e) => e.toString()).toSet();
+      if (decoded is! Map) return;
+      decoded.forEach((k, v) {
+        final key = k.toString();
+        if (key.contains('|')) {
+          final parsed = _parseReportEntry(v);
+          if (parsed != null) {
+            _sentReports.putIfAbsent(key, () => parsed);
+          }
+          return;
+        }
+        // Compatibilidad con formato legado `{ "<uid>": ["20261124"] }`:
+        // interpretado como reporte sin contadores (-1) en 2000-01-01 para
+        // permitir una actualización completa con el total real.
+        if (key == uid && v is List) {
+          for (final day in v) {
+            final d = day.toString().trim();
+            if (d.length == 8) {
+              _sentReports.putIfAbsent(
+                '$uid|$d',
+                () => (
+                  tvMinutes: -1,
+                  tvSessions: -1,
+                  tvOpens: -1,
+                  postedAt: DateTime.utc(2000),
+                ),
+              );
+            }
+          }
+        }
+      });
     } catch (e) {
       debugPrint('[TvDailyUsage] Load sent err: $e');
-      return _sentDays[uid] ?? {};
     } finally {
       _loadingSent = false;
     }
   }
 
-  Future<void> _persistSentDays(String uid) async {
-    await _persistDayMap(_sentKey, _sentDays);
+  Future<void> _persistSentReports() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final all = <String, dynamic>{};
+      final raw = sp.getString(sentKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            final key = k.toString();
+            if (key.contains('|')) all[key] = v;
+          });
+        }
+      }
+
+      for (final entry in _sentReports.entries) {
+        final r = entry.value;
+        all[entry.key] = <String, dynamic>{
+          'tvMinutes': r.tvMinutes,
+          'tvSessions': r.tvSessions,
+          'tvOpens': r.tvOpens,
+          'epochMillis': r.postedAt.toUtc().millisecondsSinceEpoch,
+        };
+      }
+
+      final cutoffKey = _utcDayKey(
+        _clock().toUtc().subtract(const Duration(days: _markerRetentionDays)),
+      );
+      all.removeWhere((k, _) {
+        final sep = k.indexOf('|');
+        if (sep < 0) return true;
+        final day = k.substring(sep + 1);
+        return day.length != 8 || day.compareTo(cutoffKey) < 0;
+      });
+
+      await sp.setString(sentKey, jsonEncode(all));
+    } catch (e) {
+      debugPrint('[TvDailyUsage] Persist sent err: $e');
+    }
   }
 
   Future<Set<String>> _loadRichSentDays(String uid) async {
@@ -388,7 +546,7 @@ class TvDailyUsageService {
   /// `InutilFirestoreService.instance.testClient`.
   @visibleForTesting
   void resetForTest() {
-    _sentDays.clear();
+    _sentReports.clear();
     _richSentDays.clear();
     _flushing = false;
     _flushingRich = false;
@@ -397,5 +555,6 @@ class TvDailyUsageService {
     _lastDay = null;
     _lastBody = null;
     _lastRichSnapshot = null;
+    _clock = DateTime.now;
   }
 }

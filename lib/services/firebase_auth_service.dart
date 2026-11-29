@@ -12,7 +12,9 @@ import 'package:uuid/uuid.dart';
 import '../constants/app_info.dart';
 import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
+import 'inutil_wrapped_service.dart';
 import 'inutix_license_ticket_service.dart';
+import 'legacy_data_cleanup.dart';
 import 'tv_mode_service.dart';
 
 /// Modelo de usuario unificado de la familia INÚTIL (Inútil Music + InútilTV).
@@ -307,9 +309,14 @@ class InutilAuthService extends ChangeNotifier {
   String get deviceName => _deviceName ?? 'Inutix TV Client';
   String get devicePlatform => _devicePlatform ?? 'generic';
 
+  @visibleForTesting
+  InutixLicenseTicketService? ticketServiceOverrideForTest;
+
+  InutixLicenseTicketService get _ticketService =>
+      ticketServiceOverrideForTest ?? InutixLicenseTicketService.instance;
+
   /// Acceso al servicio de pases de licencia firmados por servidor (Nivel 2).
-  InutixLicenseTicketService get licenseTicket =>
-      InutixLicenseTicketService.instance;
+  InutixLicenseTicketService get licenseTicket => _ticketService;
 
   /// Control estricto de acceso (Gatekeeper):
   /// sesión válida + sin expulsión + sin pausa de inactividad + sin rechazo
@@ -318,7 +325,7 @@ class InutilAuthService extends ChangeNotifier {
       _currentUser != null &&
       _kickedOutReason.isEmpty &&
       !_inactivityPaused &&
-      !InutixLicenseTicketService.instance.hasServerRejection &&
+      !_ticketService.hasServerRejection &&
       (_currentUser!.isAdmin || _currentUser!.licenseValid);
 
   /// `true` si además la validación remota (y el pase Nivel 2 offline) están vigentes.
@@ -330,7 +337,7 @@ class InutilAuthService extends ChangeNotifier {
     final user = _currentUser;
     if (user == null || !_licenseFresh()) return false;
     if (testSkipOnlineValidation) return true;
-    return InutixLicenseTicketService.instance.isOnlineStreamingAuthorized(
+    return _ticketService.isOnlineStreamingAuthorized(
       uid: user.uid,
       deviceId: deviceId,
     );
@@ -340,8 +347,8 @@ class InutilAuthService extends ChangeNotifier {
   String get blockedReason {
     final user = _currentUser;
     if (user == null) return 'Inicia sesión para ver Inutix TV.';
-    if (InutixLicenseTicketService.instance.hasServerRejection) {
-      return InutixLicenseTicketService.instance.lastServerRejectionMessage;
+    if (_ticketService.hasServerRejection) {
+      return _ticketService.lastServerRejectionMessage;
     }
     if (_kickedOutReason.isNotEmpty) return _kickedOutReason;
     if (!user.isAdmin && user.status == 'pending') {
@@ -394,10 +401,10 @@ class InutilAuthService extends ChangeNotifier {
     if (!user.licenseValid) return false;
     if (_inactivityPaused) return false;
     if (!_tvSessionOk(user)) return false;
-    if (InutixLicenseTicketService.instance.hasServerRejection) return false;
+    if (_ticketService.hasServerRejection) return false;
     if (!testSkipOnlineValidation &&
-        InutixLicenseTicketService.instance.isStrictEnforcementActive &&
-        !InutixLicenseTicketService.instance.isOfflinePlaybackAuthorized(
+        _ticketService.isStrictEnforcementActive &&
+        !_ticketService.isOfflinePlaybackAuthorized(
           uid: user.uid,
           deviceId: deviceId,
         )) {
@@ -444,7 +451,7 @@ class InutilAuthService extends ChangeNotifier {
       _lastValidatedAt = DateTime.tryParse(savedValidated);
     }
 
-    await InutixLicenseTicketService.instance.initialize();
+    await _ticketService.initialize();
 
     // 2. Restaurar sesión desde almacenamiento seguro (o fallback prefs)
     final sessionJson = await _readSecure(prefs, _storageSessionKey);
@@ -478,6 +485,9 @@ class InutilAuthService extends ChangeNotifier {
     }
 
     _initialized = true;
+    if (_currentUser != null) {
+      await _notifyWrappedAccountSwitch();
+    }
     notifyListeners();
 
     if (_currentUser == null) return;
@@ -542,13 +552,33 @@ class InutilAuthService extends ChangeNotifier {
     await prefs.remove(key);
   }
 
+  String? _lastWrappedUid;
+
+  /// Avisa a `InutilTvWrappedService` cuando cambia la cuenta en este equipo
+  /// (ejecutando antes `InutilTvLegacyDataCleanup` una sola vez por cuenta) para
+  /// cancelar timers pendientes y aislar memoria y claves locales por `uid`.
+  Future<void> _notifyWrappedAccountSwitch() async {
+    final uid = _currentUser?.uid.trim() ?? '';
+    if (_lastWrappedUid != null && uid == _lastWrappedUid) return;
+    if (_lastWrappedUid == null && uid.isEmpty) {
+      _lastWrappedUid = '';
+      return;
+    }
+    _lastWrappedUid = uid;
+    if (uid.isNotEmpty) {
+      await InutilTvLegacyDataCleanup.instance.runOnce(uid: uid);
+    }
+    await InutilTvWrappedService.instance.onAccountSwitch();
+  }
+
   Future<void> _clearSession(SharedPreferences prefs) async {
     await _deleteSecure(prefs, _storageSessionKey);
     await prefs.remove(_storageUserKey);
     await prefs.remove(_storageLastValidatedKey);
-    await InutixLicenseTicketService.instance.clear();
+    await _ticketService.clear();
     _currentUser = null;
     _lastValidatedAt = null;
+    await _notifyWrappedAccountSwitch();
     notifyListeners();
   }
 
@@ -574,6 +604,7 @@ class InutilAuthService extends ChangeNotifier {
         _lastValidatedAt!.toIso8601String(),
       );
     }
+    await _notifyWrappedAccountSwitch();
   }
 
   // ---------------------------------------------------------------------------
@@ -1167,8 +1198,10 @@ class InutilAuthService extends ChangeNotifier {
   Future<void> _syncServerLicenseTicket({bool force = false}) async {
     final user = _currentUser;
     if (user == null || user.uid.isEmpty || user.idToken.isEmpty) return;
-    if (testSkipOnlineValidation) return;
-    final res = await InutixLicenseTicketService.instance.refreshFromServer(
+    if (testSkipOnlineValidation && ticketServiceOverrideForTest == null) {
+      return;
+    }
+    final res = await _ticketService.refreshFromServer(
       idToken: user.idToken,
       uid: user.uid,
       deviceId: deviceId,
@@ -1216,9 +1249,51 @@ class InutilAuthService extends ChangeNotifier {
           _inactivityPaused = true;
           notifyListeners();
           return;
-        case 'INVALID_APP_SIGNATURE':
         case 'DEVICE_CONFLICT':
         case 'PHONE_CONFLICT':
+          final canRecoverOnline = !testSkipOnlineValidation ||
+              ticketServiceOverrideForTest != null;
+          if (canRecoverOnline && user.licenseValid) {
+            await _claimTvDevice(checkMonthlyQuota: true);
+            final claimedUser = _currentUser ?? user;
+            if (_tvSessionOk(claimedUser)) {
+              final retry = await _ticketService.refreshFromServer(
+                idToken: claimedUser.idToken,
+                uid: claimedUser.uid,
+                deviceId: deviceId,
+                appVersion: AppInfo.appVersion,
+                force: true,
+              );
+              if (retry.status == LicenseTicketRefreshStatus.ok) {
+                _kickedOutReason = '';
+                notifyListeners();
+                return;
+              }
+              if (retry.status ==
+                  LicenseTicketRefreshStatus.rejectedByServer) {
+                _kickedOutReason = retry.rejectionMessage.isNotEmpty
+                    ? retry.rejectionMessage
+                    : res.rejectionMessage;
+                notifyListeners();
+                return;
+              }
+              // Reclamo exitoso pero red caída / endpoint no disponible en el
+              // reintento: limpiar rechazo obsoleto para no trabar la UI.
+              await _ticketService.clear();
+              _kickedOutReason = '';
+              notifyListeners();
+              return;
+            }
+            if (_kickedOutReason.isNotEmpty) {
+              return;
+            }
+          }
+          _kickedOutReason = res.rejectionMessage.isNotEmpty
+              ? res.rejectionMessage
+              : 'Tu licencia no está autorizada por el servidor.';
+          notifyListeners();
+          return;
+        case 'INVALID_APP_SIGNATURE':
         default:
           _kickedOutReason = res.rejectionMessage.isNotEmpty
               ? res.rejectionMessage
@@ -1301,7 +1376,7 @@ class InutilAuthService extends ChangeNotifier {
   /// Reclama la ranura correspondiente (celular -> `currentTvDeviceId`,
   /// Smart TV -> `currentSmartTvDeviceId`) sin tocar `currentPhoneDeviceId`
   /// de Inútil Music ni la otra ranura (permite 1 celular + 1 Smart TV).
-  Future<void> _claimTvDevice() async {
+  Future<void> _claimTvDevice({bool checkMonthlyQuota = false}) async {
     final user = _currentUser;
     if (user == null || !user.licenseValid) return;
 
@@ -1311,26 +1386,79 @@ class InutilAuthService extends ChangeNotifier {
     final alreadyMine = isTvSlot
         ? user.currentSmartTvDeviceId == deviceId
         : user.currentTvDeviceId == deviceId;
-    if (alreadyMine) return;
+    if (!checkMonthlyQuota && alreadyMine) return;
+
+    var updates = <String, dynamic>{
+      fieldName: deviceId,
+      'lastLoginAt': DateTime.now(),
+      'lastValidatedAt': DateTime.now(),
+    };
+    var nextSwitchCount = user.phoneSwitchCount;
+    var nextSwitchMonth = user.phoneSwitchMonth;
+
+    if (checkMonthlyQuota) {
+      final doc = await InutilFirestoreService.instance.getUserProfile(user.uid);
+      if (doc == null) return;
+      final holder = (doc[fieldName] as String? ?? '').trim();
+      if (holder == deviceId) {
+        _currentUser = isTvSlot
+            ? user.copyWith(currentSmartTvDeviceId: deviceId)
+            : user.copyWith(currentTvDeviceId: deviceId);
+        _kickedOutReason = '';
+        await _saveSession();
+        notifyListeners();
+        return;
+      }
+      if (!user.isAdmin && holder.isNotEmpty) {
+        final month = _monthKey(DateTime.now());
+        var switches = doc['phoneSwitchMonth'] == month
+            ? ((doc['phoneSwitchCount'] as num?)?.toInt() ?? 0)
+            : 0;
+        if (switches >= maxMonthlyPhoneSwitches) {
+          _kickedOutReason =
+              'Esta cuenta ya cambió de dispositivo $switches veces este mes. '
+              'Espera al próximo mes o pide al administrador que libere el dispositivo.';
+          notifyListeners();
+          return;
+        }
+        switches += 1;
+        nextSwitchCount = switches;
+        nextSwitchMonth = month;
+        updates = <String, dynamic>{
+          fieldName: deviceId,
+          'phoneSwitchCount': switches,
+          'phoneSwitchMonth': month,
+          'lastLoginAt': DateTime.now(),
+          'lastValidatedAt': DateTime.now(),
+        };
+      }
+    }
 
     final ok = await InutilFirestoreService.instance.setDocument(
       'users/${user.uid}',
-      {
-        fieldName: deviceId,
-        'lastLoginAt': DateTime.now(),
-        'lastValidatedAt': DateTime.now(),
-      },
+      updates,
       merge: true,
     );
     if (ok) {
       _currentUser = isTvSlot
-          ? user.copyWith(currentSmartTvDeviceId: deviceId)
-          : user.copyWith(currentTvDeviceId: deviceId);
+          ? user.copyWith(
+              currentSmartTvDeviceId: deviceId,
+              phoneSwitchCount: nextSwitchCount,
+              phoneSwitchMonth: nextSwitchMonth,
+            )
+          : user.copyWith(
+              currentTvDeviceId: deviceId,
+              phoneSwitchCount: nextSwitchCount,
+              phoneSwitchMonth: nextSwitchMonth,
+            );
       _kickedOutReason = '';
       await _saveSession();
       notifyListeners();
     }
   }
+
+  static String _monthKey(DateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}';
 
   /// Inicia sesión automáticamente en la Smart TV usando un `refreshToken`
   /// recibido mediante el flujo de vinculación QR cifrado desde el celular.
@@ -1534,6 +1662,13 @@ class InutilAuthService extends ChangeNotifier {
         return;
       }
       await _reconcileRemoteProfile(remote);
+      // Si el perfil remoto confirmó que otro equipo tomó la ranura, no iniciar
+      // reclamo automático desde una revalidación en segundo plano.
+      if (_currentUser != null &&
+          !_tvSessionOk(_currentUser!) &&
+          !_currentUser!.isAdmin) {
+        return;
+      }
       await _syncServerLicenseTicket(force: reason == 'reanudada');
     } catch (e) {
       debugPrint('[InutilAuth] Validación ($reason) sin conexión: $e');

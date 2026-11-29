@@ -13,6 +13,7 @@ import 'live_tv_sync_service.dart';
 import 'my_list_service.dart';
 import 'pelisflix_service.dart';
 import 'serieskao_service.dart';
+import 'stream_validator.dart';
 import 'tv_taste_profile_service.dart';
 import 'vod_catalog_service.dart' show VodCatalogService;
 import 'watch_history.dart';
@@ -156,6 +157,7 @@ class XuperService extends ChangeNotifier {
         WatchHistory().load(),
         MyListService.instance.load(),
         TvTasteProfileService.instance.load(),
+        DeadStreamRegistry.instance.load(),
       ]);
 
       // 1. Cargar y parsear canales verificados en un isolate separado (cero jank UI)
@@ -187,7 +189,21 @@ class XuperService extends ChangeNotifier {
           ),
         ]);
       }
-      _allChannels = channels;
+      _allChannels = [
+        for (final ch in channels)
+          Channel(
+            id: ch.id,
+            name: ch.name,
+            logo: ch.logo,
+            group: ch.group,
+            country: ch.country,
+            nsfw: ch.nsfw,
+            sources: DeadStreamRegistry.instance.orderHealthyFirst(
+              ch.sources,
+              dropDeadIfHealthyExists: true,
+            ),
+          ),
+      ];
 
       // 2. Cargar clásicos offline de respaldo en isolate secundario
       try {
@@ -750,6 +766,28 @@ class XuperService extends ChangeNotifier {
     }
   }
 
+  /// Valida y repara en segundo plano un canal cuya señal actual falló,
+  /// actualizando `_allChannels` si encontró o promovió una señal viva.
+  Future<Channel?> validateAndRepairChannel(Channel channel) async {
+    try {
+      final repaired = await LiveTvSyncService.instance.repairChannel(channel);
+      if (repaired == null) return null;
+      final idx = _allChannels.indexWhere((c) => c.id == repaired.id);
+      if (idx >= 0) {
+        _allChannels = [
+          ..._allChannels.sublist(0, idx),
+          repaired,
+          ..._allChannels.sublist(idx + 1),
+        ];
+        notifyListeners();
+      }
+      return repaired;
+    } catch (e) {
+      debugPrint('[XuperService] validateAndRepairChannel error: $e');
+      return null;
+    }
+  }
+
   Future<void> _refreshLiveCatalogInBackground({
     bool forceShuffle = false,
   }) async {
@@ -986,6 +1024,8 @@ class XuperService extends ChangeNotifier {
   }
 
   List<String> getLiveCategories() => getChannelCategories();
+
+  List<Channel> get channels => List.unmodifiable(_allChannels);
 
   Future<List<Channel>> getLiveChannels({bool includeGlobal = false}) async {
     if (!_initialized) {

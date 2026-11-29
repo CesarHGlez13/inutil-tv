@@ -14,6 +14,7 @@ import '../services/fullscreen_playback_coordinator.dart';
 import '../services/inutil_cloud_backup_service.dart';
 import '../services/network_config_service.dart';
 import '../services/sleep_timer_service.dart';
+import '../services/stream_validator.dart';
 import '../services/tv_daily_usage_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
@@ -110,6 +111,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   String? _tvFsToast;
   Timer? _tvZapBannerTimer;
   Timer? _tvFsToastTimer;
+  Timer? _tuneWatchdogTimer;
+  final Set<String> _repairedChannelIds = {};
+  bool _repairingChannel = false;
   final FocusNode _tvFullscreenFocus = FocusNode();
   final FocusNode _tvFullscreenBtnFocus = FocusNode();
   final ScrollController _channelListScroll = ScrollController();
@@ -211,10 +215,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
 
     _playerSubs.add(player.stream.error.listen((e) {
       if (!mounted || _isInFullscreenRoute) return;
-      if (_currentChannel != null &&
-          _sourceIndex + 1 < _currentChannel!.sources.length) {
-        _switchChannel(_currentChannel!, sourceIndex: _sourceIndex + 1);
-      }
+      _handleChannelStreamFailure();
     }));
 
     _playerSubs.add(player.stream.videoParams.listen((params) {
@@ -222,6 +223,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       final w = params.w ?? 0;
       final h = params.h ?? 0;
       if (w > 0 && h > 0) {
+        _tuneWatchdogTimer?.cancel();
+        _markCurrentChannelAlive();
         final label = h >= 2000
             ? '4K'
             : h >= 1000
@@ -247,6 +250,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _playerSubs.add(player.stream.position.listen((pos) {
       if (!mounted) return;
       if (pos > const Duration(milliseconds: 500) && !_hasVideo) {
+        _tuneWatchdogTimer?.cancel();
+        _markCurrentChannelAlive();
         setState(() {
           _hasVideo = true;
           _playerLoading = false;
@@ -258,6 +263,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   /// Destruye por completo el reproductor de TV en Vivo: libera el
   /// decodificador MediaCodec, la superficie nativa y los hilos de mpv.
   Future<void> _releasePlayer() async {
+    _tuneWatchdogTimer?.cancel();
     final player = _player;
     final controller = _videoController;
     if (player == null && controller == null) return;
@@ -395,6 +401,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _landscapeHideTimer?.cancel();
     _tvZapBannerTimer?.cancel();
     _tvFsToastTimer?.cancel();
+    _tuneWatchdogTimer?.cancel();
     if (_tvFullscreen) {
       TvRemoteService.instance.registerActivePlayerHandler(null);
     }
@@ -602,6 +609,55 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _shown = list;
   }
 
+  void _markCurrentChannelAlive() {
+    final ch = _currentChannel;
+    if (ch == null || ch.sources.isEmpty) return;
+    final idx = _sourceIndex.clamp(0, ch.sources.length - 1);
+    DeadStreamRegistry.instance.recordAlive(ch.sources[idx].url);
+  }
+
+  void _handleChannelStreamFailure() {
+    if (!mounted || _isInFullscreenRoute) return;
+    _tuneWatchdogTimer?.cancel();
+    final ch = _currentChannel;
+    if (ch == null || ch.sources.isEmpty) return;
+
+    final failedIdx = _sourceIndex.clamp(0, ch.sources.length - 1);
+    DeadStreamRegistry.instance.recordDead(ch.sources[failedIdx].url);
+
+    if (_sourceIndex + 1 < ch.sources.length) {
+      _showTvFsToast('Probando señal alterna...');
+      _switchChannel(ch, sourceIndex: _sourceIndex + 1);
+      return;
+    }
+
+    if (!_repairingChannel && _repairedChannelIds.add(ch.id)) {
+      _repairingChannel = true;
+      _showTvFsToast('Buscando señal de respaldo en vivo...');
+      unawaited(
+        XuperService().validateAndRepairChannel(ch).then((repaired) {
+          _repairingChannel = false;
+          if (!mounted || _currentChannel?.id != ch.id) return;
+          if (repaired != null && repaired.sources.isNotEmpty) {
+            _all = XuperService().channels;
+            _applyFilters();
+            _showTvFsToast('Señal reparada automáticamente');
+            _switchChannel(repaired, sourceIndex: 0);
+          } else {
+            setState(() => _playerLoading = false);
+            _showTvFsToast('Señal temporalmente caída');
+          }
+        }),
+      );
+      return;
+    }
+
+    if (mounted) {
+      setState(() => _playerLoading = false);
+      _showTvFsToast('Señal temporalmente caída');
+    }
+  }
+
   void _switchChannel(Channel ch, {int sourceIndex = 0}) {
     if (ch.sources.isEmpty) return;
     final auth = InutilAuthService.instance;
@@ -609,9 +665,17 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       unawaited(_player?.stop());
       return;
     }
+    _tuneWatchdogTimer?.cancel();
     _needsRetune = false;
     final idx = sourceIndex.clamp(0, ch.sources.length - 1);
     final src = ch.sources[idx];
+
+    _tuneWatchdogTimer = Timer(const Duration(seconds: 9), () {
+      if (!mounted || _hasVideo || _isInFullscreenRoute) return;
+      if (_currentChannel?.id == ch.id && _sourceIndex == idx) {
+        _handleChannelStreamFailure();
+      }
+    });
 
     setState(() {
       _currentChannel = ch;
