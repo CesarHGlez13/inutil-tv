@@ -17,7 +17,9 @@ import '../services/watch_history.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
+import 'dynamic_poster_canvas.dart';
 import 'fast_artwork.dart';
+import 'marquee_text.dart';
 import 'poster_card.dart';
 import 'tv_focusable.dart';
 import 'tv_remote_sheet.dart';
@@ -660,10 +662,8 @@ class _VodDetailModalState extends State<VodDetailModal>
                         return Opacity(
                           opacity: Curves.easeIn
                               .transform(((k - 0.45) / 0.55).clamp(0.0, 1.0)),
-                          child: Text(
+                          child: MarqueeText(
                             item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: appTabTitleStyle(context).copyWith(
                               fontSize: isTv ? 26.0 : 18.0,
                               fontWeight: FontWeight.w900,
@@ -674,19 +674,20 @@ class _VodDetailModalState extends State<VodDetailModal>
                       },
                     ),
                     actions: [
-                      IconButton(
-                        tooltip: 'Transmitir / Smart TV',
-                        icon: Icon(
-                          TvRemoteService.instance.isTvOnline
-                              ? Icons.cast_connected_rounded
-                              : Icons.cast_rounded,
-                          color: TvRemoteService.instance.isTvOnline
-                              ? const Color(0xFF18C75A)
-                              : Colors.white,
-                          size: 23,
+                      if (!isTv)
+                        IconButton(
+                          tooltip: 'Transmitir / Smart TV',
+                          icon: Icon(
+                            TvRemoteService.instance.isTvOnline
+                                ? Icons.cast_connected_rounded
+                                : Icons.cast_rounded,
+                            color: TvRemoteService.instance.isTvOnline
+                                ? const Color(0xFF18C75A)
+                                : Colors.white,
+                            size: 23,
+                          ),
+                          onPressed: () => TvRemoteSheet.show(context),
                         ),
-                        onPressed: () => TvRemoteSheet.show(context),
-                      ),
                       IconButton(
                         tooltip: 'Más opciones',
                         icon: const Icon(
@@ -738,23 +739,30 @@ class _VodDetailModalState extends State<VodDetailModal>
                               ),
                             ),
                           ),
-                          // 2. Viñeta superior oscura fija arriba: legibilidad de iconos de cabecera
+                          // 2. Atmósfera cromática adaptada al título + viñeta superior
                           Positioned(
                             top: scrollDelta,
                             left: 0,
                             right: 0,
-                            height: 120,
+                            height: 150,
                             child: DecoratedBox(
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
                                   colors: [
-                                    Colors.black.withValues(alpha: 0.72),
-                                    Colors.black.withValues(alpha: 0.30),
+                                    Color.alphaBlend(
+                                      DynamicPosterCanvas.accentForTitle(
+                                        item.title,
+                                      ).withValues(alpha: 0.24),
+                                      Colors.black.withValues(alpha: 0.74),
+                                    ),
+                                    DynamicPosterCanvas.accentForTitle(
+                                      item.title,
+                                    ).withValues(alpha: 0.14),
                                     Colors.transparent,
                                   ],
-                                  stops: const [0.0, 0.55, 1.0],
+                                  stops: const [0.0, 0.52, 1.0],
                                 ),
                               ),
                             ),
@@ -979,7 +987,7 @@ class _VodDetailModalState extends State<VodDetailModal>
                               Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (seasonEpisodes.isNotEmpty)
+                                  if (!isTv && seasonEpisodes.isNotEmpty)
                                     TextButton.icon(
                                       key: const ValueKey(
                                           'vod-batch-download-btn'),
@@ -1738,7 +1746,8 @@ class _VodDetailModalState extends State<VodDetailModal>
                             ),
                           ),
                         const Spacer(),
-                        if (seasonEpisodes.isNotEmpty)
+                        if (!TvModeService.of(context) &&
+                            seasonEpisodes.isNotEmpty)
                           TvFocusable(
                             onTap: () => _showBatchDownloadSheet(
                               context,

@@ -20,6 +20,9 @@
    - `pubspec.yaml` (`version: X.Y.Z+N`)
    - `lib/constants/app_info.dart` (`appVersion = 'X.Y.Z'`)
    - `CHANGELOG.md` (`## X.Y.Z — YYYY-MM-DD`) + pins de versión en `test/v3_3_22_crunchyroll_detail_test.dart`, `test/v3_3_23_crunchyroll_tv_test.dart`, `test/v3_3_24_artwork_and_tv_hero_test.dart`.
+6. **⛔ Código y patrones prohibidos (Postmortem `v3.3.61`–`v3.3.67+`):**
+   - Ver [`../docs/POSTMORTEM_Y_REGLAS_PROHIBIDAS.md`](../docs/POSTMORTEM_Y_REGLAS_PROHIBIDAS.md).
+   - **PROHIBIDO** restaurar o reimplementar: `inutix_reverse_tunnel.dart` / `tool/inutix_reverse_proxy.py` (túnel inverso `adbd`), escaleras `GET` con credenciales/payload en query string para `license-ticket`, reportes `?diag=1` sobre `app_config/tv_release` cada 5 min, ni canales OTA beta por cuenta (`test/v3_3_67_*.dart`).
 
 ---
 

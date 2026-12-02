@@ -12,6 +12,8 @@ import 'jkanime_service.dart';
 import 'live_tv_sync_service.dart';
 import 'my_list_service.dart';
 import 'pelisflix_service.dart';
+import 'remote_catalog_service.dart';
+import 'series_health_service.dart';
 import 'serieskao_service.dart';
 import 'stream_validator.dart';
 import 'tv_taste_profile_service.dart';
@@ -160,14 +162,27 @@ class XuperService extends ChangeNotifier {
         DeadStreamRegistry.instance.load(),
       ]);
 
-      // 1. Cargar y parsear canales verificados en un isolate separado (cero jank UI)
+      // 1. Cargar catálogo de TV en Vivo: primero el catálogo remoto curado en
+      //    disco (actualizado desde meta.inutix.com/catalog/live_channels.json
+      //    sin OTA) y, si aún no existe caché local, la semilla empaquetada.
       final channels = <Channel>[];
       try {
-        final jsonStr =
-            await rootBundle.loadString('assets/channels_master.json');
-        channels.addAll(await compute(_parseChannelsInIsolate, jsonStr));
+        final remoteCached =
+            await RemoteCatalogService.instance.loadCachedLiveChannels();
+        if (remoteCached.isNotEmpty) {
+          channels.addAll(remoteCached);
+        }
       } catch (e) {
-        debugPrint('[XuperService] Error cargando channels_master.json: $e');
+        debugPrint('[XuperService] Error leyendo caché remota live: $e');
+      }
+      if (channels.isEmpty) {
+        try {
+          final jsonStr =
+              await rootBundle.loadString('assets/channels_master.json');
+          channels.addAll(await compute(_parseChannelsInIsolate, jsonStr));
+        } catch (e) {
+          debugPrint('[XuperService] Error cargando channels_master.json: $e');
+        }
       }
 
       if (channels.isEmpty) {
@@ -275,22 +290,26 @@ class XuperService extends ChangeNotifier {
       ..._classicMovies,
     ];
 
-    final uniquePool = VodCatalogService.groupByShowStateless(
-      allItems.where((item) => item.id.isNotEmpty).toList(),
+    final uniquePool = SeriesHealthService.instance.filterAndRankItems(
+      VodCatalogService.groupByShowStateless(
+        allItems.where((item) => item.id.isNotEmpty).toList(),
+      ),
     );
 
     final usedInTopRails = <String>{};
 
     // 1. Novedades 100% dinámicas para ti (re-rankeadas por género, formato,
     //    audio preferido, búsquedas y exclusión de terminados/abandonados)
-    final novedadesPool = VodCatalogService.groupByShowStateless([
-      ..._tasteBonusItems,
-      ..._trendingMovies,
-      ..._latestSeries,
-      ..._liveMovies,
-      ..._liveSeries,
-      ..._liveAnime,
-    ].where((it) => it.id.isNotEmpty).toList());
+    final novedadesPool = SeriesHealthService.instance.filterAndRankItems(
+      VodCatalogService.groupByShowStateless([
+        ..._tasteBonusItems,
+        ..._trendingMovies,
+        ..._latestSeries,
+        ..._liveMovies,
+        ..._liveSeries,
+        ..._liveAnime,
+      ].where((it) => it.id.isNotEmpty).toList()),
+    );
 
     final novedades = _rankItems(
       novedadesPool,
@@ -753,17 +772,61 @@ class XuperService extends ChangeNotifier {
 
   Future<void> _syncLiveTvInBackground({bool forceRefresh = false}) async {
     try {
+      // 1. Actualizar salud VOD (espejos vivos, hosts penalizados, bloqueos)
+      unawaited(
+        RemoteCatalogService.instance.loadAndRefreshVodHealth(
+          force: forceRefresh,
+        ),
+      );
+      // 2. Descargar catálogo remoto curado desde Cloudflare Edge (ETag/304, sin OTA)
+      final remoteFresh = await RemoteCatalogService.instance
+          .refreshLiveChannels(force: forceRefresh);
+      final base =
+          (remoteFresh != null && remoteFresh.isNotEmpty) ? remoteFresh : _allChannels;
+
       final merged = await LiveTvSyncService.instance.syncAndMerge(
-        _allChannels,
+        base,
         forceRefresh: forceRefresh,
       );
       if (merged.isNotEmpty) {
         _allChannels = merged;
         notifyListeners();
+      } else if (remoteFresh != null && remoteFresh.isNotEmpty) {
+        _allChannels = remoteFresh;
+        notifyListeners();
       }
     } catch (e) {
       debugPrint('[XuperService] LiveTV sync error: $e');
     }
+  }
+
+  /// Notifica a las vistas que cambió el registro de señales caídas para
+  /// ocultar automáticamente canales sin fuentes sanas.
+  void notifyDeadChannelsUpdated() => notifyListeners();
+
+  List<Channel> _healthyVisibleChannels() {
+    final reg = DeadStreamRegistry.instance;
+    final alive = <Channel>[];
+    for (final ch in _allChannels) {
+      if (ch.sources.isEmpty) continue;
+      final healthySources =
+          ch.sources.where((s) => !reg.isDead(s.url)).toList();
+      if (healthySources.isEmpty) continue;
+      alive.add(
+        healthySources.length == ch.sources.length
+            ? ch
+            : Channel(
+                id: ch.id,
+                name: ch.name,
+                logo: ch.logo,
+                group: ch.group,
+                country: ch.country,
+                nsfw: ch.nsfw,
+                sources: healthySources,
+              ),
+      );
+    }
+    return alive.isNotEmpty ? alive : _allChannels;
   }
 
   /// Valida y repara en segundo plano un canal cuya señal actual falló,
@@ -1025,13 +1088,13 @@ class XuperService extends ChangeNotifier {
 
   List<String> getLiveCategories() => getChannelCategories();
 
-  List<Channel> get channels => List.unmodifiable(_allChannels);
+  List<Channel> get channels => List.unmodifiable(_healthyVisibleChannels());
 
   Future<List<Channel>> getLiveChannels({bool includeGlobal = false}) async {
     if (!_initialized) {
       await initialize();
     }
-    return _allChannels;
+    return _healthyVisibleChannels();
   }
 
   List<VodItem> getMovies() =>

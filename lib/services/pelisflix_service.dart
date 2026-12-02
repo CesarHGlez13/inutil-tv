@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
+import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
 /// Servicio central de catálogo y resolución multi-servidor de PelisFlix para InútilTV.
@@ -15,11 +16,10 @@ class PelisflixService {
   factory PelisflixService() => _instance;
   PelisflixService._internal();
 
-  static const String baseUrl = 'https://pelisflix1.guru';
-  static const List<String> mirrors = [
-    'https://pelisflix1.guru',
-    'https://pelisflix.bio',
-  ];
+  static String get baseUrl =>
+      RemoteProvidersConfig.instance.pelisflixMirrors.first;
+  static List<String> get mirrors =>
+      RemoteProvidersConfig.instance.pelisflixMirrors;
 
   static const Map<String, String> _headers = {
     'User-Agent':

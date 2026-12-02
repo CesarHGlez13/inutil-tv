@@ -18,7 +18,11 @@ android {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "dev.cesar.tubotv"
         // media_kit requiere API 21+; Flutter 3.50 fija el piso efectivo en API 24 (Android 7.0).
-        minSdk = maxOf(21, flutter.minSdkVersion)
+        // Piso real = 24 (flutter.minSdkVersion manda sobre el maxOf). Se deja
+        // explícito por claridad: `addExcludedRoute` es API 22 y el servicio ya
+        // lo llama DIRECTAMENTE (R8 poda los métodos que solo se buscan por
+        // reflexión, ver TunnelVpnService.kt).
+        minSdk = maxOf(22, flutter.minSdkVersion)
         // Fijado en API 35 (Android 15 estable): compileSdk 36 compila plugins recientes
         // sin disparar rechazos de PackageInstaller OEM en Android 11-15.
         targetSdk = 35
@@ -72,4 +76,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Motor Chromium HTTP/3 (QUIC sobre UDP 443) para TunnelVpnService: permite
+    // evadir proxies corporativos TCP que bloquean o interceptan HTTPS/WSS.
+    implementation("org.chromium.net:cronet-embedded:143.7445.0")
 }

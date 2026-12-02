@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/network_config_service.dart';
+import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
@@ -9,7 +10,8 @@ import '../theme/inutil_icons.dart';
 ///
 /// Cuando los servidores no dejaron traer títulos no sirve de nada decir
 /// «prueba con otro término»: se explica lo que pasó y se ofrece reintentar o
-/// activar el Modo VPN integrado con un solo toque.
+/// activar el Modo VPN integrado con un solo toque (en móvil; en TV Box no se
+/// ofrece VPN corporativo).
 class CatalogEmptyState extends StatelessWidget {
   const CatalogEmptyState({
     super.key,
@@ -27,7 +29,7 @@ class CatalogEmptyState extends StatelessWidget {
   final InutilGlyph icono;
 
   Future<void> _activarVpnYReintentar() async {
-    await NetworkConfigService.instance.setVpnTunnelEnabled(true);
+    await NetworkConfigService.instance.setVpnRealEnabled(true);
     onRetry();
   }
 
@@ -35,15 +37,20 @@ class CatalogEmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final subColor = AppColors.contentSubtitleFor(context);
     final accent = AppColors.accentFor(context);
-    final vpnActivo = NetworkConfigService.instance.vpnTunnelEnabled;
+    final isTv = TvModeService.of(context);
+    final vpnActivo = !isTv && NetworkConfigService.instance.vpnRealEnabled;
+    final mostrarBotonVpn = fallaRed && !isTv && !vpnActivo;
 
     final titulo = fallaRed ? 'No llegó el catálogo' : tituloSinResultados;
     final detalle = fallaRed
-        ? (vpnActivo
-            ? 'El túnel VPN no recibió respuesta de los servidores. Reintenta '
-                'en un momento o revisa tu conexión en Ajustes.'
-            : 'Tu red no deja entrar a los servidores del catálogo. Activa el '
-                'Modo VPN Inutix para salir cifrado o reintenta en un momento.')
+        ? (isTv
+            ? 'Los servidores del catálogo no respondieron en tu conexión. '
+                'Reintenta en un momento o revisa tu red en Ajustes.'
+            : (vpnActivo
+                ? 'El túnel VPN no recibió respuesta de los servidores. Reintenta '
+                    'en un momento o revisa tu conexión en Ajustes.'
+                : 'Tu red no deja entrar a los servidores del catálogo. Activa el '
+                    'Modo VPN Inutix para salir cifrado o reintenta en un momento.'))
         : 'Prueba con otro término o género.';
 
     return Center(
@@ -71,7 +78,7 @@ class CatalogEmptyState extends StatelessWidget {
               runSpacing: 10,
               alignment: WrapAlignment.center,
               children: [
-                if (fallaRed && !vpnActivo)
+                if (mostrarBotonVpn)
                   FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: accent,
@@ -81,7 +88,7 @@ class CatalogEmptyState extends StatelessWidget {
                     icon: const Icon(Icons.vpn_lock_rounded, size: 18),
                     label: const Text('Activar Modo VPN'),
                   ),
-                if (fallaRed && !vpnActivo)
+                if (mostrarBotonVpn)
                   OutlinedButton.icon(
                     onPressed: onRetry,
                     icon: const Icon(Icons.refresh_rounded, size: 18),

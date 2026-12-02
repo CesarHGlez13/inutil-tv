@@ -31,6 +31,7 @@ import '../theme/app_colors.dart';
 import '../theme/inutil_icons.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/inutil_sleep_timer_sheet.dart';
+import '../widgets/marquee_text.dart';
 import '../widgets/tv_focusable.dart';
 
 class Playable {
@@ -2993,10 +2994,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                       Row(
                         children: [
                           Flexible(
-                            child: Text(
+                            child: MarqueeText(
                               _activeTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 15.5,
@@ -3029,10 +3028,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                         ],
                       ),
                       if (_activeSubtitle.isNotEmpty)
-                        Text(
+                        MarqueeText(
                           _activeSubtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.65),
                             fontSize: 11.5,

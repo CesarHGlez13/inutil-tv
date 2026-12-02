@@ -208,3 +208,131 @@ class AppSurfaceTheme extends ThemeExtension<AppSurfaceTheme> {
     return t < 0.5 ? this : other;
   }
 }
+
+/// Paleta de fondo oscuro alineada con Inutix Music (`Carbón`, `Original`,
+/// `Negro Puro` OLED) para personalizar profundidad y contraste sin recargar GPU.
+enum AppVisualTheme {
+  carbonNeutral,
+  inutixOriginal,
+  pureBlackNeutral;
+
+  String get code => name;
+
+  String get labelEs => switch (this) {
+        AppVisualTheme.carbonNeutral => 'Carbón',
+        AppVisualTheme.inutixOriginal => 'Original',
+        AppVisualTheme.pureBlackNeutral => 'Negro Puro',
+      };
+
+  String get subtitleEs => switch (this) {
+        AppVisualTheme.carbonNeutral => 'Gris neutro',
+        AppVisualTheme.inutixOriginal => 'Inutix clásico',
+        AppVisualTheme.pureBlackNeutral => 'OLED puro',
+      };
+
+  Color get scaffoldDark => switch (this) {
+        AppVisualTheme.carbonNeutral => const Color(0xFF121212),
+        AppVisualTheme.inutixOriginal => const Color(0xFF070709),
+        AppVisualTheme.pureBlackNeutral => const Color(0xFF000000),
+      };
+
+  Color get surfaceDark => switch (this) {
+        AppVisualTheme.carbonNeutral => const Color(0xFF181818),
+        AppVisualTheme.inutixOriginal => const Color(0xFF0C0C0F),
+        AppVisualTheme.pureBlackNeutral => const Color(0xFF0B0B0B),
+      };
+
+  Color get elevatedDark => switch (this) {
+        AppVisualTheme.carbonNeutral => const Color(0xFF232323),
+        AppVisualTheme.inutixOriginal => const Color(0xFF14141A),
+        AppVisualTheme.pureBlackNeutral => const Color(0xFF161616),
+      };
+
+  Color get inputDark => switch (this) {
+        AppVisualTheme.carbonNeutral => const Color(0xFF1F1F1F),
+        AppVisualTheme.inutixOriginal => const Color(0xFF131318),
+        AppVisualTheme.pureBlackNeutral => const Color(0xFF121212),
+      };
+
+  static AppVisualTheme fromCode(String? code) => switch (code) {
+        'carbonNeutral' => AppVisualTheme.carbonNeutral,
+        'pureBlackNeutral' => AppVisualTheme.pureBlackNeutral,
+        _ => AppVisualTheme.inutixOriginal,
+      };
+}
+
+/// Preset global de geometría compartido con Inutix Music (`Editorial`,
+/// `Orgánico`, `Estudio`) aplicado en tarjetas, pósteres, chips y campos.
+enum AppShapeStyle {
+  editorial,
+  organic,
+  studio;
+
+  String get code => name;
+
+  String get labelEs => switch (this) {
+        AppShapeStyle.editorial => 'Editorial',
+        AppShapeStyle.organic => 'Orgánico',
+        AppShapeStyle.studio => 'Estudio',
+      };
+
+  double get cardRadius => switch (this) {
+        AppShapeStyle.editorial => 12.0,
+        AppShapeStyle.organic => 16.0,
+        AppShapeStyle.studio => 6.0,
+      };
+
+  double get posterRadius => switch (this) {
+        AppShapeStyle.editorial => 10.0,
+        AppShapeStyle.organic => 14.0,
+        AppShapeStyle.studio => 5.0,
+      };
+
+  double get pillRadius => switch (this) {
+        AppShapeStyle.editorial => 14.0,
+        AppShapeStyle.organic => 20.0,
+        AppShapeStyle.studio => 8.0,
+      };
+
+  double get inputRadius => switch (this) {
+        AppShapeStyle.editorial => 12.0,
+        AppShapeStyle.organic => 14.0,
+        AppShapeStyle.studio => 8.0,
+      };
+
+  static AppShapeStyle fromCode(String? code) => switch (code) {
+        'editorial' => AppShapeStyle.editorial,
+        'studio' => AppShapeStyle.studio,
+        _ => AppShapeStyle.organic,
+      };
+}
+
+@immutable
+class AppVisualStyleTheme extends ThemeExtension<AppVisualStyleTheme> {
+  const AppVisualStyleTheme({
+    required this.visualTheme,
+    required this.shapeStyle,
+  });
+
+  final AppVisualTheme visualTheme;
+  final AppShapeStyle shapeStyle;
+
+  @override
+  AppVisualStyleTheme copyWith({
+    AppVisualTheme? visualTheme,
+    AppShapeStyle? shapeStyle,
+  }) =>
+      AppVisualStyleTheme(
+        visualTheme: visualTheme ?? this.visualTheme,
+        shapeStyle: shapeStyle ?? this.shapeStyle,
+      );
+
+  @override
+  AppVisualStyleTheme lerp(
+    ThemeExtension<AppVisualStyleTheme>? other,
+    double t,
+  ) {
+    if (other is! AppVisualStyleTheme) return this;
+    return t < 0.5 ? this : other;
+  }
+}

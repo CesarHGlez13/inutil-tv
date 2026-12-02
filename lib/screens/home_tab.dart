@@ -10,6 +10,7 @@ import '../services/firebase_auth_service.dart';
 import '../services/my_list_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/play_target.dart';
+import '../services/remote_catalog_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../services/tv_taste_profile_service.dart';
@@ -35,6 +36,7 @@ import 'player_screen.dart';
 class HomeTab extends StatefulWidget {
   final void Function(Channel channel)? onPlayChannel;
   final VoidCallback? onGoLiveTv;
+  final void Function(String category)? onGoLiveCategory;
   final VoidCallback? onGoMovies;
   final VoidCallback? onGoSeries;
   final VoidCallback? onGoAnime;
@@ -44,6 +46,7 @@ class HomeTab extends StatefulWidget {
     super.key,
     this.onPlayChannel,
     this.onGoLiveTv,
+    this.onGoLiveCategory,
     this.onGoMovies,
     this.onGoSeries,
     this.onGoAnime,
@@ -173,6 +176,26 @@ class _HomeTabState extends State<HomeTab> {
         final rails = _service.getVodCategories();
         final resume = _history.items;
         final myListItems = _myList.items;
+        final isTv = TvModeService.of(context);
+        final visibleQuickFilters = _quickFilters
+            .where((f) => !(f == 'Descargas' && isTv && _vault.items.isEmpty))
+            .toList();
+        if (!visibleQuickFilters.contains(_quickFilter)) {
+          _quickFilter = 'Todo';
+        }
+        final liveNow = _service.channels;
+        final sportsNow = liveNow.isNotEmpty
+            ? liveNow
+                .where((c) => c.group.toLowerCase().contains('deport'))
+                .take(12)
+                .toList()
+            : _sportsChannels;
+        final mexNow = liveNow.isNotEmpty
+            ? liveNow
+                .where((c) => c.group == 'México')
+                .take(12)
+                .toList()
+            : _mexicoChannels;
 
         final poolFeatured = _service.getFeaturedVod(seed: _featuredSeed);
         final featured = poolFeatured.isNotEmpty
@@ -316,10 +339,10 @@ class _HomeTabState extends State<HomeTab> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: appPagePaddingHorizontal,
                     ),
-                    itemCount: _quickFilters.length,
+                    itemCount: visibleQuickFilters.length,
                     separatorBuilder: (_, __) => const SizedBox(width: 8),
                     itemBuilder: (context, idx) {
-                      final f = _quickFilters[idx];
+                      final f = visibleQuickFilters[idx];
                       final selected = f == _quickFilter;
                       return TvFocusable(
                         key: ValueKey('home-filter-$f'),
@@ -487,12 +510,18 @@ class _HomeTabState extends State<HomeTab> {
                 ),
 
               // 4. Deportes en Vivo
-              if (showLive && _sportsChannels.isNotEmpty) ...[
+              if (showLive && sportsNow.isNotEmpty) ...[
                 _sectionHeader(
                   context,
                   title: 'Deportes en Vivo',
                   actionLabel: 'Ver guía',
-                  onAction: widget.onGoLiveTv,
+                  onAction: () {
+                    if (widget.onGoLiveCategory != null) {
+                      widget.onGoLiveCategory!('Deportes');
+                    } else {
+                      widget.onGoLiveTv?.call();
+                    }
+                  },
                 ),
                 SizedBox(
                   height: 112,
@@ -501,10 +530,10 @@ class _HomeTabState extends State<HomeTab> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: appPagePaddingHorizontal,
                     ),
-                    itemCount: _sportsChannels.length,
+                    itemCount: sportsNow.length,
                     separatorBuilder: (_, __) => const SizedBox(width: 10),
                     itemBuilder: (context, index) =>
-                        _buildLiveChannelCard(context, _sportsChannels[index]),
+                        _buildLiveChannelCard(context, sportsNow[index]),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -526,12 +555,18 @@ class _HomeTabState extends State<HomeTab> {
               ],
 
               // 6. Canales de México
-              if (showLive && _mexicoChannels.isNotEmpty) ...[
+              if (showLive && mexNow.isNotEmpty) ...[
                 _sectionHeader(
                   context,
                   title: 'Canales de México',
                   actionLabel: 'Ver todos',
-                  onAction: widget.onGoLiveTv,
+                  onAction: () {
+                    if (widget.onGoLiveCategory != null) {
+                      widget.onGoLiveCategory!('México');
+                    } else {
+                      widget.onGoLiveTv?.call();
+                    }
+                  },
                 ),
                 SizedBox(
                   height: 112,
@@ -540,10 +575,10 @@ class _HomeTabState extends State<HomeTab> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: appPagePaddingHorizontal,
                     ),
-                    itemCount: _mexicoChannels.length,
+                    itemCount: mexNow.length,
                     separatorBuilder: (_, __) => const SizedBox(width: 10),
                     itemBuilder: (context, index) =>
-                        _buildLiveChannelCard(context, _mexicoChannels[index]),
+                        _buildLiveChannelCard(context, mexNow[index]),
                   ),
                 ),
               ],
@@ -912,7 +947,7 @@ class _HomeTabState extends State<HomeTab> {
             for (final s in ch.sources)
               Playable(
                 s.quality.isEmpty ? 'Señal En Vivo' : s.quality,
-                s.url,
+                RemoteCatalogService.refreshFastSessionUrl(s.url),
                 headers: s.headers,
               ),
           ],

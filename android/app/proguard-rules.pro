@@ -5,3 +5,7 @@
 -keep class dev.steenbakker.mobile_scanner.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn androidx.camera.**
+
+# Cronet HTTP/3 (QUIC sobre UDP 443) para TunnelVpnService
+-keep class org.chromium.net.** { *; }
+-dontwarn org.chromium.net.**

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
@@ -18,7 +19,16 @@ class SeriesHealthService {
   static const _maxTrackedEntries = 180;
 
   final Map<String, _HealthRecord> _records = {};
+  final Set<String> _remoteBlockedKeys = {};
+  final Set<String> _sessionBrokenKeys = {};
   bool _loaded = false;
+
+  /// Aplica una lista negra remota publicada por `vod_health.json` sin OTA.
+  void applyRemoteBlockedTitles(Iterable<String> titles) {
+    _remoteBlockedKeys
+      ..clear()
+      ..addAll(titles.map(_keyOf).where((k) => k.isNotEmpty));
+  }
 
   Future<void> load() async {
     if (_loaded) return;
@@ -45,6 +55,7 @@ class SeriesHealthService {
   Future<void> recordSuccess(String titleOrId, {int latencyMs = 800}) async {
     await load();
     final key = _keyOf(titleOrId);
+    _sessionBrokenKeys.remove(key);
     final prev = _records[key];
     _records[key] = _HealthRecord(
       successes: (prev?.successes ?? 0) + 1,
@@ -58,6 +69,7 @@ class SeriesHealthService {
   Future<void> recordFailure(String titleOrId) async {
     await load();
     final key = _keyOf(titleOrId);
+    if (key.isNotEmpty) _sessionBrokenKeys.add(key);
     final prev = _records[key];
     _records[key] = _HealthRecord(
       successes: prev?.successes ?? 0,
@@ -68,15 +80,26 @@ class SeriesHealthService {
     await _persist();
   }
 
-  /// Devuelve `true` si la serie tiene historial reciente de fallos repetidos
-  /// sin ningún episodio reproducido con éxito en las últimas 48h.
+  /// Devuelve `true` si el título está en la lista negra remota de salud VOD,
+  /// falló sin fuentes vivas en esta sesión, o acumula fallos repetidos en 48h.
   bool isKnownBroken(String titleOrId) {
-    final rec = _records[_keyOf(titleOrId)];
+    final key = _keyOf(titleOrId);
+    if (_remoteBlockedKeys.contains(key)) return true;
+    if (_sessionBrokenKeys.contains(key)) return true;
+    final rec = _records[key];
     if (rec == null) return false;
     final ageHours =
         (DateTime.now().millisecondsSinceEpoch - rec.updatedAtMs) / 3600000.0;
     if (ageHours > 48) return false;
     return rec.successes == 0 && rec.failures >= 2;
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _records.clear();
+    _remoteBlockedKeys.clear();
+    _sessionBrokenKeys.clear();
+    _loaded = false;
   }
 
   /// Calcula un puntaje 0.0–1.0 para priorizar series sanas y probadas.

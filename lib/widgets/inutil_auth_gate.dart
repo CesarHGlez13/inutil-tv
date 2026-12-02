@@ -1393,7 +1393,7 @@ class _InutilLicenseBlockedScreenState
     } else if (isPending) {
       title = 'CUENTA PENDIENTE';
       message =
-          'Tu cuenta ya está registrada en Firebase, pero el Administrador aún no te ha concedido vigencia. En cuanto César la active podrás entrar a Inutix TV e Inutix Music.';
+          'Tu cuenta ya está registrada, pero el Administrador aún no te ha concedido vigencia. En cuanto César la active podrás entrar a Inutix TV e Inutix Music.';
       statusAccent = userAccent;
       icon = Icons.hourglass_top_rounded;
     } else if (isSuspended) {
@@ -1596,7 +1596,7 @@ class _InutilLicenseBlockedScreenState
                                   color: onUserAccent,
                                 ),
                           label: const Text(
-                            'Comprobar Estado en Firebase',
+                            'Comprobar Estado',
                             style: TextStyle(fontWeight: FontWeight.w800),
                           ),
                           style: FilledButton.styleFrom(

@@ -46,6 +46,12 @@ class MainActivity : FlutterActivity() {
             applicationContext,
         )
 
+        InutixTunnelVpnPlugin.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            applicationContext,
+            { this },
+        )
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             APP_UPDATE_CHANNEL,
@@ -128,6 +134,16 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        // El plugin del tunel levanta el dialogo de consentencia con
+        // `startActivityForResult` porque las ROMs de HONOR/MIUI lo terminan
+        // solas en ~1 ms (medido 2026-11-30) y el resultado solo llega por aqui.
+        if (requestCode == InutixTunnelVpnPlugin.REQ_CONSENT) {
+            InutixTunnelVpnPlugin.instance?.onConsentResult(resultCode)
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     private fun primaryInstallAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: ""

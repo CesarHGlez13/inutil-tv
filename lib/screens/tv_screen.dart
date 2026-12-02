@@ -13,6 +13,7 @@ import '../services/firebase_auth_service.dart';
 import '../services/fullscreen_playback_coordinator.dart';
 import '../services/inutil_cloud_backup_service.dart';
 import '../services/network_config_service.dart';
+import '../services/remote_catalog_service.dart';
 import '../services/sleep_timer_service.dart';
 import '../services/stream_validator.dart';
 import '../services/tv_daily_usage_service.dart';
@@ -36,11 +37,15 @@ import 'player_screen.dart';
 class TvScreen extends StatefulWidget {
   final Channel? initialChannel;
   final bool isTabActive;
+  final String? initialCategory;
+  final int categoryRequestSeq;
 
   const TvScreen({
     super.key,
     this.initialChannel,
     this.isTabActive = true,
+    this.initialCategory,
+    this.categoryRequestSeq = 0,
   });
 
   @override
@@ -142,8 +147,26 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     FullscreenPlaybackCoordinator.instance.isActive
         .addListener(_onFullscreenActiveChanged);
     InutilTvCloudBackupService.instance.addListener(_onCloudBackupUpdated);
+    _service.addListener(_onCatalogUpdated);
 
+    if (widget.initialCategory != null && widget.initialCategory!.isNotEmpty) {
+      _selectedCategory = widget.initialCategory!;
+    }
     _bootstrap();
+  }
+
+  void _onCatalogUpdated() {
+    if (!mounted) return;
+    final fresh = _service.channels;
+    final cats = _service.getLiveCategories();
+    setState(() {
+      _all = fresh;
+      _categories = cats;
+      if (!_categories.contains(_selectedCategory) && _categories.isNotEmpty) {
+        _selectedCategory = _categories.first;
+      }
+      _applyFilters();
+    });
   }
 
   DateTime? _lastObservedRestoreAt;
@@ -334,6 +357,14 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(covariant TvScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.categoryRequestSeq != oldWidget.categoryRequestSeq &&
+        widget.initialCategory != null &&
+        widget.initialCategory!.isNotEmpty) {
+      setState(() {
+        _selectedCategory = widget.initialCategory!;
+        _applyFilters();
+      });
+    }
     if (oldWidget.isTabActive != widget.isTabActive) {
       if (!widget.isTabActive) {
         if (_tvFullscreen) {
@@ -417,6 +448,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     FullscreenPlaybackCoordinator.instance.isActive
         .removeListener(_onFullscreenActiveChanged);
     InutilTvCloudBackupService.instance.removeListener(_onCloudBackupUpdated);
+    _service.removeListener(_onCatalogUpdated);
     for (final s in _playerSubs) {
       s.cancel();
     }
@@ -494,88 +526,52 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     InutilTvCloudBackupService.instance.schedulePush();
   }
 
+  static final RegExp _reLigaMx = RegExp(
+    r'\b(tudn|claro\s+sports?|liga\s+mx|mexico|tnt\s+sports?|azteca|caliente|fox\s+sports?|espn)\b',
+  );
+  static final RegExp _reChampions = RegExp(
+    r'\b(dazn|laliga|movistar|eurosport|bein|sky\s+sports?|tnt\s+sports?|champions|real\s+madrid|barca|espn)\b',
+  );
+  static final RegExp _reEspnFox = RegExp(
+    r'\b(espn|fox\s+sports?|claro\s+sports?|tudn)\b',
+  );
+  static final RegExp _reSudamerica = RegExp(
+    r'\b(tyc|dsports?|directv|win\s+sports?|goltv|gol\s+tv|tigo\s+sports?|colombia|argentina|chile|peru)\b',
+  );
+  static final RegExp _reUsaLeagues = RegExp(
+    r'\b(nba|nfl|mlb|nhl|espn|fox\s+sports?\s*1)\b',
+  );
+  static final RegExp _reCombat = RegExp(
+    r'\b(ufc|boxing|boxeo|wwe|fightbox|fight|mma|combat|kickboxing)\b',
+  );
+  static final RegExp _reMotor = RegExp(
+    r'\b(f1|formula\s*1|motorsport|motor|racing|nascar|motogp|fox\s+sports?)\b',
+  );
+  static final RegExp _reSportsFeatured = RegExp(
+    r'\b(espn|fox\s+sports?|tudn|claro\s+sports?|tnt\s+sports?|tyc|dsports?|'
+    r'directv|win\s+sports?|goltv|tigo\s+sports?|dazn|laliga|bein|eurosport|'
+    r'sky\s+sports?|nba|nfl|ufc|f1|formula\s*1|red\s+bull|pluto\s+tv\s+deportes)\b',
+  );
+
   bool _matchesSportsSub(Channel ch, String sub) {
-    final n = ch.name.toLowerCase();
+    final n = StreamValidator.stripAccents(ch.name).toLowerCase();
     switch (sub) {
       case 'Liga MX':
-        return n.contains('tudn') ||
-            n.contains('claro') ||
-            n.contains('mexico') ||
-            n.contains('mx') ||
-            n.contains('tnt sport') ||
-            n.contains('azteca') ||
-            n.contains('caliente') ||
-            n.contains('fox sports') ||
-            n.contains('espn');
+        return _reLigaMx.hasMatch(n);
       case 'Champions':
-        return n.contains('dazn') ||
-            n.contains('laliga') ||
-            n.contains('movistar') ||
-            n.contains('eurosport') ||
-            n.contains('bein') ||
-            n.contains('sky sport') ||
-            n.contains('tnt sport') ||
-            n.contains('champions') ||
-            n.contains('real madrid') ||
-            n.contains('barca') ||
-            n.contains('espn');
+        return _reChampions.hasMatch(n);
       case 'ESPN · Fox · Claro':
-        return n.contains('espn') ||
-            n.contains('fox sport') ||
-            n.contains('claro sport') ||
-            n.contains('tudn');
+        return _reEspnFox.hasMatch(n);
       case 'Sudamérica':
-        return n.contains('tyc') ||
-            n.contains('dsport') ||
-            n.contains('directv') ||
-            n.contains('win sport') ||
-            n.contains('gol ') ||
-            n.contains('goltv') ||
-            n.contains('tigo') ||
-            n.contains('colombia') ||
-            n.contains('argentina');
+        return _reSudamerica.hasMatch(n);
       case 'NFL · NBA · MLB':
-        return n.contains('nba') ||
-            n.contains('nfl') ||
-            n.contains('mlb') ||
-            n.contains('nhl') ||
-            n.contains('espn') ||
-            n.contains('fox sports 1');
+        return _reUsaLeagues.hasMatch(n);
       case 'Box · UFC':
-        return n.contains('ufc') ||
-            n.contains('box') ||
-            n.contains('wwe') ||
-            n.contains('fight') ||
-            n.contains('mma') ||
-            n.contains('combat');
+        return _reCombat.hasMatch(n);
       case 'F1 · Motor':
-        return n.contains('f1') ||
-            n.contains('formula') ||
-            n.contains('motor') ||
-            n.contains('racing') ||
-            n.contains('auto') ||
-            n.contains('fox sports');
+        return _reMotor.hasMatch(n);
       case 'Destacados':
-        return n.contains('espn') ||
-            n.contains('fox sport') ||
-            n.contains('tudn') ||
-            n.contains('claro sport') ||
-            n.contains('tnt sport') ||
-            n.contains('tyc') ||
-            n.contains('dsport') ||
-            n.contains('directv') ||
-            n.contains('win sport') ||
-            n.contains('gol') ||
-            n.contains('tigo') ||
-            n.contains('dazn') ||
-            n.contains('laliga') ||
-            n.contains('bein') ||
-            n.contains('eurosport') ||
-            n.contains('sky sport') ||
-            n.contains('nba') ||
-            n.contains('nfl') ||
-            n.contains('ufc') ||
-            n.contains('f1');
+        return _reSportsFeatured.hasMatch(n);
       default:
         return true;
     }
@@ -589,11 +585,10 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       list = list.where((c) => _favorites.contains(c.id)).toList();
     } else if (_selectedCategory != 'Todos') {
       list = list.where((c) => c.group == _selectedCategory).toList();
-      if (_isSportsCategory && q.isEmpty) {
-        final filtered = list
+      if (_isSportsCategory && q.isEmpty && _selectedSportsSub != 'Todos') {
+        list = list
             .where((c) => _matchesSportsSub(c, _selectedSportsSub))
             .toList();
-        if (filtered.isNotEmpty) list = filtered;
       }
     }
 
@@ -644,6 +639,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
             _showTvFsToast('Señal reparada automáticamente');
             _switchChannel(repaired, sourceIndex: 0);
           } else {
+            // Todas las fuentes de este canal fallaron y no hubo respaldo vivo:
+            // lo ocultamos automáticamente de la lista para que no estorbe.
+            XuperService().notifyDeadChannelsUpdated();
             setState(() => _playerLoading = false);
             _showTvFsToast('Señal temporalmente caída');
           }
@@ -653,6 +651,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     }
 
     if (mounted) {
+      XuperService().notifyDeadChannelsUpdated();
       setState(() => _playerLoading = false);
       _showTvFsToast('Señal temporalmente caída');
     }
@@ -669,6 +668,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _needsRetune = false;
     final idx = sourceIndex.clamp(0, ch.sources.length - 1);
     final src = ch.sources[idx];
+    final effectiveUrl = RemoteCatalogService.refreshFastSessionUrl(src.url);
 
     _tuneWatchdogTimer = Timer(const Duration(seconds: 9), () {
       if (!mounted || _hasVideo || _isInFullscreenRoute) return;
@@ -729,7 +729,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       };
       // Canales en redes con proxy obligatorio o Modo VPN integrado: libmpv no
       // hereda el proxy del sistema. Se limpia con '' si se apagó el proxy/VPN.
-      props['proxy-url'] = NetworkConfigService.mpvProxyForUrl(src.url) ?? '';
+      props['proxy-url'] =
+          NetworkConfigService.mpvProxyForUrl(effectiveUrl) ?? '';
       for (final e in props.entries) {
         try {
           np.setProperty(e.key, e.value);
@@ -743,7 +744,10 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
 
     _player?.setVolume(100.0);
     _player?.open(
-      Media(src.url, httpHeaders: src.headers.isEmpty ? null : src.headers),
+      Media(
+        effectiveUrl,
+        httpHeaders: src.headers.isEmpty ? null : src.headers,
+      ),
       play: true,
     );
   }
@@ -918,7 +922,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
             for (final s in _currentChannel!.sources)
               Playable(
                 s.quality.isEmpty ? 'Señal En Vivo' : s.quality,
-                s.url,
+                RemoteCatalogService.refreshFastSessionUrl(s.url),
                 headers: s.headers,
               ),
           ],

@@ -93,10 +93,10 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
     _TourStep(
       accent: const Color(0xFF34D399),
       eyebrow: 'TV EN VIVO VERIFICADA',
-      title: '+1,180 canales\nsin señales caídas',
+      title: 'Canales en vivo\nsiempre actualizados',
       body:
-          'Deportes organizados por Liga MX, Champions, ESPN, F1 y más. '
-          'Gira tu teléfono para pantalla completa real sin reproducción doble.',
+          'Deportes organizados por Liga MX, Champions, ESPN, F1 y más, '
+          'con verificación automática diaria para evitar señales caídas.',
       demo: (_) => const _LiveTvDemo(accent: Color(0xFF34D399)),
     ),
     _TourStep(
@@ -123,7 +123,7 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
       title: 'Tu Lista e historial\nsiempre contigo',
       body:
           'Guarda películas, series y canales favoritos. Todo se respalda en tu '
-          'cuenta Firebase de la Familia Inutix para que nunca lo pierdas.',
+          'cuenta de la Familia Inutix para que nunca lo pierdas.',
       demo: (_) => const _BookmarkDemo(accent: Color(0xFFF472B6)),
     ),
     _TourStep(

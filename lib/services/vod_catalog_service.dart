@@ -341,7 +341,7 @@ class VodCatalogService {
       }
     }
 
-    if (primary.isEmpty) {
+    if (primary.isEmpty && (!category.startsWith('gen:') || page == 1)) {
       try {
         primary = await _pelisflix.fetchSeries(page: page);
       } catch (_) {

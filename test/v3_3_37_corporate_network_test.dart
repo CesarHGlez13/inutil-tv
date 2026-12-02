@@ -157,10 +157,10 @@ void main() {
               .firstMatch(pubspec);
       expect(match, isNotNull);
       final viva = match!;
-      expect(viva.group(1), '3.3.60');
-      expect(viva.group(2), '109');
-      expect(AppInfo.appVersion, '3.3.60');
-      expect(File('CHANGELOG.md').readAsStringSync(), contains('## 3.3.60'));
+      expect(viva.group(1), '3.3.70');
+      expect(viva.group(2), '3300');
+      expect(AppInfo.appVersion, '3.3.70');
+      expect(File('CHANGELOG.md').readAsStringSync(), contains('## 3.3.70'));
     });
 
     test('la nota de 3.3.37 no expone detalles administrativos ni internos',

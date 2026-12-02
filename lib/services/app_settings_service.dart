@@ -22,6 +22,8 @@ class AppSettingsService extends ChangeNotifier {
   static const _kAccent = 'inutiltv_appearance_accent_v3';
   static const _kSurfaceMode = 'inutiltv_appearance_surface_v3';
   static const _kThemeMode = 'inutiltv_appearance_theme_v3';
+  static const _kVisualTheme = 'inutiltv_appearance_visual_theme_v1';
+  static const _kShapeStyle = 'inutiltv_appearance_shape_style_v1';
   static const _kPreferredAudio = 'inutiltv_preferred_audio_lang_v1';
 
   bool _loaded = false;
@@ -35,6 +37,8 @@ class AppSettingsService extends ChangeNotifier {
   AppAccent _accent = AppAccent.white;
   SurfaceBackgroundMode _surfaceMode = SurfaceBackgroundMode.liquidGlass;
   AppThemeMode _themeMode = AppThemeMode.dark;
+  AppVisualTheme _visualTheme = AppVisualTheme.inutixOriginal;
+  AppShapeStyle _shapeStyle = AppShapeStyle.organic;
 
   /// Notificador global para que `MainScaffold` oculte encabezado y barra
   /// flotante cuando TV en Vivo gira a horizontal en pantalla completa real.
@@ -52,6 +56,8 @@ class AppSettingsService extends ChangeNotifier {
   AppAccent get accent => _accent;
   SurfaceBackgroundMode get surfaceMode => _surfaceMode;
   AppThemeMode get themeMode => _themeMode;
+  AppVisualTheme get visualTheme => _visualTheme;
+  AppShapeStyle get shapeStyle => _shapeStyle;
 
   /// Tamaño real del buffer para `PlayerConfiguration(bufferSize: ...)`.
   int get bufferSizeBytes => _ultraBuffer ? 64 * 1024 * 1024 : 16 * 1024 * 1024;
@@ -68,6 +74,8 @@ class AppSettingsService extends ChangeNotifier {
       _accent = AppAccent.fromCode(sp.getString(_kAccent));
       _surfaceMode = SurfaceBackgroundMode.fromCode(sp.getString(_kSurfaceMode));
       _themeMode = AppThemeMode.fromCode(sp.getString(_kThemeMode));
+      _visualTheme = AppVisualTheme.fromCode(sp.getString(_kVisualTheme));
+      _shapeStyle = AppShapeStyle.fromCode(sp.getString(_kShapeStyle));
       final rawLang = (sp.getString(_kPreferredAudio) ?? 'auto').trim().toLowerCase();
       _preferredAudioLang =
           const {'auto', 'latino', 'sub', 'espanol'}.contains(rawLang)
@@ -132,6 +140,28 @@ class AppSettingsService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_kThemeMode, value.code);
+      InutilTvCloudBackupService.instance.schedulePush();
+    } catch (_) {}
+  }
+
+  Future<void> setVisualTheme(AppVisualTheme value) async {
+    if (_visualTheme == value) return;
+    _visualTheme = value;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kVisualTheme, value.code);
+      InutilTvCloudBackupService.instance.schedulePush();
+    } catch (_) {}
+  }
+
+  Future<void> setShapeStyle(AppShapeStyle value) async {
+    if (_shapeStyle == value) return;
+    _shapeStyle = value;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kShapeStyle, value.code);
       InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
   }

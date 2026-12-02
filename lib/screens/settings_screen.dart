@@ -6,10 +6,10 @@ import '../services/app_settings_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/inutil_cloud_backup_service.dart';
 import '../services/inutil_update_service.dart';
-import '../services/inutil_vpn_tunnel.dart';
 import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/sleep_timer_service.dart';
+import '../services/tunnel_vpn_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../services/watch_history.dart';
 import '../theme/app_colors.dart';
@@ -44,12 +44,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _settings = AppSettingsService.instance;
   final _backup = InutilTvCloudBackupService.instance;
   final _network = NetworkConfigService.instance;
-  final _vpnTunnel = InutilVpnTunnel.instance;
+  final _realVpn = TunnelVpnService.instance;
   bool _syncing = false;
   bool _checkingOta = false;
   bool _checkingNetwork = false;
-  bool _togglingVpn = false;
-  TunnelProbeResult? _vpnProbe;
+  bool _togglingRealVpn = false;
   NetworkReport? _networkReport;
   int _historyCount = 0;
 
@@ -70,46 +69,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await showInutilUpdateDialog(context, release: release);
   }
 
-  Future<void> _toggleVpnTunnel(bool enabled) async {
-    if (_togglingVpn) return;
-    setState(() {
-      _togglingVpn = true;
-      if (!enabled) _vpnProbe = null;
-    });
-    final ok = await _network.setVpnTunnelEnabled(enabled);
+  /// Enciende el Modo VPN Inutix (VpnService real per-app). La primera vez
+  /// el sistema muestra el diálogo de consentimiento; después queda otorgado
+  /// y reconecta solo al abrir la app.
+  Future<void> _toggleRealVpn(bool enabled) async {
+    if (_togglingRealVpn) return;
+    setState(() => _togglingRealVpn = true);
+    final ok = await _network.setVpnRealEnabled(enabled);
     VodCatalogService().clearPageCaches();
-    TunnelProbeResult? probe;
-    if (enabled && ok) {
-      probe = await _vpnTunnel.probeTunnel();
-    }
     if (!mounted) return;
-    setState(() {
-      _togglingVpn = false;
-      _vpnProbe = probe;
-    });
+    setState(() => _togglingRealVpn = false);
+    if (!ok && enabled) {
+      final err = _network.vpnRealError;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(err.isEmpty
+              ? 'Modo VPN Inutix no pudo arrancar'
+              : 'Modo VPN Inutix no pudo arrancar: $err'),
+          duration: const Duration(seconds: 8),
+          // Android 13+: si la app quedo en "ajustes restringidos" (APK
+          // instalada fuera de Play) el dialogo de VPN nunca aparece. La pagina
+          // de ajustes de la app es donde se quita esa restriction.
+          action: SnackBarAction(
+            label: 'Abrir ajustes',
+            onPressed: () => _network.openAppSettings(),
+          ),
+        ),
+      );
+    }
   }
 
-  String _vpnSubtitle() {
-    if (_togglingVpn) {
-      return 'Conectando túnel cifrado con api.inutix.com...';
+  String _realVpnSubtitle() {
+    if (_togglingRealVpn) {
+      return 'Abriendo Modo VPN Inutix solo para esta app...';
     }
-    if (!_network.vpnTunnelEnabled) {
-      return 'Cifra todo el catálogo y el video por tu servidor para saltar '
+    if (!_network.vpnRealEnabled) {
+      return 'Cifra todo el catálogo y el video solo para Inutix TV para saltar '
           'bloqueos de empresa, escuela u hotel (sin apps externas)';
     }
-    final probe = _vpnProbe;
-    if (probe != null) {
-      return probe.ok
-          ? 'Activo · ${probe.millis} ms · todo el tráfico sale cifrado por api.inutix.com'
-          : 'Activo con aviso: ${probe.detail.isEmpty ? "sin respuesta" : probe.detail}';
+    if (_realVpn.connected) {
+      final tLabel = _humanTransportLabel(_realVpn.transportMode);
+      final mode = _realVpn.tlsTolerantUsed ? ' · red corporativa' : '';
+      return 'Conectado$tLabel · ↑${_realVpn.upPackets} pk ↓${_realVpn.downPackets} pk'
+          '$mode · solo esta app';
     }
-    if (_vpnTunnel.lastError != null && _vpnTunnel.lastError!.isNotEmpty) {
-      return 'Activo · ${_vpnTunnel.lastError}';
+    final err = _realVpn.lastError;
+    if (err.isEmpty) {
+      return 'Conectando túnel cifrado solo para esta app...';
     }
-    if (_vpnTunnel.isRunning) {
-      return 'Activo · todo el catálogo y video salen cifrados por api.inutix.com';
+    return 'Reintentando: ${_humanRealVpnError(err)}';
+  }
+
+  String _humanTransportLabel(String raw) {
+    final t = raw.trim().toLowerCase();
+    if (t.isEmpty) return '';
+    if (t == 'h3') return ' · HTTP/3';
+    if (t == 'h3:n2') return ' · HTTP/3 · N2';
+    if (t == 'ws:n2') return ' · WS · N2';
+    if (t == 'ws:wdev') return ' · WS · Cloud';
+    if (t == 'h2:wdev') return ' · HTTP/2 · Cloud';
+    if (t.startsWith('h3:')) return ' · HTTP/3 (${t.substring(3)})';
+    if (t == 'h2') return ' · HTTP/2';
+    if (t.startsWith('h2:')) return ' · HTTP/2 (${t.substring(3)})';
+    if (t == 'ws') return ' · WS 443';
+    if (t.startsWith('ws:')) return ' · WS ${t.substring(3)}';
+    return ' · $t';
+  }
+
+  String _humanRealVpnError(String code) {
+    switch (code) {
+      case 'SSLHandshakeException':
+      case 'SSLPeerUnverifiedException':
+        return _network.tlsFallbackEnabled
+            ? 'la red bloqueó el cifrado, probando ruta alternativa...'
+            : 'certificado de red bloqueado (activa "Redes que revisan el tráfico")';
+      case 'proxy_requiere_auth':
+        return 'el proxy de la red exige usuario y contraseña';
+      case 'proxy_bloqueo_destino':
+      case 'http_403':
+      case 'h3_proxy_intercept':
+        return 'la red bloqueó esta ruta, probando protocolo alternativo...';
+      case 'h3_timeout':
+      case 'h3_net_error':
+        return 'probando otro puerto/protocolo de conexión...';
+      case 'proxy_sin_respuesta':
+        return 'el proxy de la red no responde';
+      case 'vpn_en_curso':
+        return 'esperando liberación de sesión anterior...';
+      case 'http_401':
+        return 'renovando sesión de cuenta...';
+      case 'http_502':
+      case 'http_503':
+        return 'servidor temporalmente ocupado, reintentando...';
+      default:
+        return code;
     }
-    return 'Iniciando túnel cifrado...';
   }
 
   /// Pide el proxy de la red (empresas, hoteles, aeropuertos) y lo guarda.
@@ -246,6 +300,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Consejo legible según lo que respondió la comprobación.
   String _networkAdvice(NetworkReport report) {
+    final isTv = TvModeService.instance.isTv;
     if (report.allOk) {
       return 'Todo en orden. Si aun así un título no abre, reintenta: suele '
           'ser ese servidor, no tu red.';
@@ -254,22 +309,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
       (c) => !c.ok && c.detail.startsWith('HTTP 5'),
     );
     if (saturado) {
-      return 'El video respondió con un error (servidor saturado o '
-          'filtro de tu red). Vuelve a comprobar la conexión en un '
-          'momento; si sigue igual en esta red, escríbele el punto de '
-          'salida de tu empresa en «Salida por proxy».';
+      return isTv
+          ? 'El servidor de video respondió con un error temporal. Vuelve a '
+              'comprobar la conexión en un momento.'
+          : 'El video respondió con un error (servidor saturado o '
+              'filtro de tu red). Vuelve a comprobar la conexión en un '
+              'momento; si sigue igual en esta red, escríbele el punto de '
+              'salida de tu empresa en «Salida por proxy».';
     }
-    if (report.viaProxy) {
+    if (!isTv && report.viaProxy) {
       return 'El proxy configurado no está dejando pasar todo. Revisa la '
           'dirección con tu empresa o vuelve a dejarlo vacío.';
     }
     if (!report.viaSecureDns) {
-      return 'Activa «Búsqueda segura de servidores»: tu red está '
-          'bloqueando algunos sitios. Si tu empresa usa un punto de '
-          'salida, escríbelo en «Salida por proxy».';
+      return isTv
+          ? 'Activa «Búsqueda segura de servidores»: tu proveedor de internet '
+              'está bloqueando algunos sitios.'
+          : 'Activa «Búsqueda segura de servidores»: tu red está '
+              'bloqueando algunos sitios. Si tu empresa usa un punto de '
+              'salida, escríbelo en «Salida por proxy».';
     }
-    return 'Tu red bloquea incluso la conexión cifrada. Pide a tu empresa que '
-        'permita los dominios de video, o usa datos móviles.';
+    return isTv
+        ? 'Tu conexión no responde en algunos servidores. Revisa el Wi-Fi o '
+            'cable Ethernet de tu TV Box y vuelve a intentarlo.'
+        : 'Tu red bloquea incluso la conexión cifrada. Pide a tu empresa que '
+            'permita los dominios de video, o usa datos móviles.';
   }
 
   Future<void> _loadHistory() async {
@@ -311,7 +375,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() => _syncing = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Estado de licencia sincronizado con Firebase.'),
+          content: Text('Estado de licencia sincronizado con tu cuenta Inutix.'),
           duration: Duration(seconds: 2),
         ),
       );
@@ -391,7 +455,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content:
-                                  Text('Contraseña actualizada en Firebase.'),
+                                  Text('Contraseña actualizada en tu cuenta Inutix.'),
                             ),
                           );
                         }
@@ -421,7 +485,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
         ),
         content: Text(
-          'Se eliminará el progreso de $_historyCount títulos. Tu cuenta y licencia Firebase no se ven afectadas.',
+          'Se eliminará el progreso de $_historyCount títulos. Tu cuenta y licencia Inutix no se ven afectadas.',
         ),
         actions: [
           TextButton(
@@ -449,7 +513,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
         content: const Text(
-          'Se desvinculará este equipo de tu cuenta Firebase. Podrás volver a iniciar sesión en cualquier momento.',
+          'Se desvinculará este equipo de tu cuenta Inutix. Podrás volver a iniciar sesión en cualquier momento.',
         ),
         actions: [
           TextButton(
@@ -489,7 +553,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _settings,
         _backup,
         _network,
-        _vpnTunnel,
+        _realVpn,
         SleepTimerService.instance,
         OfflineVaultService.instance,
       ]),
@@ -663,7 +727,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           return Tooltip(
                             message: a.labelEs,
                             child: TvFocusable(
-                              onTap: () => _settings.setAccent(a),
+                              onTap: () {
+                                if (!TvModeService.instance.isTv) {
+                                  HapticFeedback.selectionClick();
+                                }
+                                _settings.setAccent(a);
+                              },
                               borderRadius: BorderRadius.circular(20),
                               focusScale: 1.12,
                               child: AnimatedContainer(
@@ -701,29 +770,75 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 16),
                     Divider(color: AppColors.dividerFor(context), height: 1),
                     const SizedBox(height: 14),
-                    Text('Superficies y barra flotante',
+                    Text('Estilo de fondo',
                         style: appListCardTitleStyle(context)),
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        for (final mode in SurfaceBackgroundMode.values)
+                        for (final vt in AppVisualTheme.values)
                           Expanded(
                             child: Padding(
                               padding: EdgeInsets.only(
-                                right: mode == SurfaceBackgroundMode.values.last
-                                    ? 0
-                                    : 8,
+                                right: vt == AppVisualTheme.values.last ? 0 : 8,
                               ),
                               child: _choicePill(
                                 context,
-                                label: mode.labelEs,
-                                selected: _settings.surfaceMode == mode,
-                                onTap: () => _settings.setSurfaceMode(mode),
+                                label: vt.labelEs,
+                                selected: _settings.visualTheme == vt,
+                                onTap: () => _settings.setVisualTheme(vt),
                               ),
                             ),
                           ),
                       ],
                     ),
+                    const SizedBox(height: 14),
+                    Text('Forma de tarjetas',
+                        style: appListCardTitleStyle(context)),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        for (final sh in AppShapeStyle.values)
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                right: sh == AppShapeStyle.values.last ? 0 : 8,
+                              ),
+                              child: _choicePill(
+                                context,
+                                label: sh.labelEs,
+                                selected: _settings.shapeStyle == sh,
+                                onTap: () => _settings.setShapeStyle(sh),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (!TvModeService.of(context)) ...[
+                      const SizedBox(height: 14),
+                      Text('Superficies y barra flotante',
+                          style: appListCardTitleStyle(context)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final mode in SurfaceBackgroundMode.values)
+                            Expanded(
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  right: mode == SurfaceBackgroundMode.values.last
+                                      ? 0
+                                      : 8,
+                                ),
+                                child: _choicePill(
+                                  context,
+                                  label: mode.labelEs,
+                                  selected: _settings.surfaceMode == mode,
+                                  onTap: () => _settings.setSurfaceMode(mode),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     Text('Tema', style: appListCardTitleStyle(context)),
                     const SizedBox(height: 8),
@@ -815,7 +930,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       context,
                       glyph: InutilGlyph.refresh,
                       title: 'Sincronizar licencia',
-                      subtitle: 'Actualiza tu vigencia desde Cloud Firestore',
+                      subtitle: 'Actualiza tu vigencia desde tu cuenta Inutix',
                       trailing: _syncing
                           ? SizedBox.square(
                               dimension: 18,
@@ -834,7 +949,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       title: 'Respaldar biblioteca en la nube',
                       subtitle: _backup.lastPushAt != null
                           ? 'Mi Lista, historial, canales favoritos y ajustes guardados'
-                          : 'Guarda Mi Lista, historial, favoritos y ajustes en Firebase',
+                          : 'Guarda Mi Lista, historial, favoritos y ajustes en la nube de Inutix',
                       trailing: _backup.isBusy
                           ? SizedBox.square(
                               dimension: 18,
@@ -920,20 +1035,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     Divider(color: AppColors.dividerFor(context), height: 1),
-                    SwitchListTile(
-                      value: _settings.ultraBuffer,
-                      onChanged: _settings.setUltraBuffer,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Carga anticipada amplia',
-                        style: appListCardTitleStyle(context),
+                    if (!TvModeService.of(context)) ...[
+                      SwitchListTile(
+                        value: _settings.ultraBuffer,
+                        onChanged: _settings.setUltraBuffer,
+                        activeThumbColor: accent,
+                        title: Text(
+                          'Carga anticipada amplia',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          'Guarda 64 MB por adelantado para evitar cortes',
+                          style: appListCardSubtitleStyle(context),
+                        ),
                       ),
-                      subtitle: Text(
-                        'Guarda 64 MB por adelantado para evitar cortes',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                    ],
                     SwitchListTile(
                       value: _settings.preloadNextEpisode,
                       onChanged: _settings.setPreloadNextEpisode,
@@ -1054,35 +1171,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 context,
                 child: Column(
                   children: [
-                    SwitchListTile(
-                      value: _network.vpnTunnelEnabled,
-                      onChanged: _togglingVpn ? null : _toggleVpnTunnel,
-                      activeThumbColor: accent,
-                      secondary: _togglingVpn
-                          ? SizedBox.square(
-                              dimension: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
+                    if (!TvModeService.of(context)) ...[
+                      SwitchListTile(
+                        value: _network.vpnRealEnabled,
+                        onChanged: _togglingRealVpn ? null : _toggleRealVpn,
+                        activeThumbColor: accent,
+                        secondary: _togglingRealVpn
+                            ? SizedBox.square(
+                                dimension: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : Icon(
+                                Icons.vpn_lock_rounded,
+                                size: 22,
+                                color:
+                                    _network.vpnRealActive ? accent : subColor,
                               ),
-                            )
-                          : Icon(
-                              Icons.vpn_lock_rounded,
-                              size: 22,
-                              color: _network.vpnTunnelActive
-                                  ? accent
-                                  : subColor,
-                            ),
-                      title: Text(
-                        'Modo VPN Inutix',
-                        style: appListCardTitleStyle(context),
+                        title: Text(
+                          'Modo VPN Inutix',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          _realVpnSubtitle(),
+                          style: appListCardSubtitleStyle(context),
+                        ),
                       ),
-                      subtitle: Text(
-                        _vpnSubtitle(),
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                    ],
                     SwitchListTile(
                       value: _network.secureDnsEnabled,
                       onChanged: _network.setSecureDnsEnabled,
@@ -1097,35 +1215,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: appListCardSubtitleStyle(context),
                       ),
                     ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    SwitchListTile(
-                      value: _network.tlsFallbackEnabled,
-                      onChanged: _network.setTlsFallbackEnabled,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Redes que revisan el tráfico',
-                        style: appListCardTitleStyle(context),
+                    if (!TvModeService.of(context)) ...[
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      SwitchListTile(
+                        value: _network.tlsFallbackEnabled,
+                        onChanged: _network.setTlsFallbackEnabled,
+                        activeThumbColor: accent,
+                        title: Text(
+                          'Redes que revisan el tráfico',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          'Reintenta solo si tu empresa u hotel cifra lo que '
+                          'navegas',
+                          style: appListCardSubtitleStyle(context),
+                        ),
                       ),
-                      subtitle: Text(
-                        'Reintenta solo si tu empresa u hotel cifra lo que '
-                        'navegas',
-                        style: appListCardSubtitleStyle(context),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.shield,
+                        title: 'Salida por proxy',
+                        subtitle: _network.vpnRealActive
+                            ? 'Modo VPN Inutix activo (${_network.externalProxyHostPort.isEmpty ? "directo" : "vía ${_network.externalProxyHostPort}"})'
+                            : _network.systemProxyDetected
+                                ? 'Detectado en tu red: ${_network.systemProxyHostPort} · se usa solo, sin VPN'
+                                : _network.externalProxyHostPort.isNotEmpty
+                                    ? '${_network.externalProxyHostPort} · el video sale por ahí'
+                                    : 'Directo (lo normal en casa)',
+                        onTap: _editProxySetting,
                       ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.shield,
-                      title: 'Salida por proxy',
-                      subtitle: _network.vpnTunnelActive
-                          ? 'Túnel VPN Inutix activo (${_network.externalProxyHostPort.isEmpty ? "directo" : "vía ${_network.externalProxyHostPort}"})'
-                          : _network.systemProxyDetected
-                              ? 'Detectado en tu red: ${_network.systemProxyHostPort} · se usa solo, sin VPN'
-                              : _network.externalProxyHostPort.isNotEmpty
-                                  ? '${_network.externalProxyHostPort} · el video sale por ahí'
-                                  : 'Directo (lo normal en casa)',
-                      onTap: _editProxySetting,
-                    ),
+                    ],
                     Divider(color: AppColors.dividerFor(context), height: 1),
                     _actionRow(
                       context,
@@ -1161,22 +1281,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 context,
                 child: Column(
                   children: [
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.download,
-                      title: 'Descargas sin conexión',
-                      subtitle: OfflineVaultService.instance.items.isEmpty
-                          ? 'Sin descargas guardadas'
-                          : '${OfflineVaultService.instance.completedCount} disponibles · ${OfflineVaultService.formatBytes(OfflineVaultService.instance.totalVaultBytes)}',
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const DownloadsScreen(),
-                          ),
-                        );
-                      },
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
+                    if (!TvModeService.of(context) ||
+                        OfflineVaultService.instance.items.isNotEmpty) ...[
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.download,
+                        title: 'Descargas sin conexión',
+                        subtitle: OfflineVaultService.instance.items.isEmpty
+                            ? 'Sin descargas guardadas'
+                            : '${OfflineVaultService.instance.completedCount} disponibles · ${OfflineVaultService.formatBytes(OfflineVaultService.instance.totalVaultBytes)}',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const DownloadsScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                    ],
                     _actionRow(
                       context,
                       glyph: InutilGlyph.update,
@@ -1312,35 +1435,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
     VoidCallback? onTap,
   }) {
     final subColor = AppColors.contentSubtitleFor(context);
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            _squircleIcon(context, glyph),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: appListCardTitleStyle(context)),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: appListCardSubtitleStyle(context)),
-                ],
-              ),
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          _squircleIcon(context, glyph),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: appListCardTitleStyle(context)),
+                const SizedBox(height: 2),
+                Text(subtitle, style: appListCardSubtitleStyle(context)),
+              ],
             ),
-            const SizedBox(width: 8),
-            trailing ??
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: subColor.withValues(alpha: 0.5),
-                  size: 20,
-                ),
-          ],
-        ),
+          ),
+          const SizedBox(width: 8),
+          trailing ??
+              Icon(
+                Icons.chevron_right_rounded,
+                color: subColor.withValues(alpha: 0.5),
+                size: 20,
+              ),
+        ],
       ),
     );
+    if (TvModeService.of(context)) {
+      return TvFocusable(
+        onTap: onTap,
+        enabled: onTap != null,
+        borderRadius: BorderRadius.circular(12),
+        focusScale: 1.01,
+        child: row,
+      );
+    }
+    return InkWell(onTap: onTap, child: row);
   }
 
   Widget _choicePill(
@@ -1355,9 +1485,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final border = AppColors.cardBorderFor(context);
     final subColor = AppColors.contentSubtitleFor(context);
 
+    final pillRadius = AppColors.pillRadiusFor(context).clamp(6.0, 14.0);
     return TvFocusable(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      onTap: () {
+        if (!TvModeService.instance.isTv) {
+          HapticFeedback.selectionClick();
+        }
+        onTap();
+      },
+      borderRadius: BorderRadius.circular(pillRadius),
       focusScale: 1.02,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
@@ -1365,7 +1501,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: selected ? accent : surface,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(pillRadius),
           border: Border.all(
             color: selected ? accent : border,
             width: 0.8,

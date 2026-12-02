@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'firebase_config.dart';
 import 'inutil_vpn_tunnel.dart';
+import 'tunnel_vpn_service.dart';
+import 'tv_mode_service.dart';
 
 /// Bitacora de red opcional, pensada para depurar en escritorio y en la
 /// prueba en vivo (`INUTILTV_REAL_NET=1 INUTILTV_NET_DEBUG=1 flutter test ...`).
@@ -86,6 +88,7 @@ class NetworkConfigService extends ChangeNotifier {
   static const _kTlsFallback = 'inutiltv_net_tls_fallback_v1';
   static const _kProxy = 'inutiltv_net_proxy_v1';
   static const _kVpnTunnel = 'inutiltv_net_vpn_tunnel_v1';
+  static const _kVpnReal = 'inutiltv_net_vpn_real_v1';
 
   /// Entornos DoH públicos (JSON) en orden de preferencia.
   static const List<String> _kDohEndpoints = [
@@ -138,6 +141,9 @@ class NetworkConfigService extends ChangeNotifier {
   bool _secureDns = true;
   bool _tlsFallback = true;
   bool _vpnTunnel = false;
+  bool _vpnReal = false;
+  String _vpnRealError = '';
+  bool _realVpnWired = false;
   String _proxy = '';
   String _systemProxy = '';
   // La red de la empresa está filtrando de verdad: el DNS del sistema respondió
@@ -169,6 +175,18 @@ class NetworkConfigService extends ChangeNotifier {
   /// `true` cuando el Modo VPN está encendido y el proxy local `127.0.0.1` está listo.
   bool get vpnTunnelActive => _vpnTunnel && InutilVpnTunnel.instance.isRunning;
 
+  /// VPN real a nivel de app (`VpnService` per-app): solo el tráfico de esta app
+  /// baja por el túnel; el resto del dispositivo sale por la red normal.
+  bool get vpnRealEnabled => _vpnReal;
+
+  /// `true` cuando el túnel del `VpnService` está conectado al nodo.
+  bool get vpnRealActive => _vpnReal && TunnelVpnService.instance.connected;
+
+  /// Último error visible del VPN real (consentencia, sesión, red).
+  String get vpnRealError => TunnelVpnService.instance.lastError.isNotEmpty
+      ? TunnelVpnService.instance.lastError
+      : _vpnRealError;
+
   /// `host:puerto` del proxy manual (vacío = usar proxy del sistema o salida directa).
   String get proxyHostPort => _proxy;
 
@@ -199,7 +217,7 @@ class NetworkConfigService extends ChangeNotifier {
 
   /// true cuando hay alguna restricción activada (proxy manual/sistema, VPN o DNS seguro).
   bool get restrictionsActive =>
-      effectiveProxyHostPort.isNotEmpty || _secureDns || _vpnTunnel;
+      effectiveProxyHostPort.isNotEmpty || _secureDns || _vpnTunnel || _vpnReal;
 
   /// Valor para la propiedad `proxy-url` de libmpv (null = sin proxy).
   String? get mpvProxyUrl =>
@@ -287,6 +305,8 @@ class NetworkConfigService extends ChangeNotifier {
     _dohEndpointsOverride = null;
     _systemProxy = '';
     _vpnTunnel = false;
+    _vpnReal = false;
+    _vpnRealError = '';
   }
 
   /// `true` dentro de `flutter test`, donde no se toca la red real.
@@ -320,12 +340,31 @@ class NetworkConfigService extends ChangeNotifier {
       final sp = await SharedPreferences.getInstance();
       _secureDns = sp.getBool(_kSecureDns) ?? true;
       _tlsFallback = sp.getBool(_kTlsFallback) ?? true;
-      _vpnTunnel = sp.getBool(_kVpnTunnel) ?? false;
+      // El antiguo proxy local `_kVpnTunnel` fue sustituido por el Modo VPN Inutix
+      // real (`_kVpnReal` / `TunnelVpnService`); nunca autoarrancamos el proxy legado.
+      _vpnTunnel = false;
+      // En Smart TV / TV Box el Modo VPN móvil no aplica (permanece apagado).
+      _vpnReal = TvModeService.instance.isTv
+          ? false
+          : (sp.getBool(_kVpnReal) ?? false);
       _proxy = _normalizeProxy(sp.getString(_kProxy) ?? '') ?? '';
     } catch (_) {}
     await refreshSystemProxy();
-    if (_vpnTunnel && !_hermetic) {
-      await InutilVpnTunnel.instance.ensureStarted();
+    // El `VpnService` Kotlin manda `onEvent` por el mismo canal: hay que
+    // instalar el handler antes de que llegue el primer cambio de estado.
+    if (!_hermetic && !kIsWeb && Platform.isAndroid && !TvModeService.instance.isTv) {
+      await TunnelVpnService.installEventHandler();
+      if (!_realVpnWired) {
+        _realVpnWired = true;
+        // Los cambios de estado del lado Android re-avisan a esta clase, asi la
+        // UI de Ajustes se refresca sin sondeo.
+        TunnelVpnService.instance.addListener(notifyListeners);
+      }
+      // Reconexión automática al arranque: solo si la consentencia ya está
+      // otorgada, para no abrir el diálogo sin que el usuario lo pida.
+      if (_vpnReal && await TunnelVpnService.instance.prepare()) {
+        await TunnelVpnService.instance.enable();
+      }
     }
     _loaded = true;
     installGlobalOverride();
@@ -351,6 +390,65 @@ class NetworkConfigService extends ChangeNotifier {
     return ok;
   }
 
+  /// Enciende o apaga el VPN real a nivel de app (`VpnService` per-app, solo
+  /// esta app baja por el túnel). Devuelve `false` si no se logró: falta
+  /// consentencia del sistema, no hay sesión de cuenta, o el servicio no
+  /// arrancó. El estado persistido queda en `false` en esos casos.
+  Future<bool> setVpnRealEnabled(bool value) async {
+    if (value && TvModeService.instance.isTv) {
+      _vpnReal = false;
+      _vpnRealError = 'no disponible en Smart TV / TV Box';
+      await _persist(_kVpnReal, false);
+      notifyListeners();
+      return false;
+    }
+    if (kIsWeb || !Platform.isAndroid) {
+      _vpnRealError = 'solo disponible en Android';
+      return false;
+    }
+    _vpnReal = value;
+    _vpnRealError = '';
+    await _persist(_kVpnReal, value);
+    var ok = true;
+    if (value) {
+      if (!await TunnelVpnService.instance.prepare()) {
+        ok = await TunnelVpnService.instance.requestConsent();
+        if (!ok) {
+          // `requestConsent` deja en `lastError` la causa real (no habia actividad
+          // para el dialogo, `prepare_failed`, etc.); "denegada" solo se reporta
+          // cuando el usuario no la otorgo dentro de la ventana de 60 s. El
+          // prefijo interno (`consent:`/`prepare:`) se quita para el snackbar.
+          final svc = TunnelVpnService.instance.lastError;
+          final clean = svc
+              .replaceFirst('consent: ', '')
+              .replaceFirst('prepare: ', '');
+          _vpnRealError =
+              (svc.startsWith('consent:') || svc.startsWith('prepare:'))
+                  ? (clean.isEmpty ? 'consentimiento de VPN denegado' : clean)
+                  : 'consentimiento de VPN denegado';
+        }
+      }
+      if (ok) ok = await TunnelVpnService.instance.enable();
+    } else {
+      await TunnelVpnService.instance.disable();
+    }
+    if (!ok) {
+      _vpnReal = false;
+      await _persist(_kVpnReal, false);
+    }
+    notifyListeners();
+    return ok;
+  }
+
+  /// Abre la pagina de ajustes del sistema para esta app. En Android 13+ las
+  /// apps instaladas fuera de Play quedan en "ajustes restringidos" y ahi el
+  /// dialogo de consentimiento del VPN nunca aparece.
+  Future<void> openAppSettings() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    await TunnelVpnService.instance.openAppSettings();
+    notifyListeners();
+  }
+
   Future<void> setSecureDnsEnabled(bool value) async {
     if (_secureDns == value) return;
     _secureDns = value;
@@ -365,6 +463,9 @@ class NetworkConfigService extends ChangeNotifier {
     _tlsInspectedHosts.clear();
     notifyListeners();
     await _persist(_kTlsFallback, value);
+    if (_vpnReal && !_hermetic && !kIsWeb && Platform.isAndroid) {
+      unawaited(TunnelVpnService.instance.enable());
+    }
   }
 
   /// Guarda [raw] (`host`, `host:puerto` o `http://host:puerto`).
@@ -375,6 +476,9 @@ class NetworkConfigService extends ChangeNotifier {
       _proxy = '';
       notifyListeners();
       await _persist(_kProxy, '');
+      if (_vpnReal && !_hermetic && !kIsWeb && Platform.isAndroid) {
+        unawaited(TunnelVpnService.instance.enable());
+      }
       return null;
     }
     final normalized = _normalizeProxy(clean);
@@ -384,6 +488,9 @@ class NetworkConfigService extends ChangeNotifier {
     _proxy = normalized;
     notifyListeners();
     await _persist(_kProxy, normalized);
+    if (_vpnReal && !_hermetic && !kIsWeb && Platform.isAndroid) {
+      unawaited(TunnelVpnService.instance.enable());
+    }
     return null;
   }
 
@@ -917,7 +1024,21 @@ class NetworkConfigService extends ChangeNotifier {
     _dbg('diagnostico: inicio');
     await refreshSystemProxy();
     final checks = <NetworkCheck>[];
-    if (_vpnTunnel) {
+    if (_vpnReal && !TvModeService.instance.isTv) {
+      final st = await TunnelVpnService.instance.status();
+      final connected = st['connected'] == true;
+      final mode = (st['transportMode'] as String? ?? '').trim();
+      checks.add(NetworkCheck(
+        label: 'Modo VPN Inutix',
+        ok: connected,
+        millis: 0,
+        detail: connected
+            ? (mode.isEmpty ? 'conectado' : 'conectado ($mode)')
+            : (TunnelVpnService.instance.lastError.isNotEmpty
+                ? TunnelVpnService.instance.lastError
+                : 'conectando...'),
+      ));
+    } else if (_vpnTunnel) {
       final probe = await InutilVpnTunnel.instance.probeTunnel();
       checks.add(NetworkCheck(
         label: 'Túnel VPN',

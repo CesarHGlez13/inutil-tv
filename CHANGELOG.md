@@ -1,5 +1,26 @@
 # Changelog — Inutix TV
 
+## 3.3.70 — 2026-12-01
+- **Modo VPN Inutix unificado:** Se retiró el interruptor anterior duplicado y ahora **Modo VPN Inutix** activa directamente el túnel VPN real solo para Inutix TV (multiprotocolo HTTP/3 + HTTP/2 + WS y respaldo 24/7), también desde el botón rápido al recuperar el catálogo.
+
+## 3.3.69 — 2026-12-01
+- **VPN real multinodo 24/7 con respaldo automático:** Incorpora un segundo nodo de salida en la nube con failover transparente y dominio alternativo para mantener la conexión incluso ante reinicios, saturación o bloqueos estrictos de red.
+
+## 3.3.68 — 2026-12-01
+- **VPN real multi-usuario simultáneo:** Múltiples dispositivos pueden usar el túnel cifrado al mismo tiempo con direcciones privadas independientes y aislamiento entre sesiones, eliminando la espera de sesión ocupada.
+
+## 3.3.67 — 2026-12-01
+- **VPN real multiprotocolo y multipuerto automático:** Ahora combina 9 rutas de salida (HTTP/3, HTTP/2 y modo clásico en puertos 443, 8443, 2053, 2083 y 2096) para adaptarse a cualquier tipo de bloqueo de empresa, escuela u hotel.
+- **Memoria por red y estado visible:** Recuerda qué ruta funcionó en cada Wi-Fi para reconectar en milisegundos y muestra en Ajustes el transporte activo (HTTP/3, HTTP/2 o WS).
+
+## 3.3.66 — 2026-12-01
+- **VPN real con transporte alternativo HTTP/3:** Si una red de empresa, escuela u hotel bloquea la conexión web tradicional, el túnel dedicado solo a Inutix TV cambia automáticamente a HTTP/3 en menos de un segundo para navegar y reproducir sin interrupciones.
+
+## 3.3.65 — 2026-12-01
+- **VPN real para redes de empresa, escuela u hotel:** El túnel dedicado solo a Inutix TV ahora funciona también en redes que revisan el tráfico o exigen proxy de salida, manteniendo el resto de tu dispositivo en tu red normal.
+- **Reconexión fluida entre Wi-Fi y datos móviles:** Al cambiar de red el túnel renueva tu conexión automáticamente sin quedar atascado esperando sesiones anteriores.
+- **Permiso de VPN más confiable en Android recientes:** Corrige el cierre inmediato del diálogo de confirmación en equipos Honor y Xiaomi y mejora los avisos en Ajustes.
+
 ## 3.3.60 — 2026-11-29
 - **Validación y auto-reparación de canales, películas, series y anime:** Detecta enlaces caídos o congelamientos en reproducción, recuerda señales muertas para evitar reintentos inútiles, salta automáticamente a respaldos activos y oculta o relega títulos temporalmente rotos.
 - **Catálogo de TV en Vivo y clásicos verificado:** Limpieza de canales caídos en el catálogo base (`1,134` canales activos verificados, señales muertas removidas o reparadas con respaldos en vivo) y validación directa de clásicos y enlaces disponibles.

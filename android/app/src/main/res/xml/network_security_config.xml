@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuración de seguridad de red para redes corporativas/MDM:
+  - Confía en certificados del sistema Y certificados de usuario (CAs de empresa
+    instaladas en el dispositivo Android 7+).
+  - Mantiene cleartextTrafficPermitted="true" para el proxy HLS local 127.0.0.1
+    y canales IPTV HTTP.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -181,10 +181,11 @@ class _PosterCardState extends State<PosterCard> {
       );
     }
 
+    final posterRadius = AppColors.posterRadiusFor(context);
     return RepaintBoundary(
       child: TvFocusable(
         onTap: widget.onTap,
-        borderRadius: BorderRadius.circular(appArtworkRadius),
+        borderRadius: BorderRadius.circular(posterRadius),
         focusScale: 1.045,
         pressScale: 0.96,
         showFocusBorder: false,
@@ -221,7 +222,7 @@ class _PosterCardState extends State<PosterCard> {
     // Canvas en vivo (v3.3.18): en TV al enfocar la tarjeta, en el teléfono
     // manteniendo pulsado. Sin stills reales => se queda la carátula de siempre.
     final live = (_pressed || _liveHold) && item.highlightStills.length >= 2;
-    final radius = BorderRadius.circular(appArtworkRadius);
+    final radius = BorderRadius.circular(AppColors.posterRadiusFor(context));
 
     return DecoratedBox(
       position: DecorationPosition.foreground,

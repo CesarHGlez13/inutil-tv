@@ -50,15 +50,35 @@ abstract final class AppColors {
         SurfaceBackgroundMode.liquidGlass;
   }
 
+  static AppVisualTheme visualThemeFor(BuildContext context) {
+    return Theme.of(context).extension<AppVisualStyleTheme>()?.visualTheme ??
+        AppVisualTheme.inutixOriginal;
+  }
+
+  static AppShapeStyle shapeStyleFor(BuildContext context) {
+    return Theme.of(context).extension<AppVisualStyleTheme>()?.shapeStyle ??
+        AppShapeStyle.organic;
+  }
+
+  static double cardRadiusFor(BuildContext context) =>
+      shapeStyleFor(context).cardRadius;
+
+  static double posterRadiusFor(BuildContext context) =>
+      shapeStyleFor(context).posterRadius;
+
+  static double pillRadiusFor(BuildContext context) =>
+      shapeStyleFor(context).pillRadius;
+
   static Color cardSurfaceFor(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final accent = accentSeedFor(context);
     final isDark = theme.brightness == Brightness.dark;
     if (isDark) {
+      final base = visualThemeFor(context).surfaceDark;
       return Color.alphaBlend(
         accent.withValues(alpha: 0.045),
-        carbonSurface,
+        base,
       );
     }
     return Color.alphaBlend(
@@ -71,9 +91,10 @@ abstract final class AppColors {
     final theme = Theme.of(context);
     final accent = accentSeedFor(context);
     if (theme.brightness == Brightness.dark) {
+      final base = visualThemeFor(context).elevatedDark;
       return Color.alphaBlend(
         accent.withValues(alpha: 0.055),
-        carbonElevated,
+        base,
       );
     }
     return theme.colorScheme.surfaceContainerHighest;
@@ -99,9 +120,10 @@ abstract final class AppColors {
     final theme = Theme.of(context);
     final accent = accentSeedFor(context);
     if (theme.brightness == Brightness.dark) {
+      final base = visualThemeFor(context).inputDark;
       return Color.alphaBlend(
         accent.withValues(alpha: 0.04),
-        const Color(0xFF131318),
+        base,
       );
     }
     return Color.alphaBlend(
@@ -134,13 +156,20 @@ abstract final class AppColors {
   static ThemeData buildDarkTheme({
     required AppAccent accent,
     required SurfaceBackgroundMode surfaceBackgroundMode,
+    AppVisualTheme visualTheme = AppVisualTheme.inutixOriginal,
+    AppShapeStyle shapeStyle = AppShapeStyle.organic,
   }) {
+    final scaffoldDark = visualTheme.scaffoldDark;
+    final surfaceDark = visualTheme.surfaceDark;
+    final elevatedDark = visualTheme.elevatedDark;
+    final inputDark = visualTheme.inputDark;
+
     final scheme = ColorScheme.fromSeed(
       seedColor: accent.seedColor,
       brightness: Brightness.dark,
     ).copyWith(
-      surface: carbonSurface,
-      surfaceContainerHighest: carbonElevated,
+      surface: surfaceDark,
+      surfaceContainerHighest: elevatedDark,
       primary: accent.seedColor,
       onPrimary: ThemeData.estimateBrightnessForColor(accent.seedColor) ==
               Brightness.light
@@ -161,60 +190,63 @@ abstract final class AppColors {
       extensions: [
         AppAccentTheme.fromAccent(accent),
         AppSurfaceTheme(backgroundMode: surfaceBackgroundMode),
+        AppVisualStyleTheme(visualTheme: visualTheme, shapeStyle: shapeStyle),
       ],
-      scaffoldBackgroundColor: carbonScaffold,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: carbonScaffold,
+      scaffoldBackgroundColor: scaffoldDark,
+      appBarTheme: AppBarTheme(
+        backgroundColor: scaffoldDark,
         surfaceTintColor: Colors.transparent,
-        foregroundColor: Color(0xFFF5F7F5),
+        foregroundColor: const Color(0xFFF5F7F5),
         elevation: 0,
       ),
       cardTheme: CardThemeData(
         color: Color.alphaBlend(
           accent.seedColor.withValues(alpha: 0.045),
-          carbonSurface,
+          surfaceDark,
         ),
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(shapeStyle.cardRadius),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: Color.alphaBlend(
           accent.seedColor.withValues(alpha: 0.05),
-          const Color(0xFF0E0E13),
+          elevatedDark,
         ),
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(shapeStyle.cardRadius + 2),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
         ),
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
-        backgroundColor: Color(0xFF0C0C10),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: surfaceDark,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(shapeStyle.cardRadius + 8),
+          ),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: const Color(0xFF17181E),
+        backgroundColor: elevatedDark,
         contentTextStyle: const TextStyle(
           color: Colors.white,
           fontWeight: FontWeight.w600,
         ),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(shapeStyle.inputRadius),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
         ),
         behavior: SnackBarBehavior.floating,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xFF131318),
+        fillColor: inputDark,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(shapeStyle.inputRadius),
           borderSide: BorderSide.none,
         ),
       ),
@@ -287,6 +319,8 @@ abstract final class AppColors {
   static ThemeData buildLightTheme({
     required AppAccent accent,
     required SurfaceBackgroundMode surfaceBackgroundMode,
+    AppVisualTheme visualTheme = AppVisualTheme.inutixOriginal,
+    AppShapeStyle shapeStyle = AppShapeStyle.organic,
   }) {
     final lightPrimary = accent == AppAccent.white
         ? const Color(0xFF181A1F)
@@ -313,6 +347,7 @@ abstract final class AppColors {
       extensions: [
         AppAccentTheme.fromAccent(accent),
         AppSurfaceTheme(backgroundMode: surfaceBackgroundMode),
+        AppVisualStyleTheme(visualTheme: visualTheme, shapeStyle: shapeStyle),
       ],
       scaffoldBackgroundColor: lightScaffold,
       appBarTheme: const AppBarTheme(
@@ -325,7 +360,7 @@ abstract final class AppColors {
         color: Colors.white,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(shapeStyle.cardRadius),
           side: BorderSide(color: Colors.black.withValues(alpha: 0.08)),
         ),
       ),
@@ -333,15 +368,17 @@ abstract final class AppColors {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(shapeStyle.cardRadius + 2),
           side: BorderSide(color: Colors.black.withValues(alpha: 0.08)),
         ),
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
+      bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(shapeStyle.cardRadius + 8),
+          ),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
@@ -350,7 +387,9 @@ abstract final class AppColors {
           color: Colors.white,
           fontWeight: FontWeight.w600,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(shapeStyle.inputRadius),
+        ),
         behavior: SnackBarBehavior.floating,
       ),
     );

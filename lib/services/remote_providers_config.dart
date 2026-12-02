@@ -34,6 +34,12 @@ class RemoteProvidersConfig {
     'https://wv3.cuevana3.eu',
   ];
 
+  static const List<String> defaultPelisflixMirrors = [
+    'https://pelisflix1.gold',
+    'https://pelisflix1.guru',
+    'https://pelisflix.bio',
+  ];
+
   static const List<String> defaultVidHideMirrors = [
     'callistanise.com',
     'peytonepre.com',
@@ -57,6 +63,7 @@ class RemoteProvidersConfig {
   String _jkAnimeBaseUrl = defaultJkAnimeBaseUrl;
   String _tioAnimeBaseUrl = defaultTioAnimeBaseUrl;
   List<String> _poseidonMirrors = defaultPoseidonMirrors;
+  List<String> _pelisflixMirrors = defaultPelisflixMirrors;
   List<String> _vidHideMirrors = defaultVidHideMirrors;
   List<String> _streamWishMirrors = defaultStreamWishMirrors;
   String _updatedAt = '';
@@ -69,6 +76,7 @@ class RemoteProvidersConfig {
   String get jkAnimeBaseUrl => _jkAnimeBaseUrl;
   String get tioAnimeBaseUrl => _tioAnimeBaseUrl;
   List<String> get poseidonMirrors => _poseidonMirrors;
+  List<String> get pelisflixMirrors => _pelisflixMirrors;
   List<String> get vidHideMirrors => _vidHideMirrors;
   List<String> get streamWishMirrors => _streamWishMirrors;
   String get updatedAt => _updatedAt;
@@ -235,6 +243,11 @@ class RemoteProvidersConfig {
     final poseidon = _cleanUrlList(map['poseidonMirrors']);
     if (poseidon != null) _poseidonMirrors = List<String>.unmodifiable(poseidon);
 
+    final pelisflix = _cleanUrlList(map['pelisflixMirrors']);
+    if (pelisflix != null) {
+      _pelisflixMirrors = List<String>.unmodifiable(pelisflix);
+    }
+
     final vidHide = _cleanHostList(map['vidHideMirrors']);
     if (vidHide != null) _vidHideMirrors = List<String>.unmodifiable(vidHide);
 
@@ -295,6 +308,7 @@ class RemoteProvidersConfig {
     _jkAnimeBaseUrl = defaultJkAnimeBaseUrl;
     _tioAnimeBaseUrl = defaultTioAnimeBaseUrl;
     _poseidonMirrors = defaultPoseidonMirrors;
+    _pelisflixMirrors = defaultPelisflixMirrors;
     _vidHideMirrors = defaultVidHideMirrors;
     _streamWishMirrors = defaultStreamWishMirrors;
     _updatedAt = '';

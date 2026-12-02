@@ -24,6 +24,7 @@ import 'services/liquid_nav_metrics.dart';
 import 'services/my_list_service.dart';
 import 'services/network_config_service.dart';
 import 'services/offline_vault_service.dart';
+import 'services/remote_catalog_service.dart';
 import 'services/remote_providers_config.dart';
 import 'services/tv_mode_service.dart';
 import 'services/tv_remote_service.dart';
@@ -34,6 +35,7 @@ import 'theme/app_ui.dart';
 import 'theme/inutil_icons.dart';
 import 'widgets/glass_surface.dart';
 import 'widgets/inutil_auth_gate.dart';
+import 'widgets/liquid_glass_nav_bar.dart';
 import 'widgets/inutil_onboarding_tour.dart';
 import 'widgets/inutil_support_popup.dart';
 import 'widgets/inutil_update_gate.dart';
@@ -61,6 +63,8 @@ Future<void> main() async {
   // Carga espejos dinámicos VOD y gateways Edge (`meta.inutix.com` / `ota.inutix.com`)
   // desde `app_config/providers` en `api.inutix.com` con caché local instantánea.
   unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
+  // Carga salud VOD (espejos vivos, hosts penalizados, bloqueos) desde Cloudflare Edge sin OTA.
+  unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
   final imageCache = PaintingBinding.instance.imageCache;
   imageCache.maximumSize = 400;
   imageCache.maximumSizeBytes = 96 * 1024 * 1024;
@@ -128,10 +132,14 @@ class _InutilTvAppState extends State<InutilTvApp> {
           theme: AppColors.buildLightTheme(
             accent: accent,
             surfaceBackgroundMode: surface,
+            visualTheme: _settings.visualTheme,
+            shapeStyle: _settings.shapeStyle,
           ),
           darkTheme: AppColors.buildDarkTheme(
             accent: accent,
             surfaceBackgroundMode: surface,
+            visualTheme: _settings.visualTheme,
+            shapeStyle: _settings.shapeStyle,
           ),
           home: const InutilUpdateGate(
             child: InutilAuthGate(child: MainScaffold()),
@@ -157,6 +165,8 @@ class MainScaffold extends StatefulWidget {
 
 class _MainScaffoldState extends State<MainScaffold> {
   int _navIndex = 0;
+  String? _liveTvCategoryRequest;
+  int _liveTvCategoryRequestSeq = 0;
   final Set<int> _mountedTabs = {0};
   bool _tvRailFocused = false;
   final FocusNode _tvContentContainerNode = FocusNode(
@@ -506,6 +516,13 @@ class _MainScaffoldState extends State<MainScaffold> {
                 child: HomeTab(
                   isTabActive: _navIndex == 0,
                   onGoLiveTv: () => _selectTab(1),
+                  onGoLiveCategory: (category) {
+                    setState(() {
+                      _liveTvCategoryRequest = category;
+                      _liveTvCategoryRequestSeq++;
+                    });
+                    _selectTab(1);
+                  },
                   onGoMovies: () => _selectTab(2),
                   onGoSeries: () => _selectTab(3),
                   onGoAnime: () => _selectTab(4),
@@ -514,7 +531,11 @@ class _MainScaffoldState extends State<MainScaffold> {
               ExcludeFocus(
                 excluding: _navIndex != 1,
                 child: _mountedTabs.contains(1)
-                    ? TvScreen(isTabActive: _navIndex == 1)
+                    ? TvScreen(
+                        isTabActive: _navIndex == 1,
+                        initialCategory: _liveTvCategoryRequest,
+                        categoryRequestSeq: _liveTvCategoryRequestSeq,
+                      )
                     : const SizedBox.shrink(),
               ),
               ExcludeFocus(
@@ -779,28 +800,33 @@ class _MainScaffoldState extends State<MainScaffold> {
 
                 Divider(color: AppColors.dividerFor(context), height: 18),
 
-                // Descargas con badge
+                // Descargas (en TV Box solo se muestra si ya existen descargas previas)
                 ListenableBuilder(
                   listenable: OfflineVaultService.instance,
                   builder: (context, _) {
                     final vault = OfflineVaultService.instance;
+                    if (vault.items.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
                     final count = vault.activeCount > 0
                         ? vault.activeCount
                         : vault.completedCount;
-                    return _tvRailItem(
-                      context,
-                      label: count > 0 ? 'Descargas ($count)' : 'Descargas',
-                      glyph: InutilGlyph.download,
-                      selected: false,
-                      expanded: showLabels,
-                      accent: accent,
-                      headingColor: headingColor,
-                      subColor: subColor,
-                      onTap: _openDownloads,
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _tvRailItem(
+                        context,
+                        label: count > 0 ? 'Descargas ($count)' : 'Descargas',
+                        glyph: InutilGlyph.download,
+                        selected: false,
+                        expanded: showLabels,
+                        accent: accent,
+                        headingColor: headingColor,
+                        subColor: subColor,
+                        onTap: _openDownloads,
+                      ),
                     );
                   },
                 ),
-                const SizedBox(height: 4),
 
                 // Ajustes
                 _tvRailItem(
@@ -1117,26 +1143,36 @@ class _MainScaffoldState extends State<MainScaffold> {
       ),
       child: Row(
         children: [
-          // Cápsula principal con las 5 secciones
+          // Cápsula principal con las 5 secciones + gota óptica Liquid Glass
           Expanded(
             child: GlassSurface(
               borderRadius: BorderRadius.circular(30),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-              child: Row(
-                children: [
-                  for (var i = 0; i < _tabs.length; i++)
-                    Expanded(
-                      child: _navItem(
-                        context,
-                        label: _tabs[i].label,
-                        glyph: _tabs[i].glyph,
-                        selected: _navIndex == i,
-                        accent: accent,
-                        inactiveColor: inactiveColor,
-                        onTap: () => _selectTab(i),
-                      ),
-                    ),
-                ],
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: SizedBox(
+                height: 52,
+                child: LiquidGlassNavSelectionLayer(
+                  selectedOrdinal: _navIndex,
+                  itemCount: _tabs.length,
+                  useGlassMaterial: AppColors.surfaceBackgroundModeFor(context)
+                      .usesBackdrop,
+                  onOrdinalSelected: _selectTab,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < _tabs.length; i++)
+                        Expanded(
+                          child: _navItem(
+                            context,
+                            label: _tabs[i].label,
+                            glyph: _tabs[i].glyph,
+                            selected: _navIndex == i,
+                            accent: accent,
+                            inactiveColor: inactiveColor,
+                            onTap: () => _selectTab(i),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -1259,28 +1295,17 @@ class _MainScaffoldState extends State<MainScaffold> {
     required Color inactiveColor,
     required VoidCallback onTap,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final activeBg = selected
-        ? (isDark
-            ? accent.withValues(alpha: 0.16)
-            : accent.withValues(alpha: 0.14))
-        : Colors.transparent;
     final fg = selected ? accent : inactiveColor;
 
     return TvFocusable(
       onTap: onTap,
       borderRadius: BorderRadius.circular(22),
       focusScale: 1.02,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
+      child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-        decoration: BoxDecoration(
-          color: activeBg,
-          borderRadius: BorderRadius.circular(22),
-        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             InutilIcon(glyph, size: 20, color: fg, filled: selected),
             const SizedBox(height: 3),

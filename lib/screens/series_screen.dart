@@ -292,15 +292,19 @@ class _SeriesScreenState extends State<SeriesScreen> {
                     color: subColor,
                   ),
                 ),
-                suffixIcon: _searchCtl.text.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(Icons.close_rounded, color: subColor, size: 18),
-                        onPressed: () {
-                          _searchCtl.clear();
-                          _onSearchChanged('');
-                        },
-                      )
-                    : null,
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _searchCtl,
+                  builder: (_, val, __) {
+                    if (val.text.isEmpty) return const SizedBox.shrink();
+                    return IconButton(
+                      icon: Icon(Icons.close_rounded, color: subColor, size: 18),
+                      onPressed: () {
+                        _searchCtl.clear();
+                        _onSearchChanged('');
+                      },
+                    );
+                  },
+                ),
                 border: InputBorder.none,
                 contentPadding: const EdgeInsets.symmetric(vertical: 11),
               ),

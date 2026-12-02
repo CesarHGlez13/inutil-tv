@@ -220,15 +220,19 @@ class _AnimeScreenState extends State<AnimeScreen> {
                     color: subColor,
                   ),
                 ),
-                suffixIcon: _searchCtl.text.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(Icons.close_rounded, color: subColor, size: 18),
-                        onPressed: () {
-                          _searchCtl.clear();
-                          _onSearchChanged('');
-                        },
-                      )
-                    : null,
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _searchCtl,
+                  builder: (_, val, __) {
+                    if (val.text.isEmpty) return const SizedBox.shrink();
+                    return IconButton(
+                      icon: Icon(Icons.close_rounded, color: subColor, size: 18),
+                      onPressed: () {
+                        _searchCtl.clear();
+                        _onSearchChanged('');
+                      },
+                    );
+                  },
+                ),
                 border: InputBorder.none,
                 contentPadding: const EdgeInsets.symmetric(vertical: 11),
               ),
@@ -340,7 +344,10 @@ class _AnimeScreenState extends State<AnimeScreen> {
                   : RefreshIndicator(
                       color: accent,
                       backgroundColor: AppColors.elevatedSurfaceFor(context),
-                      onRefresh: () => _loadPage(page: 1, reset: true),
+                      onRefresh: () {
+                        _catalog.clearPageCaches();
+                        return _loadPage(page: 1, reset: true);
+                      },
                       child: GridView.builder(
                         controller: _scrollCtl,
                         cacheExtent: 900,
