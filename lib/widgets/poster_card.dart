@@ -237,22 +237,33 @@ class _PosterCardState extends State<PosterCard> {
         decoration: BoxDecoration(
           borderRadius: radius,
           color: cardSurface,
-          boxShadow: [
-            if (_pressed)
-              BoxShadow(
-                color: accent.withValues(alpha: 0.32),
-                blurRadius: 14,
-                spreadRadius: 0,
-                blurStyle: BlurStyle.outer,
-              )
-            else
-              BoxShadow(
-                color: canvasAccent.withValues(alpha: 0.12),
-                blurRadius: 8,
-                spreadRadius: -2,
-                offset: const Offset(0, 4),
-              ),
-          ],
+          boxShadow: isTv
+              ? (_pressed
+                  ? [
+                      BoxShadow(
+                        color: accent.withValues(alpha: 0.28),
+                        blurRadius: 8,
+                        spreadRadius: 0,
+                        blurStyle: BlurStyle.outer,
+                      ),
+                    ]
+                  : null)
+              : [
+                  if (_pressed)
+                    BoxShadow(
+                      color: accent.withValues(alpha: 0.32),
+                      blurRadius: 14,
+                      spreadRadius: 0,
+                      blurStyle: BlurStyle.outer,
+                    )
+                  else
+                    BoxShadow(
+                      color: canvasAccent.withValues(alpha: 0.12),
+                      blurRadius: 8,
+                      spreadRadius: -2,
+                      offset: const Offset(0, 4),
+                    ),
+                ],
         ),
         child: ClipRRect(
           borderRadius: radius,

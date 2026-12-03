@@ -27,8 +27,10 @@ import 'services/offline_vault_service.dart';
 import 'services/remote_catalog_service.dart';
 import 'services/remote_providers_config.dart';
 import 'services/tv_mode_service.dart';
+import 'services/tv_remote_focus_controller.dart';
 import 'services/tv_remote_service.dart';
 import 'services/vod_catalog_service.dart';
+import 'services/watch_party_service.dart';
 import 'services/xuper_service.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_ui.dart';
@@ -41,6 +43,7 @@ import 'widgets/inutil_support_popup.dart';
 import 'widgets/inutil_update_gate.dart';
 import 'widgets/tv_focusable.dart';
 import 'widgets/tv_remote_sheet.dart';
+import 'widgets/watch_party_sheet.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -53,22 +56,28 @@ Future<void> main() async {
         .load()
         .timeout(const Duration(milliseconds: 1500));
   } catch (_) {}
-  unawaited(TvModeService.instance.initialize());
-  MediaKit.ensureInitialized();
-  // Sonda de alcance al relay propio (S7) para que un build horneado con
-  // FB_RELAY_HOST no quede incomunicado si se ejecuta fuera de la LAN. Con
-  // cache: si en un arranque anterior este equipo SÍ vivió en la LAN del relay
-  // y ahora no responde, la app ya sabe que debe re-sondear en segundo plano.
-  unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
-  // Carga espejos dinámicos VOD y gateways Edge (`meta.inutix.com` / `ota.inutix.com`)
-  // desde `app_config/providers` en `api.inutix.com` con caché local instantánea.
-  unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
-  // Carga salud VOD (espejos vivos, hosts penalizados, bloqueos) desde Cloudflare Edge sin OTA.
-  unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
+  // Detectar Smart TV / TV Box ANTES del primer frame para no montar jamás la
+  // interfaz móvil (shader Liquid Glass + caché amplia) en cajas de 2 GB RAM.
+  try {
+    await TvModeService.instance
+        .initialize()
+        .timeout(const Duration(milliseconds: 600));
+  } catch (_) {}
   final imageCache = PaintingBinding.instance.imageCache;
-  imageCache.maximumSize = 400;
-  imageCache.maximumSizeBytes = 96 * 1024 * 1024;
+  if (TvModeService.instance.isTv) {
+    imageCache.maximumSize = 72;
+    imageCache.maximumSizeBytes = 32 * 1024 * 1024;
+  } else {
+    imageCache.maximumSize = 160;
+    imageCache.maximumSizeBytes = 72 * 1024 * 1024;
+  }
+  MediaKit.ensureInitialized();
   ArtworkCacheService.instance.initialize();
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
+    unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
+    unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
+  });
   runApp(const InutilTvApp());
 }
 
@@ -101,8 +110,8 @@ class _InutilTvAppState extends State<InutilTvApp> {
   void _tuneImageCacheForDevice() {
     final cache = PaintingBinding.instance.imageCache;
     if (TvModeService.instance.isTv) {
-      cache.maximumSize = 80;
-      cache.maximumSizeBytes = 36 * 1024 * 1024; // 36 MiB
+      cache.maximumSize = 72;
+      cache.maximumSizeBytes = 32 * 1024 * 1024; // 32 MiB
     } else {
       cache.maximumSize = 160;
       cache.maximumSizeBytes = 72 * 1024 * 1024; // 72 MiB
@@ -193,18 +202,22 @@ class _MainScaffoldState extends State<MainScaffold> {
     super.initState();
     AppSettingsService.instance.load();
     MyListService.instance.load();
-    OfflineVaultService.instance.initialize();
     XuperService().initialize();
-    // Deja listos los respaldos del catálogo (empaquetado + última copia
-    // buena) mientras arranca la sesión, para que Cine, Series y Anime nunca
-    // aparezcan vacíos si la red del usuario no deja entrar a los servidores.
-    unawaited(VodCatalogService().initialize());
     TvRemoteService.instance.registerTvLaunchHandler(_handleRemoteTvLaunch);
     TvRemoteService.instance
         .registerSystemNavigationHandler(_handleRemoteNavigation);
     TvRemoteService.instance.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_runPostAuthExperience());
+      if (!mounted) return;
+      final delay = TvModeService.instance.isTv
+          ? const Duration(milliseconds: 350)
+          : Duration.zero;
+      Future<void>.delayed(delay, () {
+        if (!mounted) return;
+        unawaited(OfflineVaultService.instance.initialize());
+        unawaited(VodCatalogService().initialize());
+      });
+      unawaited(_runPostAuthExperience());
     });
   }
 
@@ -325,77 +338,66 @@ class _MainScaffoldState extends State<MainScaffold> {
     } catch (_) {}
   }
 
-  bool _ensureTvFocusForDirection(TraversalDirection dir) {
-    final focus = FocusManager.instance.primaryFocus;
-    final hasLeafFocus = focus != null &&
-        focus != FocusManager.instance.rootScope &&
-        focus is! FocusScopeNode;
-    if (hasLeafFocus) return false;
-    if (dir == TraversalDirection.left) {
-      _focusTvRail();
-    } else {
-      _focusTvContent();
-    }
-    return true;
-  }
-
   /// Ejecuta acciones del control remoto móvil sobre la navegación y menú de la Smart TV.
   void _handleRemoteNavigation(TvRemoteCommand cmd) {
     if (!mounted) return;
     debugPrint('📺 [MainScaffold] Ejecutando navegación remota: ${cmd.action}');
+    final rootNav = Navigator.maybeOf(context, rootNavigator: true);
+    final isModalOpen = rootNav?.canPop() ?? false;
+
     switch (cmd.action) {
       case 'dpad_up':
-        if (_ensureTvFocusForDirection(TraversalDirection.up)) break;
-        FocusManager.instance.primaryFocus
-            ?.focusInDirection(TraversalDirection.up);
+        TvRemoteFocusController.moveFocus(
+          TraversalDirection.up,
+          isModalOpen: isModalOpen,
+          isInTvRail: _tvRailContainerNode.hasFocus,
+          onFocusRail: _focusTvRail,
+          onFocusContent: _focusTvContent,
+        );
         break;
       case 'dpad_down':
-        if (_ensureTvFocusForDirection(TraversalDirection.down)) break;
-        FocusManager.instance.primaryFocus
-            ?.focusInDirection(TraversalDirection.down);
+        TvRemoteFocusController.moveFocus(
+          TraversalDirection.down,
+          isModalOpen: isModalOpen,
+          isInTvRail: _tvRailContainerNode.hasFocus,
+          onFocusRail: _focusTvRail,
+          onFocusContent: _focusTvContent,
+        );
         break;
       case 'dpad_left':
-        if (_ensureTvFocusForDirection(TraversalDirection.left)) break;
-        final movedLeft = FocusManager.instance.primaryFocus
-                ?.focusInDirection(TraversalDirection.left) ??
-            false;
-        if (!movedLeft &&
-            !_tvRailContainerNode.hasFocus &&
-            !(Navigator.maybeOf(context)?.canPop() ?? false)) {
-          _focusTvRail();
-        }
+        TvRemoteFocusController.moveFocus(
+          TraversalDirection.left,
+          isModalOpen: isModalOpen,
+          isInTvRail: _tvRailContainerNode.hasFocus,
+          onFocusRail: _focusTvRail,
+          onFocusContent: _focusTvContent,
+        );
         break;
       case 'dpad_right':
-        if (_ensureTvFocusForDirection(TraversalDirection.right)) break;
-        if (_tvRailContainerNode.hasFocus &&
-            !(Navigator.maybeOf(context)?.canPop() ?? false)) {
-          _focusTvContent();
-          break;
-        }
-        FocusManager.instance.primaryFocus
-            ?.focusInDirection(TraversalDirection.right);
+        TvRemoteFocusController.moveFocus(
+          TraversalDirection.right,
+          isModalOpen: isModalOpen,
+          isInTvRail: _tvRailContainerNode.hasFocus,
+          onFocusRail: _focusTvRail,
+          onFocusContent: _focusTvContent,
+        );
         break;
       case 'dpad_center':
       case 'select':
-        final focus = FocusManager.instance.primaryFocus;
-        if (focus != null &&
-            focus != FocusManager.instance.rootScope &&
-            focus is! FocusScopeNode &&
-            focus.context != null) {
-          Actions.invoke(focus.context!, const ActivateIntent());
-        } else {
-          _focusTvContent();
-        }
+        TvRemoteFocusController.activatePrimaryFocus(
+          isModalOpen: isModalOpen,
+          onFallbackFocusContent: _focusTvContent,
+          onSimulateKey: _simulateKey,
+        );
         break;
       // «Detener» desde el mando del celular: sale del contenido y devuelve la
       // TV a su pantalla, en lugar de quedarse reproduciendo en silencio.
       case 'stop':
-        Navigator.of(context).popUntil((route) => route.isFirst);
+        rootNav?.popUntil((route) => route.isFirst);
         break;
       case 'back':
-        final nav = Navigator.maybeOf(context);
-        if (nav != null && nav.canPop()) {
-          nav.pop();
+        if (rootNav != null && rootNav.canPop()) {
+          rootNav.pop();
         } else if (_navIndex != 0) {
           _selectTab(0);
         } else {
@@ -403,30 +405,36 @@ class _MainScaffoldState extends State<MainScaffold> {
         }
         break;
       case 'home':
-        Navigator.of(context).popUntil((route) => route.isFirst);
+        rootNav?.popUntil((route) => route.isFirst);
         _selectTab(0);
         _focusTvRail();
         break;
       case 'nav_tab':
         final idx = (cmd.payload['index'] as num?)?.toInt() ?? 0;
         if (idx >= 0 && idx < _tabs.length) {
-          Navigator.of(context).popUntil((route) => route.isFirst);
+          rootNav?.popUntil((route) => route.isFirst);
           _selectTab(idx);
         }
         break;
       case 'open_search':
-        Navigator.of(context).popUntil((route) => route.isFirst);
+        rootNav?.popUntil((route) => route.isFirst);
         _openSearch();
         break;
       case 'keyboard_text':
         final text = (cmd.payload['text'] ?? '').toString();
-        SearchScreen.injectText(text);
+        if (!TvRemoteFocusController.injectText(text)) {
+          SearchScreen.injectText(text);
+        }
         break;
       case 'keyboard_submit':
-        SearchScreen.submitSearch();
+        if (!TvRemoteFocusController.submitText()) {
+          SearchScreen.submitSearch();
+        }
         break;
       case 'keyboard_clear':
-        SearchScreen.clearSearch();
+        if (!TvRemoteFocusController.clearText()) {
+          SearchScreen.clearSearch();
+        }
         break;
     }
   }
@@ -828,6 +836,31 @@ class _MainScaffoldState extends State<MainScaffold> {
                   },
                 ),
 
+                // Salas de Cine (Watch Party — unirse por código o ver sala activa)
+                ListenableBuilder(
+                  listenable: WatchPartyService.instance,
+                  builder: (context, _) {
+                    final party = WatchPartyService.instance;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _tvRailItem(
+                        context,
+                        label: party.isInRoom
+                            ? 'Sala ${party.room!.code}'
+                            : 'Sala de Cine',
+                        glyph: InutilGlyph.movies,
+                        iconData: Icons.groups_rounded,
+                        selected: party.isInRoom,
+                        expanded: showLabels,
+                        accent: accent,
+                        headingColor: headingColor,
+                        subColor: subColor,
+                        onTap: () => WatchPartySheet.show(context),
+                      ),
+                    );
+                  },
+                ),
+
                 // Ajustes
                 _tvRailItem(
                   context,
@@ -852,6 +885,7 @@ class _MainScaffoldState extends State<MainScaffold> {
     BuildContext context, {
     required String label,
     required InutilGlyph glyph,
+    IconData? iconData,
     required bool selected,
     required bool expanded,
     required Color accent,
@@ -884,8 +918,11 @@ class _MainScaffoldState extends State<MainScaffold> {
             mainAxisAlignment:
                 expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
             children: [
-              InutilIcon(glyph,
-                  size: 21, color: fg, filled: selected || focused),
+              if (iconData != null)
+                Icon(iconData, size: 21, color: fg)
+              else
+                InutilIcon(glyph,
+                    size: 21, color: fg, filled: selected || focused),
               if (expanded) ...[
                 const SizedBox(width: 12),
                 Expanded(
@@ -1075,6 +1112,46 @@ class _MainScaffoldState extends State<MainScaffold> {
                                 fontSize: 9.5,
                                 fontWeight: FontWeight.w900,
                               ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
+              ListenableBuilder(
+                listenable: WatchPartyService.instance,
+                builder: (context, _) {
+                  final party = WatchPartyService.instance;
+                  final active = party.isInRoom;
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      _headerActionButton(
+                        context,
+                        tooltip: active
+                            ? 'Sala ${party.room!.code} (${party.memberCount})'
+                            : 'Salas de Cine',
+                        onTap: () => WatchPartySheet.show(context),
+                        child: Icon(
+                          Icons.groups_rounded,
+                          size: 21,
+                          color: active
+                              ? AppColors.accentFor(context)
+                              : headingColor,
+                        ),
+                      ),
+                      if (active)
+                        Positioned(
+                          top: -1,
+                          right: -1,
+                          child: Container(
+                            width: 9,
+                            height: 9,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF18C75A),
+                              shape: BoxShape.circle,
                             ),
                           ),
                         ),

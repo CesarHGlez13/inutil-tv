@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 
+import '../services/tv_mode_service.dart';
+import 'frame_rate_ticker_provider.dart';
+
 /// Título de una sola línea alineado con Inutix Music que se desplaza
 /// suavemente solo cuando no cabe en el ancho disponible.
 ///
@@ -28,8 +31,8 @@ class MarqueeText extends StatefulWidget {
   State<MarqueeText> createState() => _MarqueeTextState();
 }
 
-class _MarqueeTextState extends State<MarqueeText>
-    with SingleTickerProviderStateMixin {
+class _MarqueeTextState extends State<MarqueeText> {
+  FrameRateTickerProvider? _tickerProvider;
   AnimationController? _controller;
   Timer? _pauseTimer;
   double _overflow = 0;
@@ -38,6 +41,7 @@ class _MarqueeTextState extends State<MarqueeText>
   void dispose() {
     _pauseTimer?.cancel();
     _controller?.dispose();
+    _tickerProvider?.dispose();
     super.dispose();
   }
 
@@ -70,7 +74,10 @@ class _MarqueeTextState extends State<MarqueeText>
           ? widget.minTravel.inMilliseconds
           : ms,
     );
-    final ctrl = _controller ??= AnimationController(vsync: this);
+    final provider = _tickerProvider ??= FrameRateTickerProvider(
+      maxFramesPerSecond: TvModeService.instance.isTv ? 24 : 60,
+    );
+    final ctrl = _controller ??= AnimationController(vsync: provider);
     ctrl.duration = travel;
     ctrl.stop();
     ctrl.value = 0;
@@ -150,8 +157,11 @@ class _MarqueeTextState extends State<MarqueeText>
           if (mounted) _ensureRunning(overflow, disabled);
         });
 
+        final provider = _tickerProvider ??= FrameRateTickerProvider(
+          maxFramesPerSecond: TvModeService.instance.isTv ? 24 : 60,
+        );
         final ctrl = _controller ??= AnimationController(
-          vsync: this,
+          vsync: provider,
           duration: widget.minTravel,
         );
 

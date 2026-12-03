@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/tv_mode_service.dart';
 import '../theme/inutil_icons.dart';
+import 'tv_focusable.dart';
 
-/// Recorrido guiado interactivo de bienvenida de InútilTV v3.1
-/// (portado desde Inútil Music v2.4, repetible desde Ajustes → Acerca de).
+/// Recorrido guiado interactivo de bienvenida de Inutix TV v3.3.70
+/// (adaptado a Móvil y Solo TV, repetible desde Ajustes → Acerca de).
 class InutilOnboardingTour extends StatefulWidget {
   const InutilOnboardingTour({this.inactivityDays = 15, super.key});
 
@@ -80,75 +82,110 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
   final PageController _pages = PageController();
   int _index = 0;
 
-  late final List<_TourStep> _steps = <_TourStep>[
-    _TourStep(
-      accent: const Color(0xFFF5F7F5),
-      eyebrow: 'BIENVENIDO',
-      title: 'Hola, esto es\nInutix TV',
-      body:
-          'TV en vivo, cine, series y anime en un solo lugar con la misma '
-          'estética minimalista de Inutix Music. Explora las demos interactivas.',
-      demo: (_) => const _WelcomeTvDemo(),
-    ),
-    _TourStep(
-      accent: const Color(0xFF34D399),
-      eyebrow: 'TV EN VIVO VERIFICADA',
-      title: 'Canales en vivo\nsiempre actualizados',
-      body:
-          'Deportes organizados por Liga MX, Champions, ESPN, F1 y más, '
-          'con verificación automática diaria para evitar señales caídas.',
-      demo: (_) => const _LiveTvDemo(accent: Color(0xFF34D399)),
-    ),
-    _TourStep(
-      accent: const Color(0xFF38BDF8),
-      eyebrow: 'PRECARGA INSTANTÁNEA',
-      title: 'Salta de capítulo\nsin esperar nada',
-      body:
-          'Mientras ves una serie o anime, Inutix TV precarga en fondo los '
-          'primeros minutos del siguiente capítulo para que el salto sea instantáneo.',
-      demo: (_) => const _InstantPreloadDemo(accent: Color(0xFF38BDF8)),
-    ),
-    _TourStep(
-      accent: const Color(0xFFC084FC),
-      eyebrow: 'REPRODUCTOR PRO',
-      title: 'Gestos, Omitir Intro\ny Temporizador',
-      body:
-          'Doble toque ±10s, desliza brillo o volumen, omite la intro con un '
-          'toque o activa el Temporizador de sueño para dormir tranquilo.',
-      demo: (_) => const _PlayerGesturesDemo(accent: Color(0xFFC084FC)),
-    ),
-    _TourStep(
-      accent: const Color(0xFFF472B6),
-      eyebrow: 'RESPALDO EN LA NUBE',
-      title: 'Tu Lista e historial\nsiempre contigo',
-      body:
-          'Guarda películas, series y canales favoritos. Todo se respalda en tu '
-          'cuenta de la Familia Inutix para que nunca lo pierdas.',
-      demo: (_) => const _BookmarkDemo(accent: Color(0xFFF472B6)),
-    ),
-    _TourStep(
-      accent: const Color(0xFFFBBF24),
-      eyebrow: 'HAZLA TUYA',
-      title: '18 colores y\nLiquid Glass',
-      body:
-          'Personaliza el color de acento, el estilo Liquid Glass y consulta tu '
-          'Resumen del Año cuando quieras desde Ajustes.',
-      demo: (_) => const _AccentPickerDemo(),
-    ),
-    _TourStep(
-      accent: const Color(0xFF8B9CFF),
-      eyebrow: 'MANTÉN TU CUENTA ACTIVA',
-      title: 'Tu acceso gratuito\nse cuida solo',
-      body:
-          'Los cupos gratuitos son limitados: si no abres la app durante '
-          '${widget.inactivityDays} días, tu acceso se pausa automáticamente. '
-          'Tu lista e historial siempre quedan a salvo en la nube.',
-      demo: (_) => _InactivityInfoDemo(
-        accent: const Color(0xFF8B9CFF),
-        days: widget.inactivityDays,
+  bool get _isTv => TvModeService.instance.isTv;
+
+  late final List<_TourStep> _steps = _buildSteps();
+
+  List<_TourStep> _buildSteps() {
+    final isTv = _isTv;
+    return <_TourStep>[
+      _TourStep(
+        accent: const Color(0xFFF5F7F5),
+        eyebrow: 'BIENVENIDO',
+        title: 'Hola, esto es\nInutix TV',
+        body: isTv
+            ? 'TV en vivo verificada, cine, series y anime diseñados para tu '
+                'Smart TV con respaldo automático en tu cuenta de la Familia Inutix.'
+            : 'TV en vivo verificada, cine, series y anime en un solo lugar '
+                'con la misma estética minimalista de Inutix Music. Prueba las demos.',
+        demo: (_) => const _WelcomeTvDemo(),
       ),
-    ),
-  ];
+      if (!isTv)
+        _TourStep(
+          accent: const Color(0xFF22D3EE),
+          eyebrow: 'REDES RESTRINGIDAS · MODO VPN',
+          title: 'Ve sin bloqueos en\ntrabajo, escuela u hotel',
+          body:
+              '¿El Wi-Fi restringido bloquea el catálogo o el video? Activa el '
+              'Modo VPN Inutix en Ajustes: cifra solo el tráfico de esta app '
+              '(HTTP/3 y respaldo en la nube) sin afectar WhatsApp ni instalar nada externo.',
+          demo: (_) => const _VpnTunnelDemo(accent: Color(0xFF22D3EE)),
+        ),
+      _TourStep(
+        accent: const Color(0xFFF472B6),
+        eyebrow: 'SALAS DE CINE · WATCH PARTY',
+        title: 'Ve películas en vivo\ncon tus amigos',
+        body:
+            'Crea una Sala de Cine con código TVxxxx desde cualquier película '
+            'o serie y sincroniza Play, Pausa y capítulos entre celular y TV '
+            'con reacciones flotantes en pantalla.',
+        demo: (_) => const _WatchPartyDemo(accent: Color(0xFFF472B6)),
+      ),
+      _TourStep(
+        accent: const Color(0xFF38BDF8),
+        eyebrow: 'CONTROL INALÁMBRICO',
+        title: 'Tu celular controla\ny escribe en tu TV',
+        body: isTv
+            ? 'Vincula tu celular escaneando el QR y úsalo como D-pad, '
+                'trackpad, volumen y teclado universal para escribir en Salas '
+                'de Cine, Buscador o Ajustes.'
+            : 'Vincula tu Smart TV o TV Box por código QR y contrólala por '
+                'Wi-Fi al instante: D-pad, trackpad, volumen y teclado universal '
+                'para escribir en cualquier campo de la TV.',
+        demo: (_) => const _TvRemoteDemo(accent: Color(0xFF38BDF8)),
+      ),
+      _TourStep(
+        accent: const Color(0xFFC084FC),
+        eyebrow: 'REPRODUCTOR INTELIGENTE',
+        title: 'Omitir intro inteligente\ny Modo Noche',
+        body: isTv
+            ? 'Omitir intro detecta capítulos reales, openings de Anime y '
+                'aprende por serie. Además: Nivelación de diálogos (Modo Noche), '
+                'precarga del siguiente episodio y Temporizador de sueño.'
+            : 'Omitir intro detecta capítulos reales, openings de Anime y '
+                'aprende por serie. Además: Nivelación de diálogos (Modo Noche), '
+                'precarga instantánea, gestos ±10s y Temporizador de sueño.',
+        demo: (_) => const _PlayerGesturesDemo(accent: Color(0xFFC084FC)),
+      ),
+      _TourStep(
+        accent: const Color(0xFF34D399),
+        eyebrow: 'TV EN VIVO VERIFICADA',
+        title: '+1,000 canales en vivo\nsiempre al día',
+        body:
+            'Deportes (Liga MX, Champions, ESPN, F1), cine, noticias y '
+            'entretenimiento con verificación diaria de video real y búsqueda '
+            'por categoría sin límites.',
+        demo: (_) => const _LiveTvDemo(accent: Color(0xFF34D399)),
+      ),
+      _TourStep(
+        accent: const Color(0xFFFBBF24),
+        eyebrow: isTv ? 'HAZLA TUYA EN TV' : 'DESCARGAS, STORIES Y ESTILO',
+        title: isTv
+            ? '18 colores, Carbón\ny Negro OLED'
+            : 'Descargas, Stories 9:16\ny 18 colores',
+        body: isTv
+            ? 'Personaliza el color de acento, elige tema Carbón o Negro Puro '
+                'OLED, busca cualquier ajuste al instante y consulta tu Resumen del Año.'
+            : 'Descarga películas sin conexión, comparte tarjetas Story 9:16 '
+                'en Instagram o WhatsApp, busca cualquier opción en Ajustes y '
+                'personaliza 18 colores + Liquid Glass.',
+        demo: (_) => const _AccentPickerDemo(),
+      ),
+      _TourStep(
+        accent: const Color(0xFF8B9CFF),
+        eyebrow: 'TU CUENTA INUTIX',
+        title: 'Tu acceso gratuito\nse cuida solo',
+        body:
+            'Tu Lista e historial se respaldan en la nube de la Familia Inutix. '
+            'Los cupos gratuitos son limitados: si no abres la app durante '
+            '${widget.inactivityDays} días, tu acceso se pausa automáticamente.',
+        demo: (_) => _InactivityInfoDemo(
+          accent: const Color(0xFF8B9CFF),
+          days: widget.inactivityDays,
+        ),
+      ),
+    ];
+  }
 
   bool get _isLast => _index == _steps.length - 1;
 
@@ -162,7 +199,7 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
     HapticFeedback.selectionClick();
     _pages.animateToPage(
       index,
-      duration: const Duration(milliseconds: 480),
+      duration: const Duration(milliseconds: 420),
       curve: Curves.easeOutCubic,
     );
   }
@@ -185,6 +222,7 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
   Widget build(BuildContext context) {
     final step = _steps[_index];
     final compact = MediaQuery.of(context).size.height < 700;
+    final isTv = _isTv;
 
     return PopScope(
       canPop: _index == 0,
@@ -195,7 +233,7 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
         key: const ValueKey('onboarding-tour'),
         backgroundColor: const Color(0xFF070709),
         body: AnimatedContainer(
-          duration: const Duration(milliseconds: 650),
+          duration: const Duration(milliseconds: 550),
           curve: Curves.easeOutCubic,
           decoration: BoxDecoration(
             gradient: RadialGradient(
@@ -229,14 +267,21 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
                       AnimatedOpacity(
                         duration: const Duration(milliseconds: 220),
                         opacity: _isLast ? 0 : 1,
-                        child: TextButton(
-                          key: const ValueKey('onboarding-skip'),
-                          onPressed: _isLast ? null : _finish,
-                          child: Text(
-                            'Saltar',
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.78),
-                              fontWeight: FontWeight.w700,
+                        child: TvFocusable(
+                          descendantsAreFocusable: false,
+                          descendantsAreTraversable: false,
+                          borderRadius: BorderRadius.circular(12),
+                          focusColor: step.accent,
+                          onTap: _isLast ? null : _finish,
+                          child: TextButton(
+                            key: const ValueKey('onboarding-skip'),
+                            onPressed: _isLast ? null : _finish,
+                            child: Text(
+                              'Saltar',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.78),
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ),
@@ -261,7 +306,7 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
                   children: [
                     for (var i = 0; i < _steps.length; i++)
                       AnimatedContainer(
-                        duration: const Duration(milliseconds: 280),
+                        duration: const Duration(milliseconds: 260),
                         curve: Curves.easeOutCubic,
                         margin: const EdgeInsets.symmetric(horizontal: 3),
                         width: i == _index ? 22 : 7,
@@ -282,42 +327,57 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
                       if (_index > 0)
                         Padding(
                           padding: const EdgeInsets.only(right: 12),
-                          child: IconButton.outlined(
-                            key: const ValueKey('onboarding-back'),
-                            onPressed: () => _goTo(_index - 1),
-                            icon: const Icon(
-                              Icons.arrow_back_rounded,
-                              color: Colors.white,
-                            ),
-                            style: IconButton.styleFrom(
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.2),
+                          child: TvFocusable(
+                            descendantsAreFocusable: false,
+                            descendantsAreTraversable: false,
+                            borderRadius: BorderRadius.circular(16),
+                            focusColor: step.accent,
+                            onTap: () => _goTo(_index - 1),
+                            child: IconButton.outlined(
+                              key: const ValueKey('onboarding-back'),
+                              onPressed: () => _goTo(_index - 1),
+                              icon: const Icon(
+                                Icons.arrow_back_rounded,
+                                color: Colors.white,
                               ),
-                              minimumSize: const Size(54, 54),
+                              style: IconButton.styleFrom(
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.2),
+                                ),
+                                minimumSize: const Size(54, 54),
+                              ),
                             ),
                           ),
                         ),
                       Expanded(
-                        child: SizedBox(
-                          height: 54,
-                          child: FilledButton(
-                            key: ValueKey(
-                              _isLast ? 'onboarding-finish' : 'onboarding-next',
-                            ),
-                            onPressed: _next,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: step.accent,
-                              foregroundColor: const Color(0xFF070709),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
+                        child: TvFocusable(
+                          autofocus: isTv,
+                          descendantsAreFocusable: false,
+                          descendantsAreTraversable: false,
+                          borderRadius: BorderRadius.circular(16),
+                          focusColor: Colors.white,
+                          onTap: _next,
+                          child: SizedBox(
+                            height: 54,
+                            child: FilledButton(
+                              key: ValueKey(
+                                _isLast ? 'onboarding-finish' : 'onboarding-next',
                               ),
-                              textStyle: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w900,
+                              onPressed: _next,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: step.accent,
+                                foregroundColor: const Color(0xFF070709),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                textStyle: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
-                            ),
-                            child: Text(
-                              _isLast ? '¡Empezar a ver!' : 'Siguiente',
+                              child: Text(
+                                _isLast ? '¡Empezar a ver!' : 'Siguiente',
+                              ),
                             ),
                           ),
                         ),
@@ -510,6 +570,308 @@ class _WelcomeTvDemoState extends State<_WelcomeTvDemo>
   }
 }
 
+/// Demo interactiva del Modo VPN Inutix para redes restringidas (oficina/escuela/hotel).
+class _VpnTunnelDemo extends StatefulWidget {
+  const _VpnTunnelDemo({required this.accent});
+  final Color accent;
+
+  @override
+  State<_VpnTunnelDemo> createState() => _VpnTunnelDemoState();
+}
+
+class _VpnTunnelDemoState extends State<_VpnTunnelDemo> {
+  bool _vpnOn = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.accent;
+    final activeColor = _vpnOn ? const Color(0xFF18C75A) : const Color(0xFFF59E0B);
+    return _DemoCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: activeColor.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: activeColor.withValues(alpha: 0.55)),
+                ),
+                child: Icon(
+                  _vpnOn ? Icons.vpn_lock_rounded : Icons.wifi_lock_rounded,
+                  color: activeColor,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _vpnOn
+                          ? 'Modo VPN Inutix conectado'
+                          : 'Wi-Fi restringido detectado',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _vpnOn
+                          ? 'Túnel HTTP/3 cifrado · solo esta app'
+                          : 'Trabajo / escuela bloquea el streaming',
+                      style: TextStyle(
+                        color: _vpnOn ? const Color(0xFF86EFAC) : Colors.white60,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                setState(() => _vpnOn = !_vpnOn);
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: _vpnOn ? const Color(0xFF18C75A) : accent,
+                foregroundColor: const Color(0xFF070709),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: Icon(
+                _vpnOn ? Icons.verified_user_rounded : Icons.shield_outlined,
+                size: 18,
+              ),
+              label: Text(
+                _vpnOn
+                    ? 'Protegido · Desbloquear catálogo ✓'
+                    : 'Probar Modo VPN Inutix',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Demo interactiva de Salas de Cine (Watch Party) con código TVxxxx y reacciones.
+class _WatchPartyDemo extends StatefulWidget {
+  const _WatchPartyDemo({required this.accent});
+  final Color accent;
+
+  @override
+  State<_WatchPartyDemo> createState() => _WatchPartyDemoState();
+}
+
+class _WatchPartyDemoState extends State<_WatchPartyDemo> {
+  String _lastEmoji = '🍿';
+  int _burst = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.accent;
+    return _DemoCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: accent.withValues(alpha: 0.5)),
+                ),
+                child: Text(
+                  'TV8K4M',
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.6,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  '3 conectados · Sincronizado',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                child: Text(
+                  _lastEmoji,
+                  key: ValueKey('$_lastEmoji-$_burst'),
+                  style: const TextStyle(fontSize: 22),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final emoji in const ['🍿', '😂', '🔥', '😱', '❤️'])
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _lastEmoji = emoji;
+                          _burst++;
+                        });
+                      },
+                      child: Container(
+                        height: 38,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: _lastEmoji == emoji
+                              ? accent.withValues(alpha: 0.22)
+                              : Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _lastEmoji == emoji
+                                ? accent.withValues(alpha: 0.65)
+                                : Colors.white12,
+                          ),
+                        ),
+                        child: Text(emoji, style: const TextStyle(fontSize: 18)),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Demo interactiva del Control Inalámbrico y Teclado universal para TV.
+class _TvRemoteDemo extends StatefulWidget {
+  const _TvRemoteDemo({required this.accent});
+  final Color accent;
+
+  @override
+  State<_TvRemoteDemo> createState() => _TvRemoteDemoState();
+}
+
+class _TvRemoteDemoState extends State<_TvRemoteDemo> {
+  String _status = 'LAN directo <5 ms · toca un botón';
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.accent;
+    return _DemoCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.settings_remote_rounded, color: accent, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              _remoteBtn(Icons.arrow_back_rounded, 'Atrás', accent, () {
+                setState(() => _status = 'Atrás enviado a la TV ✓');
+              }),
+              _remoteBtn(Icons.check_circle_outline_rounded, 'OK', accent, () {
+                setState(() => _status = 'Seleccionar (OK) en TV ✓');
+              }),
+              _remoteBtn(Icons.keyboard_rounded, 'Teclado', accent, () {
+                setState(() => _status = 'Escribiendo en campo activo ✓');
+              }),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _remoteBtn(
+    IconData icon,
+    String label,
+    Color accent,
+    VoidCallback onTap,
+  ) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: accent.withValues(alpha: 0.4)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: accent, size: 20),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _LiveTvDemo extends StatelessWidget {
   const _LiveTvDemo({required this.accent});
   final Color accent;
@@ -540,7 +902,7 @@ class _LiveTvDemo extends StatelessWidget {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Deportes · 1080p verificado',
+                  '+1,000 canales · video verificado',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -561,7 +923,7 @@ class _LiveTvDemo extends StatelessWidget {
                 'Liga MX',
                 'Champions',
                 'ESPN · Fox',
-                'NFL · NBA',
+                'Cine · Series',
                 'F1 · Motor',
               ])
                 Container(
@@ -591,83 +953,6 @@ class _LiveTvDemo extends StatelessWidget {
   }
 }
 
-class _InstantPreloadDemo extends StatefulWidget {
-  const _InstantPreloadDemo({required this.accent});
-  final Color accent;
-
-  @override
-  State<_InstantPreloadDemo> createState() => _InstantPreloadDemoState();
-}
-
-class _InstantPreloadDemoState extends State<_InstantPreloadDemo> {
-  int _ep = 1;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = widget.accent;
-    return _DemoCard(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.bolt_rounded, color: accent, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Reproduciendo Ep. $_ep',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'Ep. ${_ep + 1} precargado',
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                setState(() => _ep = _ep >= 12 ? 1 : _ep + 1);
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: const Color(0xFF070709),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              icon: const Icon(Icons.skip_next_rounded, size: 18),
-              label: Text(
-                'Saltar al Ep. ${_ep + 1} (instantáneo)',
-                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _PlayerGesturesDemo extends StatefulWidget {
   const _PlayerGesturesDemo({required this.accent});
   final Color accent;
@@ -678,6 +963,8 @@ class _PlayerGesturesDemo extends StatefulWidget {
 
 class _PlayerGesturesDemoState extends State<_PlayerGesturesDemo> {
   bool _sleepOn = false;
+  bool _nightAudio = true;
+  bool _introSkipped = false;
 
   @override
   Widget build(BuildContext context) {
@@ -686,128 +973,71 @@ class _PlayerGesturesDemoState extends State<_PlayerGesturesDemo> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _pill(Icons.replay_10_rounded, '-10s', Colors.white70),
-          GestureDetector(
-            onTap: () {
-              HapticFeedback.selectionClick();
-              setState(() => _sleepOn = !_sleepOn);
-            },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: _sleepOn
-                    ? accent.withValues(alpha: 0.24)
-                    : Colors.white.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: _sleepOn ? accent : Colors.white24,
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  InutilIcon(
-                    InutilGlyph.sleepTimer,
-                    size: 22,
-                    color: _sleepOn ? accent : Colors.white,
-                    filled: _sleepOn,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _sleepOn ? '30m activo' : 'Toca aquí',
-                    style: TextStyle(
-                      color: _sleepOn ? accent : Colors.white70,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          _togglePill(
+            icon: Icons.fast_forward_rounded,
+            label: _introSkipped ? 'Saltada ✓' : 'Omitir intro',
+            active: _introSkipped,
+            accent: accent,
+            onTap: () => setState(() => _introSkipped = !_introSkipped),
           ),
-          _pill(Icons.fast_forward_rounded, 'Intro', Colors.white70),
+          _togglePill(
+            icon: Icons.graphic_eq_rounded,
+            label: _nightAudio ? 'Modo Noche' : 'Audio normal',
+            active: _nightAudio,
+            accent: accent,
+            onTap: () => setState(() => _nightAudio = !_nightAudio),
+          ),
+          _togglePill(
+            icon: Icons.bedtime_rounded,
+            label: _sleepOn ? '30m activo' : 'Sueño',
+            active: _sleepOn,
+            accent: accent,
+            onTap: () => setState(() => _sleepOn = !_sleepOn),
+          ),
         ],
       ),
     );
   }
 
-  Widget _pill(IconData icon, String label, Color color) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: color, size: 22),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600),
+  Widget _togglePill({
+    required IconData icon,
+    required String label,
+    required bool active,
+    required Color accent,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+        decoration: BoxDecoration(
+          color: active
+              ? accent.withValues(alpha: 0.24)
+              : Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: active ? accent : Colors.white24,
           ),
-        ],
-      );
-}
-
-class _BookmarkDemo extends StatefulWidget {
-  const _BookmarkDemo({required this.accent});
-  final Color accent;
-
-  @override
-  State<_BookmarkDemo> createState() => _BookmarkDemoState();
-}
-
-class _BookmarkDemoState extends State<_BookmarkDemo> {
-  bool _saved = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = widget.accent;
-    return _DemoCard(
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              color: accent.withValues(alpha: 0.16),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: active ? accent : Colors.white, size: 20),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? accent : Colors.white70,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            child: Center(
-              child: InutilIcon(InutilGlyph.cloud, size: 24, color: accent),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Respaldo automático',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _saved ? 'Guardado en Mi Lista y nube' : 'Toca el marcador →',
-                  style: TextStyle(
-                    color: _saved ? accent : Colors.white60,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            onPressed: () {
-              HapticFeedback.lightImpact();
-              setState(() => _saved = !_saved);
-            },
-            icon: Icon(
-              _saved ? Icons.bookmark_added_rounded : Icons.bookmark_add_outlined,
-              color: _saved ? accent : Colors.white,
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

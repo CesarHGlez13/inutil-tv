@@ -188,12 +188,13 @@ class _TvFocusableState extends State<TvFocusable> {
         ? widget.pressScale
         : (_focused ? widget.focusScale : 1.0);
 
+    final isTv = TvModeService.instance.isTv;
     // Usamos DecoratedBox explícito (sin null tweens de AnimatedContainer)
     // para que en Android TV / Impeller Vulkan nunca queden bordes fantasma
     // al desplazarse rápido por listas largas con el D-pad.
     Widget content = AnimatedScale(
       scale: scale,
-      duration: const Duration(milliseconds: 110),
+      duration: Duration(milliseconds: isTv ? 75 : 110),
       curve: Curves.easeOutCubic,
       child: widget.showFocusBorder
           ? DecoratedBox(
@@ -219,8 +220,8 @@ class _TvFocusableState extends State<TvFocusable> {
                         borderRadius: widget.borderRadius,
                         boxShadow: [
                           BoxShadow(
-                            color: accent.withValues(alpha: 0.30),
-                            blurRadius: 12,
+                            color: accent.withValues(alpha: isTv ? 0.24 : 0.30),
+                            blurRadius: isTv ? 6 : 12,
                             spreadRadius: 0,
                             blurStyle: BlurStyle.outer,
                           ),

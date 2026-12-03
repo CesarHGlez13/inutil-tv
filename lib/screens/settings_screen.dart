@@ -45,6 +45,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _backup = InutilTvCloudBackupService.instance;
   final _network = NetworkConfigService.instance;
   final _realVpn = TunnelVpnService.instance;
+  final _searchCtl = TextEditingController();
+  late final FocusNode _searchFocus = TvFocusable.createTextFieldFocusNode(
+    controller: _searchCtl,
+  );
+  String _searchQuery = '';
   bool _syncing = false;
   bool _checkingOta = false;
   bool _checkingNetwork = false;
@@ -59,6 +64,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _network.load();
     OfflineVaultService.instance.initialize();
     _loadHistory();
+  }
+
+  @override
+  void dispose() {
+    _searchCtl.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  static String _normSearch(String s) => s
+      .toLowerCase()
+      .replaceAll('á', 'a')
+      .replaceAll('é', 'e')
+      .replaceAll('í', 'i')
+      .replaceAll('ó', 'o')
+      .replaceAll('ú', 'u')
+      .replaceAll('ñ', 'n');
+
+  bool _matchesSettings(String haystack) {
+    final q = _normSearch(_searchQuery.trim());
+    if (q.isEmpty) return true;
+    final normHay = _normSearch(haystack);
+    return q.split(RegExp(r'\s+')).every((t) => normHay.contains(t));
   }
 
   Future<void> _checkOtaNow() async {
@@ -565,6 +593,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final shortDev =
             deviceId.length > 14 ? '${deviceId.substring(0, 14)}…' : deviceId;
 
+        final showApariencia = _matchesSettings(
+          'apariencia color acento estilo fondo carbon original negro puro oled '
+          'forma tarjetas organico editorial estudio superficies barra flotante '
+          'liquid glass tema oscuro claro pantalla smart tv celular',
+        );
+        final showCuenta = _matchesSettings(
+          'cuenta seguridad perfil respaldo nube restaurar contraseña qr '
+          'vincular smart tv control remoto sesion wrapped resumen',
+        );
+        final showReproduccion = _matchesSettings(
+          'reproduccion video fluida aceleracion hardware nivelacion dialogos '
+          'modo noche audio volumen carga anticipada buffer precarga siguiente '
+          'episodio omitir intro idioma latino subtitulos temporizador dormir sleep',
+        );
+        final showRed = _matchesSettings(
+          'red conexion vpn modo inutix dns seguro proxy corporativa wifi '
+          'escuela oficina hotel comprobar conexion',
+        );
+        final showAplicacion = _matchesSettings(
+          'aplicacion descargas sin conexion actualizaciones ota version '
+          'acerca de historial borrar cache almacenamiento',
+        );
+        final hasAnySection = showApariencia ||
+            showCuenta ||
+            showReproduccion ||
+            showRed ||
+            showAplicacion;
+
         return Scaffold(
           backgroundColor: theme.scaffoldBackgroundColor,
           appBar: AppBar(
@@ -582,7 +638,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
               32,
             ),
             children: [
+              // Búsqueda instantánea en Ajustes (portada de Inutix Music)
+              Container(
+                height: 42,
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: AppColors.inputSurfaceFor(context),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppColors.cardBorderFor(context),
+                    width: 0.8,
+                  ),
+                ),
+                child: TextField(
+                  controller: _searchCtl,
+                  focusNode: _searchFocus,
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  style: TextStyle(color: headingColor, fontSize: 13.5),
+                  decoration: InputDecoration(
+                    filled: false,
+                    hintText: 'Buscar en ajustes (ej. noche, intro, vpn, color)...',
+                    hintStyle: TextStyle(color: subColor, fontSize: 12.5),
+                    prefixIcon: Icon(
+                      Icons.search_rounded,
+                      size: 19,
+                      color: subColor,
+                    ),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Limpiar búsqueda',
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: subColor,
+                            ),
+                            onPressed: () {
+                              _searchCtl.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                          )
+                        : null,
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+              if (!hasAnySection)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: Column(
+                    children: [
+                      Icon(Icons.search_off_rounded, size: 40, color: subColor),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Sin ajustes para "$_searchQuery"',
+                        style: appListCardSubtitleStyle(context),
+                      ),
+                    ],
+                  ),
+                ),
               // 1. Tarjeta de Perfil Firebase (sobria, sin botones de admin en la app)
+              if (_searchQuery.trim().isEmpty) ...[
               _cardContainer(
                 context,
                 padding: const EdgeInsets.all(18),
@@ -682,9 +798,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
 
               const SizedBox(height: 22),
-
+              ],
 
               // 2. Apariencia (exactamente igual que Inútil Music!)
+              if (showApariencia) ...[
               Text('Apariencia', style: appSectionTitleStyle(context)),
               const SizedBox(height: 10),
               _cardContainer(
@@ -861,65 +978,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                         ],
                       ),
-                    const SizedBox(height: 14),
-                    Text('Diseño de pantalla',
-                        style: appListCardTitleStyle(context)),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Se adapta solo si estás en Smart TV o TV Box, o puedes elegirlo aquí.',
-                      style: TextStyle(color: subColor, fontSize: 11.5),
-                    ),
-                    const SizedBox(height: 8),
-                    ListenableBuilder(
-                      listenable: TvModeService.instance,
-                      builder: (context, _) {
-                        final override = TvModeService.instance.manualOverride;
-                        return Row(
-                          children: [
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: _choicePill(
-                                  context,
-                                  label: 'Automático',
-                                  selected: override == null,
-                                  onTap: () => TvModeService.instance
-                                      .setManualOverride(null),
+                    if (!TvModeService.instance.detectedHardwareTv) ...[
+                      const SizedBox(height: 14),
+                      Text('Diseño de pantalla',
+                          style: appListCardTitleStyle(context)),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Se adapta solo si estás en Smart TV o TV Box, o puedes elegirlo aquí.',
+                        style: TextStyle(color: subColor, fontSize: 11.5),
+                      ),
+                      const SizedBox(height: 8),
+                      ListenableBuilder(
+                        listenable: TvModeService.instance,
+                        builder: (context, _) {
+                          final override = TvModeService.instance.manualOverride;
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: _choicePill(
+                                    context,
+                                    label: 'Automático',
+                                    selected: override == null,
+                                    onTap: () => TvModeService.instance
+                                        .setManualOverride(null),
+                                  ),
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: _choicePill(
-                                  context,
-                                  label: 'Smart TV',
-                                  selected: override == true,
-                                  onTap: () => TvModeService.instance
-                                      .setManualOverride(true),
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: _choicePill(
+                                    context,
+                                    label: 'Smart TV',
+                                    selected: override == true,
+                                    onTap: () => TvModeService.instance
+                                        .setManualOverride(true),
+                                  ),
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              child: _choicePill(
-                                context,
-                                label: 'Celular',
-                                selected: override == false,
-                                onTap: () => TvModeService.instance
-                                    .setManualOverride(false),
+                              Expanded(
+                                child: _choicePill(
+                                  context,
+                                  label: 'Celular',
+                                  selected: override == false,
+                                  onTap: () => TvModeService.instance
+                                      .setManualOverride(false),
+                                ),
                               ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
                   ],
                 ),
               ),
 
               const SizedBox(height: 22),
+              ],
 
               // 3. Cuenta Firebase
+              if (showCuenta) ...[
               Text('Cuenta y Seguridad', style: appSectionTitleStyle(context)),
               const SizedBox(height: 10),
               _cardContainer(
@@ -1013,8 +1134,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
 
               const SizedBox(height: 22),
+              ],
 
               // 4. Motor de Video
+              if (showReproduccion) ...[
               Text('Reproducción', style: appSectionTitleStyle(context)),
               const SizedBox(height: 10),
               _cardContainer(
@@ -1031,6 +1154,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       subtitle: Text(
                         'Usa la fuerza del dispositivo para evitar tirones',
+                        style: appListCardSubtitleStyle(context),
+                      ),
+                    ),
+                    Divider(color: AppColors.dividerFor(context), height: 1),
+                    SwitchListTile(
+                      value: _settings.audioNormalize,
+                      onChanged: _settings.setAudioNormalize,
+                      activeThumbColor: accent,
+                      title: Text(
+                        'Nivelación de diálogos (Modo Noche)',
+                        style: appListCardTitleStyle(context),
+                      ),
+                      subtitle: Text(
+                        'Equilibra voces y explosiones para evitar saltos bruscos de volumen',
                         style: appListCardSubtitleStyle(context),
                       ),
                     ),
@@ -1163,8 +1300,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
 
               const SizedBox(height: 22),
+              ],
 
               // 5. Red y conexión
+              if (showRed) ...[
               Text('Red y conexión', style: appSectionTitleStyle(context)),
               const SizedBox(height: 10),
               _cardContainer(
@@ -1273,8 +1412,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
 
               const SizedBox(height: 22),
+              ],
 
               // 6. Aplicación y Actualizaciones
+              if (showAplicacion) ...[
               Text('Aplicación', style: appSectionTitleStyle(context)),
               const SizedBox(height: 10),
               _cardContainer(
@@ -1345,8 +1486,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
 
               const SizedBox(height: 20),
+              ],
 
               // 6. Cerrar sesión
+              if (_searchQuery.trim().isEmpty || showCuenta)
               SizedBox(
                 width: double.infinity,
                 height: 48,

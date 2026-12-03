@@ -446,11 +446,11 @@ void main() {
           home: const InutilOnboardingTour(inactivityDays: 15),
         ),
       );
-      expect(find.text('1 de 7'), findsOneWidget);
+      expect(find.text('1 de 8'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('onboarding-next')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('2 de 7'), findsOneWidget);
+      expect(find.text('2 de 8'), findsOneWidget);
     });
 
     testWidgets('InutilSupportPopupDialog and InutilTvWrappedDialog render cleanly', (tester) async {

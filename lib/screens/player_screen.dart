@@ -19,6 +19,7 @@ import '../services/next_episode_preloader.dart';
 import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/sleep_timer_service.dart';
+import '../services/smart_skip_service.dart';
 import '../services/stream_validator.dart';
 import '../services/tv_daily_usage_service.dart';
 import '../services/tv_mode_service.dart';
@@ -27,12 +28,14 @@ import '../services/tv_taste_profile_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../services/vod_playback_warmup_service.dart';
 import '../services/watch_history.dart';
+import '../services/watch_party_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/inutil_icons.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/inutil_sleep_timer_sheet.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/tv_focusable.dart';
+import '../widgets/watch_party_sheet.dart';
 
 class Playable {
   final String label;
@@ -228,8 +231,17 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _volumeVal = 1.0;
   double? _scrubbingMs;
 
-  // Maratón Series / Anime + Proxy local 127.0.0.1 + Precarga instantánea
+  // Maratón Series / Anime + Omitir Intro Inteligente + Proxy local 127.0.0.1
   bool _introSkipped = false;
+  List<SmartSkipSegment> _smartSkipSegments = const [];
+  final Set<SkipSegmentKind> _skippedKinds = {};
+  final ValueNotifier<SmartSkipSegment?> _activeSkipSegmentNotifier =
+      ValueNotifier<SmartSkipSegment?>(null);
+  int _smartSkipReqId = 0;
+  double? _manualSkipStartSec;
+  Timer? _manualLearnTimer;
+  bool _suppressWatchPartySync = false;
+  Timer? _watchPartyKeepaliveTimer;
   bool _nextOverlayVisible = false;
   bool _nextOverlayDismissed = false;
   int _nextCountdown = 5;
@@ -328,6 +340,20 @@ class _PlayerScreenState extends State<PlayerScreen>
     // la película cae a decodificación por software (se ve trabada).
     FullscreenPlaybackCoordinator.instance.begin();
     _channelIndex = widget.initialChannelIndex;
+    if (_isVodMode) {
+      WatchPartyService.instance.addListener(_onWatchPartyChanged);
+      _watchPartyKeepaliveTimer = Timer.periodic(
+        const Duration(seconds: 6),
+        (_) {
+          if (mounted &&
+              _hasVideo &&
+              WatchPartyService.instance.isHost &&
+              _isPlaying) {
+            _publishWatchPartyState();
+          }
+        },
+      );
+    }
 
     final settings = AppSettingsService.instance;
     final isTv = TvModeService.instance.isTv;
@@ -498,6 +524,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       'sws-scaler': 'fast-bilinear',
       'audio-buffer': '0.4',
       'hr-seek': isTv ? 'no' : 'yes',
+      'af': settings.audioNormalize
+          ? 'lavfi=[dynaudnorm=f=150:g=15:p=0.9]'
+          : '',
     };
     // Redes con proxy obligatorio (empresas, hoteles, aeropuertos): libmpv no
     // usa el proxy del sistema, hay que decírselo explícitamente.
@@ -566,6 +595,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       } else if (_hasVideo && _buffering && !_resolving && _error == null) {
         _armMidPlaybackRebufferWatchdog();
       }
+      if (_hasVideo && !_suppressWatchPartySync && WatchPartyService.instance.isHost) {
+        _publishWatchPartyState(force: true);
+      }
       // IMPORTANTE: JAMÁS marcamos _hasVideo = true con un timer ciego.
       // Esperamos fotogramas reales (videoParams) o avance real (position > 600ms).
     }));
@@ -633,6 +665,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
         }
       }
+
+      _updateActiveSmartSkipForPosition(pos);
     }));
 
     _subs.add(_player.stream.completed.listen((done) {
@@ -966,7 +1000,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _episodeIndex = index;
       _activeSubtitle =
           'T${ep.seasonNumber} · Ep. ${ep.episodeNumber} — ${ep.title}';
-      _introSkipped = false;
+      _resetSmartSkipForNewEpisode();
       _nextOverlayDismissed = false;
       _tried.clear();
     });
@@ -1272,7 +1306,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _episodeIndex = index;
           _activeSubtitle =
               'T${ep.seasonNumber} · Ep. ${ep.episodeNumber} — ${ep.title}';
-          _introSkipped = false;
+          _resetSmartSkipForNewEpisode();
           _nextOverlayDismissed = false;
           _tried.clear();
         });
@@ -1325,7 +1359,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _episodeIndex = index;
           _activeSubtitle =
               'T${ep.seasonNumber} · Ep. ${ep.episodeNumber} — ${ep.title}';
-          _introSkipped = false;
+          _resetSmartSkipForNewEpisode();
           _nextOverlayDismissed = false;
           _tried.clear();
         });
@@ -1364,7 +1398,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _buffering = true;
       _hasVideo = false;
       _error = null;
-      _introSkipped = false;
+      _resetSmartSkipForNewEpisode();
       _nextOverlayDismissed = false;
       _tried.clear();
       _statusMessage = 'Resolviendo Episodio ${ep.episodeNumber}...';
@@ -1516,6 +1550,14 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _onVideoReady() {
     if (!mounted) return;
+    unawaited(_resolveSmartSkipSegments());
+    if (_isVodMode && WatchPartyService.instance.isInRoom) {
+      if (WatchPartyService.instance.isHost) {
+        _publishWatchPartyState(force: true);
+      } else {
+        _applyWatchPartyGuestSync();
+      }
+    }
     if (TvModeService.instance.isTv) {
       if (_isLiveChannelMode) {
         _showTvLiveBanner();
@@ -1724,6 +1766,116 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  void _resetSmartSkipForNewEpisode() {
+    _smartSkipReqId++;
+    _introSkipped = false;
+    _skippedKinds.clear();
+    _smartSkipSegments = const [];
+    _activeSkipSegmentNotifier.value = null;
+    _manualSkipStartSec = null;
+    _manualLearnTimer?.cancel();
+  }
+
+  Future<void> _resolveSmartSkipSegments() async {
+    if (!_isVodMode || _isLiveChannelMode) return;
+    final reqId = ++_smartSkipReqId;
+    final item = widget.vodItem;
+    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final durSec = _player.state.duration.inSeconds.toDouble();
+
+    // 1. Capítulos embebidos del archivo/stream vía libmpv (`chapter-list`)
+    List<SmartSkipSegment> mpvSegs = const [];
+    try {
+      if (_player.platform is NativePlayer) {
+        final np = _player.platform as NativePlayer;
+        final rawChapters = await np.getProperty('chapter-list');
+        mpvSegs = SmartSkipService.parseMpvChapters(
+          rawChapters,
+          totalDurationSec: durSec,
+        );
+      }
+    } catch (_) {}
+
+    // 2. AniSkip (Anime) + Memoria aprendida por serie + Heurística adaptativa
+    List<SmartSkipSegment> serviceSegs = const [];
+    if (_hasEpisodes || (item?.isSeries ?? false) || (item?.isAnime ?? false)) {
+      serviceSegs = await SmartSkipService.instance.resolveSegments(
+        seriesKey: item?.id ?? _activeTitle,
+        title: item?.title ?? _activeTitle,
+        isAnime: item?.isAnime ?? false,
+        isSeries: _hasEpisodes || (item?.isSeries ?? false),
+        episodeNumber: ep?.episodeNumber ?? (_episodeIndex + 1),
+        durationSec: durSec,
+        defaultSkipSeconds: AppSettingsService.instance.skipIntroSeconds,
+      );
+    }
+
+    if (!mounted || reqId != _smartSkipReqId) return;
+
+    // Combinar priorizando mpvChapter > aniSkip > learned > heuristic por tipo
+    final byKind = <SkipSegmentKind, SmartSkipSegment>{};
+    for (final s in [...serviceSegs, ...mpvSegs]) {
+      final prev = byKind[s.kind];
+      if (prev == null || s.source.index < prev.source.index) {
+        byKind[s.kind] = s;
+      }
+    }
+    _smartSkipSegments = byKind.values.toList();
+    _updateActiveSmartSkipForPosition(_player.state.position);
+  }
+
+  void _updateActiveSmartSkipForPosition(Duration pos) {
+    if (!_hasVideo || _isLocked || _error != null || _smartSkipSegments.isEmpty) {
+      if (_activeSkipSegmentNotifier.value != null) {
+        _activeSkipSegmentNotifier.value = null;
+      }
+      return;
+    }
+    final posSec = pos.inMilliseconds / 1000.0;
+    SmartSkipSegment? match;
+    for (final seg in _smartSkipSegments) {
+      if (_skippedKinds.contains(seg.kind)) continue;
+      if (seg.kind == SkipSegmentKind.intro && _introSkipped) continue;
+      if (seg.isActiveAt(posSec)) {
+        match = seg;
+        break;
+      }
+    }
+    if (_activeSkipSegmentNotifier.value != match) {
+      _activeSkipSegmentNotifier.value = match;
+    }
+  }
+
+  void _maybeLearnManualIntroSkip(double fromSec, double toSec) {
+    if (!_hasEpisodes || widget.vodItem == null) return;
+    // No sobreescribir si ya tenemos timestamps exactos de capítulos o AniSkip
+    final hasExactIntro = _smartSkipSegments.any(
+      (s) =>
+          s.kind == SkipSegmentKind.intro &&
+          (s.source == SkipSegmentSource.mpvChapter ||
+              s.source == SkipSegmentSource.aniSkip),
+    );
+    if (hasExactIntro) return;
+    if (toSec <= fromSec || fromSec > 210 || toSec > 320) return;
+
+    _manualSkipStartSec ??= fromSec;
+    final startSec = _manualSkipStartSec!;
+    _manualLearnTimer?.cancel();
+    _manualLearnTimer = Timer(const Duration(milliseconds: 2200), () {
+      final finalPos = _player.state.position.inSeconds.toDouble();
+      _manualSkipStartSec = null;
+      if (finalPos - startSec >= 20 && finalPos <= 320) {
+        unawaited(
+          SmartSkipService.instance.recordLearnedIntro(
+            seriesKey: widget.vodItem!.id,
+            fromSec: startSec,
+            toSec: finalPos,
+          ),
+        );
+      }
+    });
+  }
+
   void _seekRelative(int seconds, {bool showMinimalTvBar = false}) {
     if (!_isVodMode) return;
     final cur = _player.state.position;
@@ -1732,6 +1884,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (next < Duration.zero) next = Duration.zero;
     if (dur > Duration.zero && next > dur) next = dur;
     _player.seek(next);
+    if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
+      _publishWatchPartyState(force: true, overridePositionMs: next.inMilliseconds);
+    }
+
+    if (seconds > 0) {
+      _maybeLearnManualIntroSkip(
+        cur.inSeconds.toDouble(),
+        next.inSeconds.toDouble(),
+      );
+    }
 
     final newDir = seconds >= 0 ? 1 : -1;
     setState(() {
@@ -1755,11 +1917,50 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  void _skipIntro() {
-    final sec = AppSettingsService.instance.skipIntroSeconds;
-    _seekRelative(sec);
-    setState(() => _introSkipped = true);
-    _showHudToast('Intro omitida (+${sec}s)');
+  void _performSmartSkip(SmartSkipSegment seg) {
+    if (seg.kind == SkipSegmentKind.ending && _hasNextEpisode) {
+      _skippedKinds.add(seg.kind);
+      _activeSkipSegmentNotifier.value = null;
+      _playEpisode(_episodeIndex + 1);
+      return;
+    }
+
+    final curSec = _player.state.position.inMilliseconds / 1000.0;
+    final durSec = _player.state.duration.inSeconds.toDouble();
+    final targetSec = SmartSkipService.targetJumpSeconds(
+      segment: seg,
+      currentPosSec: curSec,
+      isAnime: widget.vodItem?.isAnime ?? false,
+      durationSec: durSec,
+      userDefaultSkipSec: AppSettingsService.instance.skipIntroSeconds,
+    );
+    var target = Duration(milliseconds: (targetSec * 1000).round());
+    if (_player.state.duration > Duration.zero &&
+        target > _player.state.duration) {
+      target = _player.state.duration;
+    }
+    _player.seek(target);
+    if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
+      _publishWatchPartyState(force: true, overridePositionMs: target.inMilliseconds);
+    }
+
+    _skippedKinds.add(seg.kind);
+    if (seg.kind == SkipSegmentKind.intro) {
+      _introSkipped = true;
+    }
+    _activeSkipSegmentNotifier.value = null;
+
+    final jumpedSec = (target.inSeconds - curSec.round()).clamp(1, 300);
+    final exactTag = (seg.source == SkipSegmentSource.mpvChapter ||
+            seg.source == SkipSegmentSource.aniSkip)
+        ? ' exacta'
+        : (seg.source == SkipSegmentSource.learned ? ' aprendida' : '');
+    final msg = seg.kind == SkipSegmentKind.recap
+        ? 'Resumen omitido (+${jumpedSec}s)'
+        : (seg.kind == SkipSegmentKind.ending
+            ? 'Créditos omitidos (+${jumpedSec}s)'
+            : 'Intro$exactTag omitida (+${jumpedSec}s)');
+    _showHudToast(msg);
   }
 
   void _toggleOrientation() {
@@ -1813,6 +2014,146 @@ class _PlayerScreenState extends State<PlayerScreen>
     return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$s' : '$m:$s';
   }
 
+  WatchPartyMedia? _currentWatchPartyMedia() {
+    final item = widget.vodItem;
+    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final directUrl = (_current >= 0 && _current < _activePlayables.length)
+        ? _activePlayables[_current].url
+        : '';
+    if (item != null) {
+      return WatchPartyMedia.fromVodItem(
+        item,
+        episode: ep,
+        directUrl: directUrl.startsWith('http') ? directUrl : '',
+      );
+    }
+    if (_activeTitle.trim().isEmpty) return null;
+    return WatchPartyMedia(
+      vodId: widget.animeId ?? 'vod_${_activeTitle.hashCode}',
+      title: _activeTitle,
+      subtitle: _activeSubtitle,
+      poster: widget.posterUrl,
+      backdrop: widget.posterUrl,
+      isAnime: widget.isAnime,
+      directUrl: directUrl.startsWith('http') ? directUrl : '',
+    );
+  }
+
+  void _publishWatchPartyState({
+    bool force = false,
+    int? overridePositionMs,
+    bool? overrideIsPlaying,
+  }) {
+    if (!_isVodMode || !WatchPartyService.instance.isHost) return;
+    final posMs = overridePositionMs ?? _player.state.position.inMilliseconds;
+    unawaited(
+      WatchPartyService.instance.publishPlayback(
+        isPlaying: overrideIsPlaying ?? _player.state.playing,
+        positionMs: posMs,
+        speed: _player.state.rate,
+        media: _currentWatchPartyMedia(),
+        force: force,
+      ),
+    );
+  }
+
+  void _onWatchPartyChanged() {
+    if (!mounted || !_isVodMode) return;
+    final party = WatchPartyService.instance;
+    final notice = party.roomClosedNotice;
+    if (notice != null) {
+      party.clearNotice();
+      _showHudToast(notice);
+      return;
+    }
+    if (party.isInRoom && !party.isHost && _hasVideo) {
+      _applyWatchPartyGuestSync();
+    }
+  }
+
+  void _applyWatchPartyGuestSync() {
+    final room = WatchPartyService.instance.room;
+    if (room == null || WatchPartyService.instance.isHost || !_hasVideo) return;
+
+    // Si el anfitrión cambió de episodio en la misma serie, seguirlo automáticamente
+    final remoteMedia = room.media;
+    if (remoteMedia != null && remoteMedia.isSeries && _hasEpisodes) {
+      final curEp = widget.episodeList![_episodeIndex];
+      if (curEp.seasonNumber != remoteMedia.seasonNumber ||
+          curEp.episodeNumber != remoteMedia.episodeNumber) {
+        final nextIdx = widget.episodeList!.indexWhere(
+          (e) =>
+              e.seasonNumber == remoteMedia.seasonNumber &&
+              e.episodeNumber == remoteMedia.episodeNumber,
+        );
+        if (nextIdx >= 0 && nextIdx != _episodeIndex) {
+          _showHudToast(
+            'Sala: cambiando a T${remoteMedia.seasonNumber} · Ep. ${remoteMedia.episodeNumber}',
+          );
+          _playEpisode(nextIdx);
+          return;
+        }
+      }
+    }
+
+    final action = WatchPartyService.computeGuestSyncAction(
+      room: room,
+      localIsPlaying: _player.state.playing,
+      localPositionMs: _player.state.position.inMilliseconds,
+      localSpeed: _player.state.rate,
+    );
+    if (!action.hasChanges) return;
+
+    _suppressWatchPartySync = true;
+    try {
+      if (action.shouldChangeSpeed) {
+        _player.setRate(action.targetSpeed);
+      }
+      if (action.shouldSeek) {
+        var target = Duration(milliseconds: action.targetPositionMs);
+        final dur = _player.state.duration;
+        if (dur > Duration.zero && target > dur) target = dur;
+        _player.seek(target);
+      }
+      if (action.shouldTogglePlay) {
+        if (action.targetIsPlaying) {
+          _player.play();
+        } else {
+          _player.pause();
+        }
+      }
+    } finally {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        _suppressWatchPartySync = false;
+      });
+    }
+  }
+
+  void _openWatchPartySheet() {
+    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final directUrl = (_current >= 0 && _current < _activePlayables.length)
+        ? _activePlayables[_current].url
+        : '';
+    WatchPartySheet.show(
+      context,
+      initialItem: widget.vodItem ??
+          VodItem(
+            id: widget.animeId ?? 'vod_${_activeTitle.hashCode}',
+            title: _activeTitle,
+            poster: widget.posterUrl,
+            backdrop: widget.posterUrl,
+            isAnime: widget.isAnime,
+          ),
+      initialEpisode: ep,
+      directUrl: directUrl.startsWith('http') ? directUrl : '',
+      initialPositionMs: _player.state.position.inMilliseconds,
+      initialIsPlaying: _player.state.playing,
+      openedFromPlayer: true,
+      onManualResync: _applyWatchPartyGuestSync,
+    );
+    _resetHideTimer();
+  }
+
   @override
   void dispose() {
     _saveCurrentProgress();
@@ -1828,6 +2169,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _rebufferTimer?.cancel();
     _hudToastTimer?.cancel();
     _seekRippleTimer?.cancel();
+    _manualLearnTimer?.cancel();
+    _watchPartyKeepaliveTimer?.cancel();
+    WatchPartyService.instance.removeListener(_onWatchPartyChanged);
+    _activeSkipSegmentNotifier.dispose();
     _nextCountdownTimer?.cancel();
     _preloadTriggerTimer?.cancel();
     _progressSaveTimer?.cancel();
@@ -2128,22 +2473,45 @@ class _PlayerScreenState extends State<PlayerScreen>
               if (isTv && _tvChannelDrawerOpen && _hasChannels)
                 _buildTvChannelsDrawer(),
 
-              // 9. Botón flotante "Omitir Intro"
-              if (_hasEpisodes &&
-                  _hasVideo &&
-                  !_introSkipped &&
-                  !_isLocked &&
-                  _error == null &&
-                  _player.state.position > const Duration(seconds: 5) &&
-                  _player.state.position < const Duration(minutes: 3))
+              // 9. Botón flotante inteligente "Omitir intro / resumen / créditos"
+              // (Capítulos mpv + AniSkip Anime + Aprendizaje por serie + Heurística)
+              Positioned(
+                right: 22,
+                bottom: _showControls ? 96 : 28,
+                child: ValueListenableBuilder<SmartSkipSegment?>(
+                  valueListenable: _activeSkipSegmentNotifier,
+                  builder: (context, seg, _) {
+                    if (seg == null ||
+                        !_hasVideo ||
+                        _isLocked ||
+                        _error != null ||
+                        _nextOverlayVisible) {
+                      return const SizedBox.shrink();
+                    }
+                    final label =
+                        (seg.kind == SkipSegmentKind.ending && _hasNextEpisode)
+                            ? 'Siguiente episodio'
+                            : seg.label;
+                    return TvFocusable(
+                      onTap: () => _performSmartSkip(seg),
+                      borderRadius: BorderRadius.circular(24),
+                      focusScale: 1.05,
+                      child: _glassPillButton(
+                        icon: Icons.fast_forward_rounded,
+                        label: label,
+                        onTap: () => _performSmartSkip(seg),
+                      ),
+                    );
+                  },
+                ),
+              ),
+
+              // 9b. Burbujas flotantes de reacciones y mensajes de Sala de Cine
+              if (_isVodMode)
                 Positioned(
-                  right: 22,
+                  left: 22,
                   bottom: _showControls ? 96 : 28,
-                  child: _glassPillButton(
-                    icon: Icons.fast_forward_rounded,
-                    label: 'Omitir intro',
-                    onTap: _skipIntro,
-                  ),
+                  child: const WatchPartyFloatingReactions(),
                 ),
 
               // 10. Tarjeta "Siguiente episodio" en vidrio oscuro (cuenta regresiva 5s)
@@ -2154,7 +2522,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                   child: _buildNextEpisodeCard(),
                 ),
 
-              // 11. Toast flotante superior minimalista
+              // 11. Toast flotante superior minimalista (sin BackdropFilter en TV
+              // para evitar readback de GPU sobre SurfaceTexture de video).
               if (_hudToast != null)
                 Positioned(
                   top: 66,
@@ -2164,37 +2533,34 @@ class _PlayerScreenState extends State<PlayerScreen>
                     child: RepaintBoundary(
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(20),
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(
-                            sigmaX: TvModeService.instance.isTv ? 7 : 14,
-                            sigmaY: TvModeService.instance.isTv ? 7 : 14,
-                            tileMode: TileMode.clamp,
-                          ),
+                        child: _wrapPlayerGlassOverlay(
+                          sigmaMobile: 14,
                           child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color:
-                                const Color(0xFF121318).withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              width: 0.8,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 8,
                             ),
-                          ),
-                          child: Text(
-                            _hudToast!,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF121318).withValues(
+                                alpha: TvModeService.instance.isTv ? 0.92 : 0.8,
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.14),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Text(
+                              _hudToast!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
                     ),
                   ),
                 ),
@@ -2301,6 +2667,24 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  /// Envuelve overlays del reproductor con blur SOLO en móvil. En Smart TV / TV
+  /// Box evita `BackdropFilter` sobre la superficie de video (previene tirones
+  /// de GPU Mali-G31 por readback de `SurfaceTexture`).
+  Widget _wrapPlayerGlassOverlay({
+    required Widget child,
+    double sigmaMobile = 14,
+  }) {
+    if (TvModeService.instance.isTv) return child;
+    return BackdropFilter(
+      filter: ImageFilter.blur(
+        sigmaX: sigmaMobile,
+        sigmaY: sigmaMobile,
+        tileMode: TileMode.clamp,
+      ),
+      child: child,
+    );
+  }
+
   Widget _buildVerticalGaugeOverlay(Color accent) {
     final isB = _draggingBrightness;
     final val = isB ? _brightnessVal : _volumeVal;
@@ -2308,23 +2692,21 @@ class _PlayerScreenState extends State<PlayerScreen>
       child: RepaintBoundary(
         child: ClipRRect(
           borderRadius: BorderRadius.circular(18),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(
-              sigmaX: TvModeService.instance.isTv ? 7 : 16,
-              sigmaY: TvModeService.instance.isTv ? 7 : 16,
-              tileMode: TileMode.clamp,
-            ),
+          child: _wrapPlayerGlassOverlay(
+            sigmaMobile: 16,
             child: Container(
-            width: 152,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: const Color(0xFF101116).withValues(alpha: 0.8),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.14),
-                width: 0.8,
+              width: 152,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF101116).withValues(
+                  alpha: TvModeService.instance.isTv ? 0.92 : 0.8,
+                ),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  width: 0.8,
+                ),
               ),
-            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -3062,6 +3444,68 @@ class _PlayerScreenState extends State<PlayerScreen>
                     tooltip: 'Audio y subtítulos',
                     onTap: _openTracksSheet,
                   ),
+                  ListenableBuilder(
+                    listenable: WatchPartyService.instance,
+                    builder: (context, _) {
+                      final party = WatchPartyService.instance;
+                      final active = party.isInRoom;
+                      final count = party.memberCount;
+                      return Tooltip(
+                        message: active
+                            ? 'Sala ${party.room!.code} ($count)'
+                            : 'Sala de Cine (ver con amigos)',
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: TvFocusable(
+                            focusColor: const Color(0xFF38BDF8),
+                            borderRadius: BorderRadius.circular(19),
+                            descendantsAreFocusable: false,
+                            descendantsAreTraversable: false,
+                            onTap: _openWatchPartySheet,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? accent.withValues(alpha: 0.24)
+                                    : Colors.black.withValues(alpha: 0.38),
+                                borderRadius: BorderRadius.circular(19),
+                                border: Border.all(
+                                  color: active
+                                      ? accent.withValues(alpha: 0.72)
+                                      : Colors.white.withValues(alpha: 0.14),
+                                  width: 0.7,
+                                ),
+                              ),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: active ? 10 : 9,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.groups_rounded,
+                                    size: 18,
+                                    color: active ? accent : Colors.white,
+                                  ),
+                                  if (active) ...[
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '${party.room!.code} · $count',
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ],
                 ListenableBuilder(
                   listenable: SleepTimerService.instance,
@@ -3397,7 +3841,11 @@ class _PlayerScreenState extends State<PlayerScreen>
             },
             onChangeEnd: (v) {
               setState(() => _scrubbingMs = null);
-              _player.seek(Duration(milliseconds: v.round()));
+              final targetMs = v.round();
+              _player.seek(Duration(milliseconds: targetMs));
+              if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
+                _publishWatchPartyState(force: true, overridePositionMs: targetMs);
+              }
               _resetHideTimer();
             },
           ),
@@ -3495,27 +3943,24 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Widget _buildNextEpisodeCard() {
     final nextEp = widget.episodeList![_episodeIndex + 1];
-    final sigma = TvModeService.instance.isTv ? 7.0 : 16.0;
     return RepaintBoundary(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: sigma,
-            sigmaY: sigma,
-            tileMode: TileMode.clamp,
-          ),
+        child: _wrapPlayerGlassOverlay(
+          sigmaMobile: 16,
           child: Container(
-          width: 278,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: const Color(0xFF101116).withValues(alpha: 0.88),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.15),
-              width: 0.9,
+            width: 278,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF101116).withValues(
+                alpha: TvModeService.instance.isTv ? 0.94 : 0.88,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.15),
+                width: 0.9,
+              ),
             ),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,

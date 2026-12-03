@@ -21,12 +21,11 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
-    'Modo VPN Inutix unificado: ahora un solo interruptor en Ajustes activa el túnel VPN real solo para Inutix TV, con cambio automático HTTP/3, HTTP/2 y respaldo en la nube 24/7 sin afectar el resto de tu dispositivo',
-    'Modo VPN Inutix multinodo 24/7: duplica la capacidad simultánea y agrega rutas alternas en dominio independiente para sortear incluso redes que bloquean el dominio principal y UDP al mismo tiempo',
-    'Modo VPN Inutix multi-usuario simultáneo: ahora múltiples celulares y televisores pueden mantenerse conectados al túnel al mismo tiempo sin desplazarse entre sí, con aislamiento privado por sesión',
-    'Modo VPN Inutix multiprotocolo automático: prueba múltiples puertos y protocolos (HTTP/3, HTTP/2 y modo clásico) para sortear cualquier bloqueo de empresa, escuela u hotel, recuerda qué ruta funcionó en cada Wi-Fi y muestra en Ajustes qué conexión está activa',
-    'Modo VPN Inutix con conexión alternativa ultrarrápida HTTP/3: cuando el Wi-Fi de oficina, escuela u hotel bloquea la ruta tradicional, cambia automáticamente en menos de un segundo sin afectar el resto de tu dispositivo',
-    'Modo VPN Inutix mejorado para redes de empresa, escuela u hotel: se adapta automáticamente a redes que revisan el tráfico o exigen proxy, y reconecta sin trabarse al cambiar entre Wi-Fi y datos móviles',
+    'Salas de Cine con amigos: crea una sala con código corto y disfruta películas o series sincronizadas entre celular y Smart TV con reacciones en pantalla',
+    'Modo VPN Inutix para redes restringidas: actívalo con un toque en Ajustes cuando el Wi-Fi de oficina, escuela u hotel bloquee el catálogo o el video, sin afectar el resto de tu teléfono',
+    'Omitir intro inteligente y Modo Noche: detecta mejor las intros y créditos para pasar al siguiente capítulo y nivela diálogos y explosiones para ver de noche',
+    'Smart TV y TV Box más fluidas: arranque ágil, control inalámbrico mejorado para escribir y seleccionar desde tu celular en cualquier ventana y búsqueda instantánea en Ajustes',
+    'Diseño renovado y tarjetas para Stories: nueva apariencia estilo Inutix Music, botón de reproducción siempre visible al explorar episodios y tutorial interactivo actualizado',
     'Permiso de VPN más claro y confiable en Android recientes: el diálogo de confirmación aparece sin cerrarse solo y te guía si tu equipo tiene ajustes restringidos',
     'Validación y reparación automática de canales de TV, películas, series y anime caídos: reemplaza señales sin respuesta por respaldos vivos en segundos',
     'Catálogo de TV en Vivo depurado con más de 1,130 canales verificados, salto automático ante cortes o congelamientos y ocultamiento de títulos rotos',

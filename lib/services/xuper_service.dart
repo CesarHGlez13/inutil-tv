@@ -781,18 +781,26 @@ class XuperService extends ChangeNotifier {
       // 2. Descargar catálogo remoto curado desde Cloudflare Edge (ETag/304, sin OTA)
       final remoteFresh = await RemoteCatalogService.instance
           .refreshLiveChannels(force: forceRefresh);
-      final base =
-          (remoteFresh != null && remoteFresh.isNotEmpty) ? remoteFresh : _allChannels;
+      if (remoteFresh != null && remoteFresh.isNotEmpty) {
+        _allChannels = remoteFresh;
+        notifyListeners();
+        return;
+      }
+
+      // Si ya contamos con el catálogo Edge curado (verificado con FFmpeg) en
+      // memoria/caché, evitar descargar y parsear 4 listas M3U + TDT en el hilo
+      // UI al arrancar (en TV Box de 2 GB RAM producía tirones cada 12 h).
+      // LiveTvSyncService sigue activo bajo demanda vía `repairChannel()`.
+      if (_allChannels.length >= 100 && !forceRefresh) {
+        return;
+      }
 
       final merged = await LiveTvSyncService.instance.syncAndMerge(
-        base,
+        _allChannels,
         forceRefresh: forceRefresh,
       );
       if (merged.isNotEmpty) {
         _allChannels = merged;
-        notifyListeners();
-      } else if (remoteFresh != null && remoteFresh.isNotEmpty) {
-        _allChannels = remoteFresh;
         notifyListeners();
       }
     } catch (e) {

@@ -1,7 +1,11 @@
 # Changelog — Inutix TV
 
-## 3.3.70 — 2026-12-01
-- **Modo VPN Inutix unificado:** Se retiró el interruptor anterior duplicado y ahora **Modo VPN Inutix** activa directamente el túnel VPN real solo para Inutix TV (multiprotocolo HTTP/3 + HTTP/2 + WS y respaldo 24/7), también desde el botón rápido al recuperar el catálogo.
+## 3.3.70 — 2026-12-03
+- **Salas de Cine con amigos:** Crea una sala desde cualquier película o serie con un código corto y disfrútenla sincronizada entre celular y Smart TV, con reacciones en pantalla y chat rápido.
+- **Modo VPN Inutix para redes restringidas:** Actívalo con un solo toque en Ajustes cuando el Wi-Fi del trabajo, escuela u hotel bloquee el catálogo o el video, sin instalar apps externas ni afectar el resto de tu teléfono.
+- **Botón "Omitir intro" inteligente y Modo Noche:** Detecta mejor las intros y créditos para saltar al siguiente capítulo, y nivela el volumen de diálogos y explosiones para ver de noche sin molestar.
+- **Smart TV y TV Box mucho más fluidas:** Arranque más rápido, navegación más suave con el control remoto, búsqueda mejorada en Ajustes y control inalámbrico renovado para escribir y seleccionar desde tu celular en cualquier pantalla.
+- **Diseño renovado y más formas de compartir:** Nueva apariencia estilo Inutix Music con barra flotante, botón de reproducción siempre a la mano al ver episodios, tarjetas listas para compartir en Stories y tutorial interactivo actualizado.
 
 ## 3.3.69 — 2026-12-01
 - **VPN real multinodo 24/7 con respaldo automático:** Incorpora un segundo nodo de salida en la nube con failover transparente y dominio alternativo para mantener la conexión incluso ante reinicios, saturación o bloqueos estrictos de red.

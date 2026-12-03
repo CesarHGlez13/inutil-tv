@@ -21,8 +21,10 @@ import 'dynamic_poster_canvas.dart';
 import 'fast_artwork.dart';
 import 'marquee_text.dart';
 import 'poster_card.dart';
+import 'story_share_sheet.dart';
 import 'tv_focusable.dart';
 import 'tv_remote_sheet.dart';
+import 'watch_party_sheet.dart';
 
 /// Escala pura de estrellas (0..5) a partir del rating del proveedor (0-10).
 /// Tolerante con comas europeas, vacío y basura ⇒ 0. Pública y sin contexto
@@ -674,6 +676,59 @@ class _VodDetailModalState extends State<VodDetailModal>
                       },
                     ),
                     actions: [
+                      // Botón Play anclado en cabecera sticky (estilo Inutix Music):
+                      // aparece suavemente al bajar por temporadas/episodios para
+                      // reproducir sin tener que subir todo el scroll.
+                      if (!isTv)
+                        Builder(
+                          builder: (context) {
+                            final k = _collapseFraction(context);
+                            final p = Curves.easeOut
+                                .transform(((k - 0.62) / 0.32).clamp(0.0, 1.0));
+                            if (p <= 0.02) return const SizedBox.shrink();
+                            return Opacity(
+                              opacity: p,
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: Center(
+                                  child: Material(
+                                    color: accent,
+                                    borderRadius: BorderRadius.circular(18),
+                                    child: InkWell(
+                                      onTap: _playMainAction,
+                                      borderRadius: BorderRadius.circular(18),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 6,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.play_arrow_rounded,
+                                              size: 16,
+                                              color: AppColors.onAccentFor(context),
+                                            ),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              canResume ? 'Seguir' : 'Ver',
+                                              style: TextStyle(
+                                                color: AppColors.onAccentFor(context),
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       if (!isTv)
                         IconButton(
                           tooltip: 'Transmitir / Smart TV',
@@ -1716,6 +1771,53 @@ class _VodDetailModalState extends State<VodDetailModal>
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 12),
+                            // Botón Terciario TV: Sala de Cine (Watch Party)
+                            TvFocusable(
+                              ensureVisible: false,
+                              onTap: () => WatchPartySheet.show(
+                                context,
+                                initialItem: item,
+                                initialEpisode:
+                                    _episodes.isNotEmpty ? _episodes.first : null,
+                              ),
+                              borderRadius: BorderRadius.circular(24),
+                              focusScale: 1.05,
+                              focusColor: accent,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.2),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.groups_rounded,
+                                      color: Colors.white,
+                                      size: 18,
+                                    ),
+                                    SizedBox(width: 6),
+                                    Text(
+                                      'Sala de Cine',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ],
@@ -2434,17 +2536,24 @@ class _VodDetailModalState extends State<VodDetailModal>
               },
             ),
           _crunchyrollActionItem(
+            icon: Icons.groups_rounded,
+            label: 'Sala',
+            color: Colors.white,
+            onTap: () => WatchPartySheet.show(
+              context,
+              initialItem: item,
+              initialEpisode: _episodes.isNotEmpty ? _episodes.first : null,
+            ),
+          ),
+          _crunchyrollActionItem(
             icon: Icons.share_rounded,
             label: 'Compartir',
             color: Colors.white,
-            onTap: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Compartir "${item.title}"'),
-                  duration: const Duration(seconds: 1),
-                ),
-              );
-            },
+            onTap: () => StoryShareSheet.show(
+              context,
+              item: item,
+              subtitle: item.genre.isNotEmpty ? item.genre : null,
+            ),
           ),
         ],
       ),
@@ -2514,15 +2623,14 @@ class _VodDetailModalState extends State<VodDetailModal>
               ),
               ListTile(
                 leading: const Icon(Icons.share_rounded, color: Colors.white),
-                title: Text('Compartir título',
+                title: Text('Compartir tarjeta Story (9:16)',
                     style: TextStyle(color: heading, fontWeight: FontWeight.w600)),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Compartiendo "${_item.title}"'),
-                      duration: const Duration(seconds: 1),
-                    ),
+                  StoryShareSheet.show(
+                    context,
+                    item: _item,
+                    subtitle: _item.genre.isNotEmpty ? _item.genre : null,
                   );
                 },
               ),

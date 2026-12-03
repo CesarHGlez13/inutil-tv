@@ -100,7 +100,14 @@ class _HeroCarouselState extends State<HeroCarousel>
   void _startTimer() {
     _autoTimer?.cancel();
     if (!widget.active || !_routeCurrent || widget.featured.length <= 1) return;
-    _kenBurns.forward(from: 0);
+    final isTvNow = TvModeService.instance.isTv;
+    // En Smart TV / TV Box evitamos Ken Burns continuo a 60 FPS para liberar la
+    // GPU Mali-G31 y mantener respuesta instantánea del control remoto.
+    if (!isTvNow) {
+      _kenBurns.forward(from: 0);
+    } else {
+      _kenBurns.stop();
+    }
     _autoTimer = Timer.periodic(const Duration(milliseconds: _autoMs), (_) {
       if (!mounted || _interacting || !widget.active || !_routeCurrent) return;
       final next = (_currentIndex + 1) % widget.featured.length;
@@ -108,7 +115,6 @@ class _HeroCarouselState extends State<HeroCarousel>
       if (isTv) {
         setState(() {
           _currentIndex = next;
-          _kenBurns.forward(from: 0);
         });
       } else {
         if (!_pageController.hasClients) return;
@@ -266,7 +272,8 @@ class _HeroCarouselState extends State<HeroCarousel>
       },
       child: Stack(
         children: [
-        // 1. Tarjeta visual del slide con AnimatedSwitcher
+        // 1. Tarjeta visual del slide con AnimatedSwitcher (sin sombra blur ni
+        // Ken Burns 60 FPS en TV Box para fluidez total en GPUs integradas).
         Container(
           margin: const EdgeInsets.symmetric(
             horizontal: appPagePaddingHorizontal,
@@ -278,13 +285,6 @@ class _HeroCarouselState extends State<HeroCarousel>
               color: Colors.white.withValues(alpha: 0.1),
               width: 0.8,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.48),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(20),
@@ -293,7 +293,7 @@ class _HeroCarouselState extends State<HeroCarousel>
               children: [
                 // Cross-fade cinemático del fondo y metadatos
                 AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 340),
+                  duration: const Duration(milliseconds: 280),
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
                   layoutBuilder: (currentChild, previousChildren) => Stack(
@@ -312,27 +312,17 @@ class _HeroCarouselState extends State<HeroCarousel>
                       children: [
                         if (image.isNotEmpty)
                           RepaintBoundary(
-                            child: AnimatedBuilder(
-                              animation: _kenBurns,
-                              builder: (context, child) {
-                                final t = widget.active ? _kenBurns.value : 0.02;
-                                return Transform.scale(
-                                  scale: 1.0 + 0.06 * t,
-                                  alignment: Alignment.center,
-                                  child: child,
-                                );
-                              },
-                              child: FastArtwork(
-                                url: image,
-                                tier: ArtworkTier.backdrop,
-                                cacheWidth: 1080,
-                                fit: BoxFit.cover,
-                                placeholder: _buildDegradado(title: item.title),
-                                errorWidget: _buildFallback(
-                                  portada:
-                                      item.poster == image ? '' : item.poster,
-                                  title: item.title,
-                                ),
+                            child: FastArtwork(
+                              url: image,
+                              tier: ArtworkTier.backdrop,
+                              // 720px ahorra ~55% VRAM en TV Box de 2 GB con nitidez HD
+                              cacheWidth: 720,
+                              fit: BoxFit.cover,
+                              placeholder: _buildDegradado(title: item.title),
+                              errorWidget: _buildFallback(
+                                portada:
+                                    item.poster == image ? '' : item.poster,
+                                title: item.title,
                               ),
                             ),
                           )

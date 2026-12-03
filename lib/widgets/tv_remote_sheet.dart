@@ -90,6 +90,7 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
   final _kbController = TextEditingController();
   final _kbFocus = FocusNode();
   Timer? _kbTimer;
+  Timer? _kbSendDebounce;
 
   // ── Volume overlay ────────────────────────────────────────────────────────
   Timer? _volOverlayTimer;
@@ -149,6 +150,7 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
     _fastPollTimer?.cancel();
     _volOverlayTimer?.cancel();
     _kbTimer?.cancel();
+    _kbSendDebounce?.cancel();
     _pulseCtrl.dispose();
     _kbController.dispose();
     _kbFocus.dispose();
@@ -245,30 +247,43 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
   // ── Keyboard Bridge ───────────────────────────────────────────────────────
 
   void _activateKeyboard() {
-    // Primero abre búsqueda en la TV
-    TvRemoteService.instance.sendOpenSearch();
+    // No forzamos `sendOpenSearch()` para no cerrar la ventana/diálogo que
+    // el usuario tenga abierto en la TV (Sala de Cine, Login, Ajustes, etc.).
     setState(() {
       _keyboardMode = true;
-      _kbController.clear();
     });
     _kbTimer?.cancel();
-    _kbTimer = Timer(const Duration(milliseconds: 300), () {
+    _kbTimer = Timer(const Duration(milliseconds: 180), () {
       if (mounted) _kbFocus.requestFocus();
     });
   }
 
   void _onKbChanged(String text) {
-    TvRemoteService.instance.sendKeyboardText(text);
+    setState(() {});
+    _kbSendDebounce?.cancel();
+    final delay = TvRemoteService.instance.targetTvLanHost != null
+        ? const Duration(milliseconds: 85)
+        : const Duration(milliseconds: 240);
+    _kbSendDebounce = Timer(delay, () {
+      unawaited(TvRemoteService.instance.sendKeyboardText(text));
+    });
   }
 
-  void _kbSubmit() {
+  Future<void> _kbSubmit() async {
     HapticFeedback.mediumImpact();
-    TvRemoteService.instance.sendKeyboardSubmit();
-    _showFeedback('Búsqueda enviada ✓');
+    _kbSendDebounce?.cancel();
+    final text = _kbController.text;
+    if (text.isNotEmpty) {
+      await TvRemoteService.instance.sendKeyboardText(text);
+    }
+    await TvRemoteService.instance.sendKeyboardSubmit();
+    _showFeedback('Enviado a la TV ✓');
   }
 
   void _kbClear() {
+    _kbSendDebounce?.cancel();
     _kbController.clear();
+    setState(() {});
     TvRemoteService.instance.sendKeyboardClear();
   }
 
@@ -1115,19 +1130,47 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
           children: [
             Icon(Icons.keyboard_rounded, color: accent, size: 20),
             const SizedBox(width: 8),
-            Text('Buscador en TV',
+            Expanded(
+              child: Text(
+                'Teclado para TV',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    color: heading, fontSize: 15, fontWeight: FontWeight.w800)),
-            const Spacer(),
+                  color: heading,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                TvRemoteService.instance.sendOpenSearch();
+                _showFeedback('Abriendo buscador en TV');
+              },
+              icon: const Icon(Icons.search_rounded, size: 15),
+              label: const Text('Buscar'),
+              style: TextButton.styleFrom(
+                foregroundColor: accent,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(0, 34),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
             TextButton.icon(
               onPressed: () => setState(() {
                 _keyboardMode = false;
+                _kbSendDebounce?.cancel();
                 _kbController.clear();
               }),
               icon: const Icon(Icons.close_rounded, size: 16),
               label: const Text('Cerrar'),
-              style:
-                  TextButton.styleFrom(foregroundColor: sub, padding: EdgeInsets.zero),
+              style: TextButton.styleFrom(
+                foregroundColor: sub,
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                minimumSize: const Size(0, 34),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             ),
           ],
         ),
@@ -1143,13 +1186,13 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
             focusNode: _kbFocus,
             onChanged: _onKbChanged,
             onSubmitted: (_) => _kbSubmit(),
-            textInputAction: TextInputAction.search,
+            textInputAction: TextInputAction.send,
             style: TextStyle(color: heading, fontSize: 16),
             decoration: InputDecoration(
               hintText: 'Escribe aquí → aparece en la TV',
               hintStyle:
                   TextStyle(color: sub.withValues(alpha: 0.5), fontSize: 14),
-              prefixIcon: Icon(Icons.search_rounded, color: sub),
+              prefixIcon: Icon(Icons.keyboard_alt_outlined, color: sub),
               suffixIcon: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1172,7 +1215,7 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
         ),
         const SizedBox(height: 10),
         Text(
-          'Lo que escribas aquí aparece automáticamente en el buscador de tu TV.',
+          'Escribe directo en cualquier campo abierto en tu TV (Salas de Cine, Buscador, Ajustes o Login).',
           style: TextStyle(color: sub, fontSize: 11.5),
           textAlign: TextAlign.center,
         ),

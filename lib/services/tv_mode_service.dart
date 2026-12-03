@@ -4,38 +4,51 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'device_control_service.dart';
 
-/// Detección y estado del modo Smart TV / Android TV / TV Box (Onn, Google TV,
-/// Fire TV, Xiaomi Box, etc.).
+/// Detección y estado del modo Smart TV / Android TV / TV Box vs Móvil.
 ///
-/// Combina la detección nativa de Android (`UI_MODE_TYPE_TELEVISION`, feature
-/// `leanback` o dispositivo sin pantalla táctil) con un ajuste opcional manual
-/// para TV Boxes que reportan falsamente pantalla táctil.
+/// Soporta dos ediciones independientes desde el mismo código:
+/// - **Edición Solo TV** (`--dart-define=INUTIX_TV_ONLY=true`): [isTv] y
+///   [detectedHardwareTv] son siempre `true` (jamás monta UI móvil).
+/// - **Edición Móvil** (por defecto): corre la experiencia móvil completa en
+///   celulares y, si se instala en una Smart TV / TV Box real, bloquea
+///   automáticamente el modo TV puro para evitar trabones.
 class TvModeService extends ChangeNotifier {
   TvModeService._();
   static final TvModeService instance = TvModeService._();
 
+  static const bool tvOnlyApp =
+      bool.fromEnvironment('INUTIX_TV_ONLY', defaultValue: false);
   static const _kOverrideKey = 'inutiltv_smart_tv_mode_v1';
 
   bool _initialized = false;
-  bool _detectedTv = false;
+  bool _detectedTv = tvOnlyApp;
   bool? _manualOverride;
 
-  /// Verdadero cuando se debe presentar la interfaz de Smart TV (menú lateral,
-  /// navegación D-pad prioritaria, En Vivo dividido, reproductor con mando).
-  bool get isTv => _manualOverride ?? _detectedTv;
+  /// Verdadero cuando se debe presentar la interfaz de Smart TV.
+  /// En edición Solo TV o hardware TV real queda bloqueado siempre en `true`.
+  bool get isTv =>
+      (tvOnlyApp || _detectedTv) ? true : (_manualOverride ?? false);
 
-  /// Verdadero si el hardware/SO fue detectado como Android TV / TV Box.
-  bool get detectedHardwareTv => _detectedTv;
+  /// Verdadero si el hardware/SO fue detectado como Smart TV o es build Solo TV.
+  bool get detectedHardwareTv => tvOnlyApp || _detectedTv;
 
-  /// Override manual del usuario (`null` = automático, `true` = siempre TV,
-  /// `false` = siempre móvil).
-  bool? get manualOverride => _manualOverride;
+  /// Override manual del usuario en móvil (`null` = auto, `true` = TV, `false` = móvil).
+  bool? get manualOverride =>
+      (tvOnlyApp || _detectedTv) ? null : _manualOverride;
 
   /// Atajo de lectura en árboles de widgets.
   static bool of(BuildContext context) => instance.isTv;
 
   Future<void> initialize({bool force = false}) async {
     if (_initialized && !force) return;
+    if (tvOnlyApp) {
+      _detectedTv = true;
+      _manualOverride = null;
+      _initialized = true;
+      await _applyTvOrientation();
+      notifyListeners();
+      return;
+    }
     try {
       final sp = await SharedPreferences.getInstance();
       if (sp.containsKey(_kOverrideKey)) {
@@ -59,6 +72,10 @@ class TvModeService extends ChangeNotifier {
   }
 
   Future<void> setManualOverride(bool? value) async {
+    // En edición Solo TV o hardware TV real jamás permitir bajar a modo celular.
+    if ((tvOnlyApp || _detectedTv) && value == false) {
+      value = null;
+    }
     if (_manualOverride == value) return;
     _manualOverride = value;
     notifyListeners();
@@ -91,7 +108,7 @@ class TvModeService extends ChangeNotifier {
   @visibleForTesting
   void setForTest({bool? detectedTv, bool? manualOverride}) {
     if (detectedTv != null) _detectedTv = detectedTv;
-    _manualOverride = manualOverride;
+    _manualOverride = _detectedTv ? null : manualOverride;
     _initialized = true;
     notifyListeners();
   }
@@ -99,7 +116,7 @@ class TvModeService extends ChangeNotifier {
   @visibleForTesting
   void resetForTest() {
     _initialized = false;
-    _detectedTv = false;
+    _detectedTv = tvOnlyApp;
     _manualOverride = null;
     notifyListeners();
   }

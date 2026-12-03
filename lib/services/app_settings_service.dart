@@ -25,12 +25,14 @@ class AppSettingsService extends ChangeNotifier {
   static const _kVisualTheme = 'inutiltv_appearance_visual_theme_v1';
   static const _kShapeStyle = 'inutiltv_appearance_shape_style_v1';
   static const _kPreferredAudio = 'inutiltv_preferred_audio_lang_v1';
+  static const _kAudioNormalize = 'inutiltv_audio_normalize_v1';
 
   bool _loaded = false;
   bool _hwAcceleration = true;
   bool _ultraBuffer = true;
   bool _autoNextEpisode = true;
   bool _preloadNextEpisode = true;
+  bool _audioNormalize = false;
   int _skipIntroSeconds = 85;
   String _preferredAudioLang = 'auto';
 
@@ -48,6 +50,7 @@ class AppSettingsService extends ChangeNotifier {
   bool get ultraBuffer => _ultraBuffer;
   bool get autoNextEpisode => _autoNextEpisode;
   bool get preloadNextEpisode => _preloadNextEpisode;
+  bool get audioNormalize => _audioNormalize;
   int get skipIntroSeconds => _skipIntroSeconds;
 
   /// Preferencia de idioma/audio para VOD: `auto` | `latino` | `sub` | `espanol`.
@@ -70,6 +73,7 @@ class AppSettingsService extends ChangeNotifier {
       _ultraBuffer = sp.getBool(_kUltraBuffer) ?? true;
       _autoNextEpisode = sp.getBool(_kAutoNext) ?? true;
       _preloadNextEpisode = sp.getBool(_kPreloadNext) ?? true;
+      _audioNormalize = sp.getBool(_kAudioNormalize) ?? false;
       _skipIntroSeconds = (sp.getInt(_kSkipIntroSec) ?? 85).clamp(30, 150);
       _accent = AppAccent.fromCode(sp.getString(_kAccent));
       _surfaceMode = SurfaceBackgroundMode.fromCode(sp.getString(_kSurfaceMode));
@@ -202,6 +206,17 @@ class AppSettingsService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setInt(_kSkipIntroSec, _skipIntroSeconds);
+      InutilTvCloudBackupService.instance.schedulePush();
+    } catch (_) {}
+  }
+
+  Future<void> setAudioNormalize(bool value) async {
+    if (_audioNormalize == value) return;
+    _audioNormalize = value;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool(_kAudioNormalize, value);
       InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
   }

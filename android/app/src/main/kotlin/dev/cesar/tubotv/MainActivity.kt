@@ -31,11 +31,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         if (detectAndroidTv()) {
-            // En Android TV / TV Box (ej. Onn 4K Amlogic + Mali-G31 MP2),
-            // ImageReaderSurfaceProducer (MAX_IMAGES=7 + SyncFence.awaitForever)
-            // choca con MediaCodec zero-copy (10-11 buffers) y congela el video
-            // mientras el audio sigue. SurfaceTexture sobre Impeller OpenGLES
-            // entrega video hardware zero-copy fluido (~5% CPU) sin bloqueos.
+            // En Android TV / TV Box (incluidas cajas AOSP económicas Amlogic/Rockchip),
+            // forzamos SurfaceTexture sobre Impeller OpenGLES para video hardware
+            // zero-copy (MediaCodec) fluido (~5% CPU) sin bloqueos de ImageReader.
             FlutterRenderer.debugForceSurfaceProducerGlTextures = true
             Log.i(TAG, "Android TV detected: SurfaceTexture zero-copy enabled for MediaCodec")
         }
@@ -131,6 +129,15 @@ class MainActivity : FlutterActivity() {
                 }
                 "isAndroidTv" -> result.success(detectAndroidTv())
                 "getSystemProxy" -> result.success(readSystemHttpProxy())
+                "shareImageFile" -> {
+                    val path = call.argument<String>("path")
+                    val text = call.argument<String>("text") ?: ""
+                    if (path.isNullOrEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    result.success(shareImageFile(File(path), text))
+                }
                 else -> result.notImplemented()
             }
         }
@@ -147,6 +154,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun primaryInstallAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: ""
+
+    private fun shareImageFile(file: File, text: String): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        return try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (text.isNotEmpty()) {
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                clipData = ClipData.newRawUri("story", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Compartir en Stories")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(chooser)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "shareImageFile failed", e)
+            false
+        }
+    }
 
     private fun readSystemHttpProxy(): String {
         try {
@@ -177,11 +207,38 @@ class MainActivity : FlutterActivity() {
             return true
         }
         val pm = packageManager
-        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            pm.hasSystemFeature("android.software.live_tv") ||
+            pm.hasSystemFeature("android.hardware.hdmi.cec") ||
+            pm.hasSystemFeature("amazon.hardware.fire_tv")
+        ) {
             return true
         }
         if (!pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
             return true
+        }
+        // Detección para TV Boxes Android AOSP económicas (MXQ, H96, X96, TX3,
+        // Tanix, Mecool, Beelink, Amlogic/Rockchip/Allwinner) sin leanback.
+        if (!pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) {
+            val sig = listOf(
+                Build.HARDWARE,
+                Build.BOARD,
+                Build.BRAND,
+                Build.MODEL,
+                Build.DEVICE,
+                Build.PRODUCT,
+                Build.MANUFACTURER,
+            ).joinToString(" ").lowercase()
+            val tvBoxTokens = listOf(
+                "amlogic", "meson", "gxl", "g12a", "g12b", "sc2", "s905", "s912", "s922",
+                "rk322", "rk3318", "rk3328", "rk3528", "rk356", "allwinner", "h616", "h618", "h313",
+                "androidtv", "googletv", "chromecast", "sabrina", "boreal", "onn_4k", "onn 4k",
+                "mibox", "mibx", "fire tv", "aft", "shield", "bravia", "hisense", "skyworth",
+                "mecool", "tanix", "beelink", "h96", "x96", "mxq", "tx3", "tx6", "tvbox", "tv_box",
+            )
+            if (tvBoxTokens.any { sig.contains(it) }) {
+                return true
+            }
         }
         return false
     }

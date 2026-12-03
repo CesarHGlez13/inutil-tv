@@ -15,14 +15,20 @@ import 'package:tubotv/services/network_config_service.dart';
 import 'package:tubotv/services/remote_catalog_service.dart';
 import 'package:tubotv/services/remote_providers_config.dart';
 import 'package:tubotv/services/series_health_service.dart';
+import 'package:tubotv/services/smart_skip_service.dart';
 import 'package:tubotv/services/stream_validator.dart';
 import 'package:tubotv/services/tv_mode_service.dart';
+import 'package:tubotv/services/tv_remote_focus_controller.dart';
+import 'package:tubotv/services/watch_party_service.dart';
 import 'package:tubotv/theme/app_colors.dart';
 import 'package:tubotv/theme/app_theme.dart';
 import 'package:tubotv/widgets/catalog_empty_state.dart';
 import 'package:tubotv/widgets/glass_surface.dart';
+import 'package:tubotv/widgets/inutil_onboarding_tour.dart';
 import 'package:tubotv/widgets/liquid_glass_nav_bar.dart';
 import 'package:tubotv/widgets/marquee_text.dart';
+import 'package:tubotv/widgets/story_share_sheet.dart';
+import 'package:tubotv/widgets/watch_party_sheet.dart';
 
 Widget _wrapApp(
   Widget child, {
@@ -467,6 +473,432 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       expect(find.text('Explorar por categoría'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    test('TvModeService en hardware TV jamás permite cambiar a modo Celular', () async {
+      TvModeService.instance.setForTest(detectedTv: true, manualOverride: null);
+      await TvModeService.instance.setManualOverride(false);
+      expect(TvModeService.instance.isTv, isTrue);
+      expect(TvModeService.instance.manualOverride, isNull);
+    });
+
+    test('AppSettingsService persiste Nivelación de diálogos (audioNormalize)', () async {
+      final settings = AppSettingsService.instance;
+      await settings.load(force: true);
+      expect(settings.audioNormalize, isFalse);
+
+      await settings.setAudioNormalize(true);
+      expect(settings.audioNormalize, isTrue);
+
+      await settings.load(force: true);
+      expect(settings.audioNormalize, isTrue);
+
+      await settings.setAudioNormalize(false);
+    });
+
+    testWidgets('SettingsScreen en TV Box oculta selector Celular y muestra Nivelación de diálogos', (tester) async {
+      TvModeService.instance.setForTest(detectedTv: true);
+      tester.view.physicalSize = const Size(1280, 2600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(_wrapApp(const SettingsScreen()));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('Diseño de pantalla'), findsNothing);
+      expect(find.text('Celular'), findsNothing);
+      expect(find.text('Nivelación de diálogos (Modo Noche)'), findsOneWidget);
+    });
+
+    test('SmartSkipService parsea capítulos mpv, consulta AniSkip y aprende por serie', () async {
+      SmartSkipService.instance.resetForTest();
+
+      // 1. Capítulos embebidos de libmpv
+      final mpvSegs = SmartSkipService.parseMpvChapters(
+        [
+          {'title': 'Recap', 'time': 0.0},
+          {'title': 'Opening', 'time': 45.0},
+          {'title': 'Episode', 'time': 135.0},
+          {'title': 'Ending', 'time': 1320.0},
+        ],
+        totalDurationSec: 1440.0,
+      );
+      expect(mpvSegs.length, 3);
+      expect(mpvSegs.any((s) => s.kind == SkipSegmentKind.intro && s.startSec == 45 && s.endSec == 135), isTrue);
+      expect(mpvSegs.any((s) => s.kind == SkipSegmentKind.ending && s.startSec == 1320), isTrue);
+
+      // 2. AniSkip API + Jikan (mock)
+      final mock = MockClient((req) async {
+        if (req.url.host == 'api.jikan.moe') {
+          return http.Response(
+            jsonEncode({'data': [{'mal_id': 40748}]}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (req.url.host == 'api.aniskip.com') {
+          return http.Response(
+            jsonEncode({
+              'found': true,
+              'results': [
+                {
+                  'skipType': 'op',
+                  'interval': {'startTime': 62.5, 'endTime': 152.5},
+                },
+                {
+                  'skipType': 'ed',
+                  'interval': {'startTime': 1300.0, 'endTime': 1390.0},
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final aniSegs = await SmartSkipService.instance.resolveSegments(
+        seriesKey: 'jjk_1',
+        title: 'Jujutsu Kaisen',
+        isAnime: true,
+        isSeries: true,
+        episodeNumber: 3,
+        durationSec: 1440,
+        client: mock,
+      );
+      expect(aniSegs.any((s) => s.source == SkipSegmentSource.aniSkip && s.endSec == 152.5), isTrue);
+
+      // 3. Aprendizaje automático por serie para episodios siguientes
+      await SmartSkipService.instance.recordLearnedIntro(
+        seriesKey: 'breaking_bad',
+        fromSec: 18,
+        toSec: 52,
+      );
+      final learnedSegs = await SmartSkipService.instance.resolveSegments(
+        seriesKey: 'breaking_bad',
+        title: 'Breaking Bad',
+        isAnime: false,
+        isSeries: true,
+        episodeNumber: 2,
+        durationSec: 2800,
+      );
+      expect(learnedSegs.first.source, SkipSegmentSource.learned);
+      expect(learnedSegs.first.endSec, closeTo(52, 1));
+    });
+
+    testWidgets('SettingsScreen filtra secciones en vivo desde la barra de búsqueda', (tester) async {
+      TvModeService.instance.setForTest(detectedTv: false);
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(_wrapApp(const SettingsScreen()));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(find.text('Apariencia'), findsOneWidget);
+      expect(find.text('Reproducción'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'noche');
+      await tester.pump();
+
+      expect(find.text('Reproducción'), findsOneWidget);
+      expect(find.text('Nivelación de diálogos (Modo Noche)'), findsOneWidget);
+      expect(find.text('Apariencia'), findsNothing);
+      expect(find.text('Aplicación'), findsNothing);
+    });
+
+    testWidgets('StoryShareSheet renderiza tarjeta 9:16 sin overflow', (tester) async {
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          const Scaffold(
+            body: StoryShareSheet(
+              item: VodItem(
+                id: 'demo_1',
+                title: 'Interstellar',
+                year: '2014',
+                rating: '8.7',
+                genre: 'Ciencia Ficción · Drama',
+              ),
+              subtitle: 'Ciencia Ficción · Drama',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Compartir tarjeta Story (9:16)'), findsOneWidget);
+      expect(find.text('Interstellar'), findsOneWidget);
+      expect(find.text('Compartir en Stories'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('WatchPartyService crea sala TV, valida aislamiento con Music, sincroniza y reacciona', () async {
+      final db = <String, Map<String, dynamic>>{};
+      var now = DateTime.utc(2026, 12, 3, 12, 0, 0);
+      var currentUid = 'uid_host';
+      var currentName = 'Cesar';
+
+      final party = WatchPartyService.instance;
+      party.configureForTest(
+        docGetter: (path) async => db[path] == null ? null : Map<String, dynamic>.from(db[path]!),
+        docSetter: (path, data, {bool merge = true}) async {
+          if (merge && db.containsKey(path)) {
+            db[path] = {...db[path]!, ...data};
+          } else {
+            db[path] = Map<String, dynamic>.from(data);
+          }
+          return true;
+        },
+        docDeleter: (path) async {
+          db.remove(path);
+          return true;
+        },
+        clock: () => now,
+        uidProvider: () => currentUid,
+        nameProvider: () => currentName,
+      );
+      addTearDown(() => party.configureForTest());
+
+      // 1. Crear sala de cine como anfitrión
+      final created = await party.createRoom(
+        media: const WatchPartyMedia(
+          vodId: 'm_interstellar',
+          title: 'Interstellar',
+          year: '2014',
+        ),
+        positionMs: 120000,
+        isPlaying: true,
+      );
+      expect(created, isTrue);
+      final code = party.room!.code;
+      expect(code.startsWith('TV'), isTrue);
+      expect(code.length, 6);
+      expect(db['listening_rooms/$code']?['kind'], WatchPartyState.kindCinema);
+      expect(db['listening_rooms/$code']?['hostUid'], 'uid_host');
+      expect(db['listening_rooms/$code']?['code'], code);
+
+      // 2. Simular sala de Inutix Music (sin kind=cinema_room) y verificar rechazo limpio
+      db['listening_rooms/MUS999'] = {
+        'code': 'MUS999',
+        'hostUid': 'other',
+        'name': 'Sala Música',
+      };
+      currentUid = 'uid_guest';
+      currentName = 'Ana';
+      party.configureForTest(
+        docGetter: (path) async => db[path] == null ? null : Map<String, dynamic>.from(db[path]!),
+        docSetter: (path, data, {bool merge = true}) async {
+          db[path] = merge && db.containsKey(path)
+              ? {...db[path]!, ...data}
+              : Map<String, dynamic>.from(data);
+          return true;
+        },
+        docDeleter: (path) async {
+          db.remove(path);
+          return true;
+        },
+        clock: () => now,
+        uidProvider: () => currentUid,
+        nameProvider: () => currentName,
+      );
+      expect(await party.joinRoom('MUS999'), isFalse);
+      expect(party.lastError, contains('Inutix Music'));
+
+      // 3. Invitado se une a la sala de cine y calcula sync compensando reloj (+5s)
+      expect(await party.joinRoom('Código: $code'), isTrue);
+      expect(party.isHost, isFalse);
+      expect(party.room!.members.length, 2);
+
+      now = now.add(const Duration(seconds: 5));
+      final sync = WatchPartyService.computeGuestSyncAction(
+        room: party.room!,
+        localIsPlaying: false,
+        localPositionMs: 120000,
+        now: now,
+      );
+      expect(sync.shouldTogglePlay, isTrue);
+      expect(sync.targetIsPlaying, isTrue);
+      expect(sync.shouldSeek, isTrue);
+      expect(sync.targetPositionMs, closeTo(125000, 100));
+
+      // 4. Reacciones rápidas y chat actualizan latestReactionNotifier
+      expect(await party.sendReaction('🍿'), isTrue);
+      expect(party.latestReactionNotifier.value?.emoji, '🍿');
+      expect(await party.sendChatMessage('Qué peliculón'), isTrue);
+      expect(party.room!.messages.last.text, 'Qué peliculón');
+
+      // 5. Invitado sale sin borrar la sala
+      await party.leaveRoom();
+      expect(db.containsKey('listening_rooms/$code'), isTrue);
+    });
+
+    testWidgets('WatchPartySheet renderiza lobby y sala activa sin overflow', (tester) async {
+      TvModeService.instance.setForTest(detectedTv: false);
+      tester.view.physicalSize = const Size(420, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        WatchPartyService.instance.configureForTest();
+      });
+
+      final db = <String, Map<String, dynamic>>{};
+      WatchPartyService.instance.configureForTest(
+        docGetter: (p) async => db[p],
+        docSetter: (p, d, {bool merge = true}) async {
+          db[p] = merge && db.containsKey(p) ? {...db[p]!, ...d} : d;
+          return true;
+        },
+        docDeleter: (p) async {
+          db.remove(p);
+          return true;
+        },
+        uidProvider: () => 'u1',
+        nameProvider: () => 'Cesar',
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          const Scaffold(
+            body: WatchPartySheet(
+              initialItem: VodItem(id: 'm1', title: 'Dune: Parte Dos', year: '2024'),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Salas de Cine'), findsOneWidget);
+      expect(find.text('Crear Sala de Cine'), findsOneWidget);
+      expect(find.text('Unirse'), findsOneWidget);
+
+      await tester.tap(find.text('Crear Sala de Cine'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('CÓDIGO DE SALA'), findsOneWidget);
+      expect(find.text('🍿'), findsOneWidget);
+      expect(find.text('Cerrar Sala de Cine'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TvRemoteFocusController escribe, envía y activa botones dentro de un Dialog', (tester) async {
+      final textCtl = TextEditingController();
+      var submittedText = '';
+      var buttonPressed = false;
+      var stoleToBackground = false;
+      addTearDown(textCtl.dispose);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () {
+                    showDialog<void>(
+                      context: context,
+                      builder: (_) => AlertDialog(
+                        content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextField(
+                              controller: textCtl,
+                              onSubmitted: (v) => submittedText = v,
+                            ),
+                            const SizedBox(height: 12),
+                            ElevatedButton(
+                              onPressed: () => buttonPressed = true,
+                              child: const Text('Confirmar'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('Abrir'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Abrir'));
+      await tester.pumpAndSettle();
+
+      // 1. Escribir desde el control remoto móvil funciona en el TextField del Dialog
+      expect(TvRemoteFocusController.injectText('TV8K4M'), isTrue);
+      await tester.pump();
+      expect(textCtl.text, 'TV8K4M');
+
+      // 2. Enviar desde el control remoto móvil dispara onSubmitted del Dialog
+      expect(TvRemoteFocusController.submitText(), isTrue);
+      await tester.pump();
+      expect(submittedText, 'TV8K4M');
+
+      // 3. Flecha abajo mueve al botón Material dentro del Dialog sin robar foco al fondo
+      final moved = TvRemoteFocusController.moveFocus(
+        TraversalDirection.down,
+        isModalOpen: true,
+        isInTvRail: false,
+        onFocusRail: () => stoleToBackground = true,
+        onFocusContent: () => stoleToBackground = true,
+      );
+      await tester.pump();
+      expect(moved, isTrue);
+      expect(stoleToBackground, isFalse);
+
+      // 4. OK remoto activa ElevatedButton (ButtonActivateIntent) correctamente
+      expect(
+        TvRemoteFocusController.activatePrimaryFocus(isModalOpen: true),
+        isTrue,
+      );
+      await tester.pump();
+      expect(buttonPressed, isTrue);
+    });
+
+    testWidgets('InutilOnboardingTour muestra Modo VPN en móvil y lo omite en Solo TV', (tester) async {
+      // Móvil: 8 pasos, paso 2 es Modo VPN Inutix para redes restringidas
+      TvModeService.instance.setForTest(detectedTv: false);
+      await tester.pumpWidget(_wrapApp(const InutilOnboardingTour(inactivityDays: 15)));
+      expect(find.text('1 de 8'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('onboarding-next')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('2 de 8'), findsOneWidget);
+      expect(find.text('REDES RESTRINGIDAS · MODO VPN'), findsOneWidget);
+      expect(find.text('Probar Modo VPN Inutix'), findsOneWidget);
+
+      // Solo TV: 7 pasos, omite VPN y pasa directo a Salas de Cine
+      TvModeService.instance.setForTest(detectedTv: true);
+      await tester.pumpWidget(
+        _wrapApp(
+          const InutilOnboardingTour(
+            key: ValueKey('tv-tour'),
+            inactivityDays: 15,
+          ),
+        ),
+      );
+      expect(find.text('1 de 7'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('onboarding-next')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('2 de 7'), findsOneWidget);
+      expect(find.text('SALAS DE CINE · WATCH PARTY'), findsOneWidget);
+      expect(find.text('REDES RESTRINGIDAS · MODO VPN'), findsNothing);
     });
   });
 }

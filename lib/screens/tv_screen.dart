@@ -726,6 +726,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
         'dscale': 'bilinear',
         'sws-scaler': 'fast-bilinear',
         'audio-buffer': '0.4',
+        'af': AppSettingsService.instance.audioNormalize
+            ? 'lavfi=[dynaudnorm=f=150:g=15:p=0.9]'
+            : '',
       };
       // Canales en redes con proxy obligatorio o Modo VPN integrado: libmpv no
       // hereda el proxy del sistema. Se limpia con '' si se apagó el proxy/VPN.

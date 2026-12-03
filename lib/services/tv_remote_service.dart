@@ -1560,7 +1560,34 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _sendQueue = Future<void>.value();
+
   Future<bool> sendCommand(
+    String action, {
+    Map<String, dynamic> payload = const {},
+  }) {
+    // Serializar comandos de navegación/teclado en orden FIFO estricto para
+    // evitar que un `select` o tecla posterior adelante al movimiento anterior
+    // en redes Wi-Fi con jitter.
+    if (action.startsWith('dpad_') ||
+        action.startsWith('keyboard_') ||
+        action == 'select' ||
+        action == 'back') {
+      final completer = Completer<bool>();
+      _sendQueue = _sendQueue.then((_) async {
+        try {
+          final ok = await _sendCommandNow(action, payload: payload);
+          if (!completer.isCompleted) completer.complete(ok);
+        } catch (_) {
+          if (!completer.isCompleted) completer.complete(false);
+        }
+      });
+      return completer.future;
+    }
+    return _sendCommandNow(action, payload: payload);
+  }
+
+  Future<bool> _sendCommandNow(
     String action, {
     Map<String, dynamic> payload = const {},
   }) async {

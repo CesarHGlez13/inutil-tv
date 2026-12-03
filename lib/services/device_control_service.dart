@@ -50,4 +50,19 @@ class DeviceControlService {
       return false;
     }
   }
+
+  /// Comparte una imagen PNG local (ej. tarjeta Story 9:16) usando la hoja
+  /// nativa de compartir de Android vía `FileProvider`.
+  static Future<bool> shareImageFile(String path, {String text = ''}) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return (await _channel.invokeMethod<bool>('shareImageFile', {
+            'path': path,
+            'text': text,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 }
