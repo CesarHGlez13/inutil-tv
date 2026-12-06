@@ -609,11 +609,19 @@ class _MainScaffoldState extends State<MainScaffold> {
                 if (!isImmersive)
                   Positioned(
                     right: 18,
-                    // El FAB del control remoto NUNCA puede quedar por debajo
-                    // de la barra flotante (Inicio / En vivo / Buscar): se
-                    // apila encima del botón circular de Búsqueda.
+                    // Solo se muestra el acceso flotante de control remoto cuando
+                    // la Smart TV está realmente en línea; cuando está desconectada
+                    // el botón del header basta y no tapa pósters del catálogo.
                     bottom: liquidNavTopOffset(context),
-                    child: _buildFloatingRemoteFab(context),
+                    child: ListenableBuilder(
+                      listenable: TvRemoteService.instance,
+                      builder: (context, _) {
+                        if (!TvRemoteService.instance.isTvOnline) {
+                          return const SizedBox.shrink();
+                        }
+                        return _buildFloatingRemoteFab(context);
+                      },
+                    ),
                   ),
                 if (!isImmersive)
                   Positioned(
@@ -685,7 +693,7 @@ class _MainScaffoldState extends State<MainScaffold> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 190),
         curve: Curves.easeOutCubic,
-        width: expanded ? 210 : 80,
+        width: expanded ? 236 : 82,
         decoration: BoxDecoration(
           color: theme.scaffoldBackgroundColor,
           border: Border(
@@ -908,8 +916,8 @@ class _MainScaffoldState extends State<MainScaffold> {
                 : Colors.transparent);
         final fg = (focused || selected) ? accent : subColor;
         return Container(
-          height: 46,
-          padding: EdgeInsets.symmetric(horizontal: expanded ? 12 : 0),
+          height: 52,
+          padding: EdgeInsets.symmetric(horizontal: expanded ? 14 : 0),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(14),
@@ -919,12 +927,12 @@ class _MainScaffoldState extends State<MainScaffold> {
                 expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
             children: [
               if (iconData != null)
-                Icon(iconData, size: 21, color: fg)
+                Icon(iconData, size: 23, color: fg)
               else
                 InutilIcon(glyph,
-                    size: 21, color: fg, filled: selected || focused),
+                    size: 23, color: fg, filled: selected || focused),
               if (expanded) ...[
-                const SizedBox(width: 12),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Text(
                     label,
@@ -932,10 +940,11 @@ class _MainScaffoldState extends State<MainScaffold> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: (focused || selected) ? headingColor : subColor,
-                      fontSize: 13.5,
+                      fontSize: 16.5,
                       fontWeight: (focused || selected)
                           ? FontWeight.w800
                           : FontWeight.w600,
+                      letterSpacing: -0.1,
                     ),
                   ),
                 ),
@@ -1253,23 +1262,27 @@ class _MainScaffoldState extends State<MainScaffold> {
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          // Botón circular flotante independiente de Búsqueda (firma Inútil Music)
+          const SizedBox(width: 8),
+          // Botón circular flotante independiente de Búsqueda (dimensionado para
+          // dejar respirar los 5 labels de la cápsula Liquid Glass en 360px).
           Tooltip(
             message: 'Buscar',
             child: TvFocusable(
-              onTap: _openSearch,
-              borderRadius: BorderRadius.circular(28),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                _openSearch();
+              },
+              borderRadius: BorderRadius.circular(26),
               child: GlassSurface(
-                borderRadius: BorderRadius.circular(28),
+                borderRadius: BorderRadius.circular(26),
                 padding: EdgeInsets.zero,
                 child: SizedBox(
-                  width: 56,
-                  height: 56,
+                  width: 52,
+                  height: 52,
                   child: Center(
                     child: InutilIcon(
                       InutilGlyph.search,
-                      size: 22,
+                      size: 21,
                       color: AppColors.contentHeadingFor(context),
                     ),
                   ),
