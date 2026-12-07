@@ -11,7 +11,10 @@ import '../services/app_settings_service.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/audio_language_priority.dart';
 import '../services/device_control_service.dart';
-import '../services/firebase_auth_service.dart';
+import '../services/epg_service.dart';
+import '../services/error_telemetry_service.dart';
+import '../services/external_subtitle_service.dart';
+import '../services/license_guard.dart';
 import '../services/fullscreen_playback_coordinator.dart';
 import '../services/hls_stream_proxy.dart';
 import '../services/inutil_wrapped_service.dart';
@@ -235,6 +238,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _volumeVal = 1.0;
   double? _scrubbingMs;
 
+  // Subtítulos Pro: desfase (s), tamaño y color aplicados en tiempo real
+  double _subDelaySec = 0.0;
+  double _subScale = 1.0;
+  Color _subColor = Colors.white;
+
   // Maratón Series / Anime + Omitir Intro Inteligente + Proxy local 127.0.0.1
   bool _introSkipped = false;
   List<SmartSkipSegment> _smartSkipSegments = const [];
@@ -405,6 +413,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       DeviceOrientation.landscapeRight,
     ]);
     DeviceControlService.setKeepScreenOn(true);
+    DeviceControlService.setPipEnabled(!TvModeService.instance.isTv);
+    DeviceControlService.setMediaActionHandler(_handleNativeMediaAction);
+    if (_isLiveChannelMode) {
+      unawaited(EpgService.instance.syncIfStale());
+    }
     DeviceControlService.getBrightness().then((b) {
       if (mounted) _brightnessVal = b;
     });
@@ -602,6 +615,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_hasVideo && !_suppressWatchPartySync && WatchPartyService.instance.isHost) {
         _publishWatchPartyState(force: true);
       }
+      _syncNativeMediaSession(isPlaying: p);
       // IMPORTANTE: JAMÁS marcamos _hasVideo = true con un timer ciego.
       // Esperamos fotogramas reales (videoParams) o avance real (position > 600ms).
     }));
@@ -700,6 +714,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _subs.add(_player.stream.error.listen((msg) {
       if (!mounted || _resolving) return;
       if (_benignError(msg)) return;
+      ErrorTelemetryService.instance.recordError(
+        category: 'mpv_playback',
+        error: msg,
+      );
       _failoverOrShowError('Error de transmisión');
     }));
 
@@ -1026,12 +1044,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   bool _enforcePlaybackLicenseGuard({bool isOfflineLocal = false}) {
-    final auth = InutilAuthService.instance;
-    if (auth.isOnlineValidationDisabled) return true;
-    final allowed = isOfflineLocal ? auth.canPlay : auth.canStreamOnline;
-    if (allowed) return true;
-    final reason = auth.blockedReason.isNotEmpty
-        ? auth.blockedReason
+    final verdict = LicenseGuard.check(
+      isOfflineLocal
+          ? ProtectedFeature.vodPlaybackOffline
+          : ProtectedFeature.vodPlaybackOnline,
+    );
+    if (verdict.allowed) return true;
+    final reason = verdict.reason.isNotEmpty
+        ? verdict.reason
         : 'Tu licencia no está autorizada para reproducir en este dispositivo.';
     if (mounted) {
       setState(() {
@@ -1133,7 +1153,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         play: true,
       );
 
-      if (playable.subtitles.isNotEmpty) {
+      final activeAudioLang =
+          AudioLanguagePriority.normalizeLanguage(playable.label);
+      if (playable.subtitles.isNotEmpty &&
+          activeAudioLang != 'latino' &&
+          activeAudioLang != 'espanol') {
         final firstSub = playable.subtitles.first;
         Future.delayed(const Duration(milliseconds: 900), () {
           if (!mounted) return;
@@ -1547,11 +1571,94 @@ class _PlayerScreenState extends State<PlayerScreen>
       durationSec: dur > 0 ? dur : (pos + 60),
       notify: notifyListeners,
     );
+    if (TvModeService.instance.isTv && !forceCompleted && pos >= 10) {
+      unawaited(
+        DeviceControlService.publishTvWatchNext(
+          internalId: item.id,
+          title: item.title,
+          subtitle: ep != null
+              ? 'T${ep.seasonNumber} · Ep. ${ep.episodeNumber} ${ep.title}'
+              : item.genre,
+          posterUrl: item.poster,
+          positionMs: (pos * 1000).round(),
+          durationMs: ((dur > 0 ? dur : (pos + 60)) * 1000).round(),
+          isEpisode: _hasEpisodes,
+        ),
+      );
+    }
     if (forceCompleted) {
       _flushTasteSession(completed: true);
     }
   }
 
+  void _handleNativeMediaAction(String action) {
+    if (!mounted) return;
+    switch (action) {
+      case 'play':
+        _player.play();
+        break;
+      case 'pause':
+      case 'stop':
+        _player.pause();
+        break;
+      case 'toggle':
+        _player.playOrPause();
+        break;
+      case 'next':
+        if (_hasNextEpisode) {
+          _playEpisode(_episodeIndex + 1);
+        } else if (_hasChannels) {
+          _playChannelAt((_channelIndex + 1) % widget.channelList!.length);
+        }
+        break;
+      case 'prev':
+        if (_hasEpisodes && _episodeIndex > 0) {
+          _playEpisode(_episodeIndex - 1);
+        } else if (_hasChannels) {
+          final len = widget.channelList!.length;
+          _playChannelAt((_channelIndex - 1 + len) % len);
+        }
+        break;
+    }
+  }
+
+  void _syncNativeMediaSession({bool? isPlaying}) {
+    unawaited(
+      DeviceControlService.updateMediaSession(
+        active: true,
+        title: _activeTitle.isNotEmpty ? _activeTitle : 'Inutix TV',
+        subtitle: _activeSubtitle,
+        isPlaying: isPlaying ?? _isPlaying,
+        positionMs: _player.state.position.inMilliseconds,
+        durationMs: _player.state.duration.inMilliseconds,
+      ),
+    );
+  }
+
+  void _applySubtitleDelay(double delaySec) {
+    final clamped = (delaySec.clamp(-15.0, 15.0) * 10).round() / 10.0;
+    setState(() => _subDelaySec = clamped);
+    final np = _player.platform;
+    if (np is NativePlayer) {
+      unawaited(np.setProperty('sub-delay', clamped.toStringAsFixed(1)));
+    }
+    _showHudToast(
+      clamped == 0
+          ? 'Subtítulos sincronizados (0.0s)'
+          : 'Desfase subtítulos: ${clamped > 0 ? "+" : ""}${clamped.toStringAsFixed(1)}s',
+    );
+  }
+
+  void _applySubtitleStyle({double? scale, Color? color}) {
+    setState(() {
+      if (scale != null) _subScale = scale.clamp(0.75, 1.5);
+      if (color != null) _subColor = color;
+    });
+    final np = _player.platform;
+    if (np is NativePlayer && scale != null) {
+      unawaited(np.setProperty('sub-scale', _subScale.toStringAsFixed(2)));
+    }
+  }
 
   void _applyState(VoidCallback fn) {
     if (mounted) setState(fn);
@@ -1599,6 +1706,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       unawaited(TvRemoteService.instance.clearTvPlayback());
     }
     DeviceControlService.setKeepScreenOn(false);
+    DeviceControlService.setPipEnabled(false);
+    DeviceControlService.setMediaActionHandler(null);
+    unawaited(DeviceControlService.updateMediaSession(active: false));
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     if (!TvModeService.instance.isTv) {
       SystemChrome.setPreferredOrientations(DeviceOrientation.values);
@@ -1789,7 +1899,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
             return KeyEventResult.ignored;
           },
-          child: Stack(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: DeviceControlService.inPipMode,
+            builder: (context, inPip, _) => Stack(
             fit: StackFit.expand,
             children: [
               // 1. Lienzo de video real aislado en RepaintBoundary
@@ -1799,12 +1911,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                     controller: _controller,
                     fit: _fit,
                     controls: NoVideoControls,
-                    subtitleViewConfiguration: const SubtitleViewConfiguration(
+                    subtitleViewConfiguration: SubtitleViewConfiguration(
                       style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
+                        color: _subColor,
+                        fontSize: (18 * _subScale).clamp(13.0, 28.0),
                         fontWeight: FontWeight.w600,
-                        shadows: [
+                        shadows: const [
                           Shadow(
                             color: Colors.black,
                             blurRadius: 8,
@@ -1812,12 +1924,18 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                         ],
                       ),
-                      padding: EdgeInsets.fromLTRB(24, 0, 24, 34),
+                      padding: EdgeInsets.fromLTRB(
+                        24,
+                        0,
+                        24,
+                        inPip ? 10 : 34,
+                      ),
                     ),
                   ),
                 ),
               ),
 
+              if (!inPip) ...[
               // 2. Capa táctil de gestos (tap / doble tap ±10s / brillo & volumen)
               if (_error == null) _buildGestureLayer(),
 
@@ -1966,7 +2084,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ),
                 ),
+              ],
             ],
+          ),
           ),
         ),
       ),

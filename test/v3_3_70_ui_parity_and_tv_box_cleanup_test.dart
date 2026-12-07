@@ -270,7 +270,7 @@ void main() {
 
     testWidgets('SettingsScreen en móvil conserva Modo VPN Inutix, Superficies y Descargas', (tester) async {
       TvModeService.instance.setForTest(detectedTv: false);
-      tester.view.physicalSize = const Size(800, 2600);
+      tester.view.physicalSize = const Size(800, 2900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -592,7 +592,7 @@ void main() {
 
     testWidgets('SettingsScreen filtra secciones en vivo desde la barra de búsqueda', (tester) async {
       TvModeService.instance.setForTest(detectedTv: false);
-      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.physicalSize = const Size(800, 1850);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();

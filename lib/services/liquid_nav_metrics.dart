@@ -8,17 +8,17 @@ import 'package:flutter/widgets.dart';
 // por su cuenta, el FAB vuelve a quedar empalmado sobre el botón circular de
 // Búsqueda (reportado en 3.3.12).
 
-/// Altura visible de la barra de navegación flotante (cápsula de 5 secciones
-/// + botón circular de Búsqueda de 56 dp). Medido sobre captura real en
-/// Xiaomi (1080x2400 @420dpi): 142 px físicos ≈ 54 dp → 58 dp con holgura.
-const double kLiquidNavHeight = 58;
+/// Altura visible de la barra de navegación flotante (cápsula Liquid Glass +
+/// botón circular independiente de Búsqueda de 64 dp, paridad 1:1 con
+/// Inutix Music `liquidContentHeight(glassyCompact: true) = 72 - 8 = 64`).
+const double kLiquidNavHeight = 64;
 
 /// Separación vertical entre el borde superior de la barra y el FAB del
 /// control remoto, para que nunca queden "empalmados".
 const double kFabNavGap = 14;
 
-/// Márgenes laterales de la barra flotante (`SafeArea(minimum:)`).
-const double kLiquidNavSideMargin = 14;
+/// Márgenes laterales de la barra flotante (10 dp, idéntico a Inutix Music).
+const double kLiquidNavSideMargin = 10;
 
 /// Mínimo inferior cuando el sistema reporta un inset de navegación mayor que
 /// cero (barra de gestos / 3 botones). Es un *mínimo*: el `SafeArea` aplica

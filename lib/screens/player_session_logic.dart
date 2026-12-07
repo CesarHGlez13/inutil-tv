@@ -4,6 +4,7 @@ extension _PlayerSessionLogic on _PlayerScreenState {
   void _onVideoReady() {
     if (!mounted) return;
     unawaited(_resolveSmartSkipSegments());
+    _syncNativeMediaSession(isPlaying: _player.state.playing);
     if (_isVodMode && WatchPartyService.instance.isInRoom) {
       if (WatchPartyService.instance.isHost) {
         _publishWatchPartyState(force: true);

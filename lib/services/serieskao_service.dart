@@ -189,7 +189,7 @@ class SeriesKaoService {
 
       final rawTitle =
           (titleTextMatch?.group(1) ?? altMatch?.group(1) ?? slug).trim();
-      final title = _decodeHtmlEntities(rawTitle);
+      final title = VodItem.sanitizeTitle(_decodeHtmlEntities(rawTitle));
       if (title.isEmpty) continue;
 
       var poster = (imgMatch?.group(1) ?? '').trim();
@@ -197,15 +197,14 @@ class SeriesKaoService {
         poster = poster.replaceFirst('/t/p/w200/', '/t/p/w500/');
       }
       if (poster.startsWith('/')) poster = '$baseUrl$poster';
-      final backdrop = poster.contains('image.tmdb.org/t/p/w500/')
-          ? poster.replaceFirst('/t/p/w500/', '/t/p/w780/')
-          : poster;
 
       out.add(VodItem(
         id: isAnimeCard ? 'sk_a_$slug' : 'sk_s_$slug',
         title: title,
         poster: poster,
-        backdrop: backdrop,
+        // Jamás copiar un póster vertical 2:3 en `backdrop`: HeroCarousel
+        // resolverá el backdrop horizontal 16:9 real vía TMDB.
+        backdrop: '',
         year: yearMatch?.group(1) ?? '',
         genre: isAnimeCard ? 'Anime · Latino / Sub' : 'Serie · Latino / Sub',
         rating: ratingMatch?.group(1) ?? '',

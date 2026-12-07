@@ -309,8 +309,18 @@ class InutilFirestoreService {
         response.body,
       );
     }
+    _observeLicenseEpochHeader(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     return _decodeDocument(json);
+  }
+
+  void _observeLicenseEpochHeader(http.Response response) {
+    final epochHeader = response.headers['x-inutix-license-epoch'];
+    if (epochHeader == null || epochHeader.isEmpty) return;
+    final serverEpoch = int.tryParse(epochHeader.trim());
+    if (serverEpoch != null && serverEpoch > 0) {
+      InutilAuthService.instance.onServerLicenseEpochObserved(serverEpoch);
+    }
   }
 
   /// Lee un documento directamente contra Google Firestore sin pasar por
@@ -332,6 +342,7 @@ class InutilFirestoreService {
         response.body,
       );
     }
+    _observeLicenseEpochHeader(response);
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     return _decodeDocument(json);
   }
@@ -386,6 +397,7 @@ class InutilFirestoreService {
       }
     }
     if (response.statusCode >= 200 && response.statusCode < 300) {
+      _observeLicenseEpochHeader(response);
       return true;
     }
     debugPrint(

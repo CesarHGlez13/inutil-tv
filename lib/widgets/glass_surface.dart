@@ -56,6 +56,15 @@ class GlassSurface extends StatefulWidget {
   final Color? colorOverride;
   final Color? borderOverride;
   final bool forceGlass;
+  /// Permite que el contenido (ej. la gota refractiva 1.22× de la barra de
+  /// navegación) sobresalga sobre la cápsula sin recortar el efecto óptico,
+  /// igual que `LiquidGlassSurface(allowContentOverflow: true)` en Inutix Music.
+  final bool allowContentOverflow;
+  /// Intensidad óptica y opacidad de material estilo Inutix Music
+  /// (`chromeIntensity = 1.16`, `chromeOpacity = 0.68`).
+  final double intensity;
+  final double materialOpacity;
+  final bool useMusicOptics;
 
   const GlassSurface({
     super.key,
@@ -66,6 +75,10 @@ class GlassSurface extends StatefulWidget {
     this.colorOverride,
     this.borderOverride,
     this.forceGlass = false,
+    this.allowContentOverflow = false,
+    this.intensity = 1.16,
+    this.materialOpacity = 0.68,
+    this.useMusicOptics = false,
   });
 
   @override
@@ -141,30 +154,58 @@ class _GlassSurfaceState extends State<GlassSurface> {
       final origin = renderObject.localToGlobal(Offset.zero);
       final widthPx = logicalSize.width * dpr;
       final heightPx = logicalSize.height * dpr;
-      final minPx = math.max(1.0, math.min(widthPx, heightPx));
+      final opticalDim =
+          math.max(1.0, math.min(logicalSize.width, logicalSize.height));
 
       double normRadius(Radius r) =>
-          ((r.x * dpr) / minPx).clamp(0.0, 0.5);
+          (math.min(r.x, r.y) / opticalDim).clamp(0.0, 0.5);
 
       final shader = _shader!;
-      shader
-        ..setFloat(2, widthPx)
-        ..setFloat(3, heightPx)
-        ..setFloat(4, origin.dx * dpr)
-        ..setFloat(5, origin.dy * dpr)
-        ..setFloat(6, 0.22)
-        ..setFloat(7, 0.022)
-        ..setFloat(8, 0.78)
-        ..setFloat(9, 0.028)
-        ..setFloat(10, normRadius(widget.borderRadius.topLeft))
-        ..setFloat(11, normRadius(widget.borderRadius.topRight))
-        ..setFloat(12, normRadius(widget.borderRadius.bottomRight))
-        ..setFloat(13, normRadius(widget.borderRadius.bottomLeft))
-        ..setFloat(14, 1.03)
-        ..setFloat(15, 1.08)
-        ..setFloat(16, 0)
-        ..setFloat(17, 0)
-        ..setFloat(18, 0);
+      if (widget.useMusicOptics) {
+        // Uniforms 1:1 con LiquidGlassSurface de Inutix Music
+        final opticalStrength = widget.intensity.clamp(0.72, 1.28);
+        final refractionHeight =
+            (opticalDim * 0.25).clamp(12.0, 18.0) * opticalStrength;
+        final refractionAmount =
+            (opticalDim * 0.34).clamp(16.0, 24.0) * opticalStrength;
+        shader
+          ..setFloat(2, widthPx)
+          ..setFloat(3, heightPx)
+          ..setFloat(4, origin.dx * dpr)
+          ..setFloat(5, origin.dy * dpr)
+          ..setFloat(6, (refractionHeight / opticalDim).clamp(0.0, 0.5))
+          ..setFloat(7, (refractionAmount / opticalDim).clamp(0.0, 0.5))
+          ..setFloat(8, 0.82)
+          ..setFloat(9, 0.055)
+          ..setFloat(10, normRadius(widget.borderRadius.topLeft))
+          ..setFloat(11, normRadius(widget.borderRadius.topRight))
+          ..setFloat(12, normRadius(widget.borderRadius.bottomRight))
+          ..setFloat(13, normRadius(widget.borderRadius.bottomLeft))
+          ..setFloat(14, (1 + 0.3 * widget.intensity).clamp(1.0, 1.44))
+          ..setFloat(15, (1 + 0.42 * widget.intensity).clamp(1.0, 1.5))
+          ..setFloat(16, 0)
+          ..setFloat(17, 0)
+          ..setFloat(18, 0);
+      } else {
+        shader
+          ..setFloat(2, widthPx)
+          ..setFloat(3, heightPx)
+          ..setFloat(4, origin.dx * dpr)
+          ..setFloat(5, origin.dy * dpr)
+          ..setFloat(6, 0.22)
+          ..setFloat(7, 0.022)
+          ..setFloat(8, 0.78)
+          ..setFloat(9, 0.028)
+          ..setFloat(10, normRadius(widget.borderRadius.topLeft))
+          ..setFloat(11, normRadius(widget.borderRadius.topRight))
+          ..setFloat(12, normRadius(widget.borderRadius.bottomRight))
+          ..setFloat(13, normRadius(widget.borderRadius.bottomLeft))
+          ..setFloat(14, 1.03)
+          ..setFloat(15, 1.08)
+          ..setFloat(16, 0)
+          ..setFloat(17, 0)
+          ..setFloat(18, 0);
+      }
 
       return ui.ImageFilter.compose(
         outer: ui.ImageFilter.shader(shader),
@@ -201,8 +242,16 @@ class _GlassSurfaceState extends State<GlassSurface> {
         visualBase,
       ).withValues(alpha: isDark ? 0.94 : 0.96);
     } else if (widget.forceGlass || mode.isLiquidGlass) {
-      bgColor = (isDark ? visualBase : Colors.white)
-          .withValues(alpha: isDark ? 0.64 : 0.74);
+      if (widget.useMusicOptics) {
+        // Velo neutro exacto de LiquidGlassSurface.materialTintFor en Inutix Music
+        final tint = isDark ? const Color(0xFF121212) : const Color(0xFFFAFAFA);
+        final alpha =
+            (0.4 * widget.intensity * widget.materialOpacity).clamp(0.0, 0.52);
+        bgColor = tint.withValues(alpha: alpha);
+      } else {
+        bgColor = (isDark ? visualBase : Colors.white)
+            .withValues(alpha: isDark ? 0.64 : 0.74);
+      }
     } else if (mode == SurfaceBackgroundMode.transparent) {
       bgColor = Color.alphaBlend(
         accent.withValues(alpha: 0.06),
@@ -219,45 +268,115 @@ class _GlassSurfaceState extends State<GlassSurface> {
     if (widget.borderOverride != null) {
       borderColor = widget.borderOverride!;
     } else if (!isTv && (widget.forceGlass || mode.isLiquidGlass)) {
-      borderColor = (isDark ? Colors.white : Colors.black)
-          .withValues(alpha: isDark ? 0.18 : 0.10);
+      borderColor = (isDark ? Colors.white : Colors.black).withValues(
+        alpha: widget.useMusicOptics
+            ? (isDark ? 0.28 : 0.14)
+            : (isDark ? 0.18 : 0.10),
+      );
     } else {
       borderColor = AppColors.cardBorderFor(context);
     }
 
-    final box = Container(
-      padding: widget.padding,
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: widget.borderRadius,
-        border: Border.all(color: borderColor, width: 0.9),
-        gradient: (!isTv && (widget.forceGlass || mode.isLiquidGlass))
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Colors.white.withValues(alpha: isDark ? 0.09 : 0.36),
-                  Colors.transparent,
-                  Colors.black.withValues(alpha: isDark ? 0.14 : 0.03),
-                ],
-              )
-            : null,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.10),
-            blurRadius: isTv ? 14 : 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
+    final decoration = BoxDecoration(
+      color: bgColor,
+      borderRadius: widget.borderRadius,
+      border: Border.all(
+        color: borderColor,
+        width: widget.useMusicOptics ? 0.85 : 0.9,
       ),
-      child: widget.child,
+      gradient: (!isTv && (widget.forceGlass || mode.isLiquidGlass))
+          ? LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: widget.useMusicOptics
+                  ? [
+                      Colors.white.withValues(alpha: isDark ? 0.14 : 0.42),
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: isDark ? 0.12 : 0.04),
+                      Colors.white.withValues(alpha: isDark ? 0.08 : 0.18),
+                    ]
+                  : [
+                      Colors.white.withValues(alpha: isDark ? 0.09 : 0.36),
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: isDark ? 0.14 : 0.03),
+                    ],
+              stops: widget.useMusicOptics
+                  ? const [0.0, 0.34, 0.74, 1.0]
+                  : null,
+            )
+          : null,
+      boxShadow: widget.allowContentOverflow
+          ? null
+          : [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.10),
+                blurRadius: isTv ? 14 : 24,
+                offset: const Offset(0, 8),
+              ),
+            ],
     );
 
     if (!useBlur) {
+      final solidBox = Container(
+        padding: widget.padding,
+        decoration: decoration,
+        child: widget.child,
+      );
       return RepaintBoundary(
-        child: ClipRRect(borderRadius: widget.borderRadius, child: box),
+        child: widget.allowContentOverflow
+            ? solidBox
+            : ClipRRect(borderRadius: widget.borderRadius, child: solidBox),
       );
     }
+
+    if (widget.allowContentOverflow) {
+      return RepaintBoundary(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: widget.borderRadius,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Stack(
+            fit: StackFit.passthrough,
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: ClipRRect(
+                  borderRadius: widget.borderRadius,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final size = constraints.biggest.isFinite
+                          ? constraints.biggest
+                          : Size.zero;
+                      return BackdropFilter(
+                        filter: _buildFilter(context, size, useRefraction),
+                        child: DecoratedBox(decoration: decoration),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              Padding(
+                padding: widget.padding ?? EdgeInsets.zero,
+                child: widget.child,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final box = Container(
+      padding: widget.padding,
+      decoration: decoration,
+      child: widget.child,
+    );
 
     return RepaintBoundary(
       child: ClipRRect(

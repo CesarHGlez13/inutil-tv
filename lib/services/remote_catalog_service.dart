@@ -12,11 +12,69 @@ import 'remote_providers_config.dart';
 import 'series_health_service.dart';
 import 'stream_validator.dart';
 
+/// Regla remota de hotfix por título o slug servida desde `vod_health.json`
+/// (`https://meta.inutix.com/catalog/vod_health.json`) sin necesidad de
+/// recompilar ni reinstalar la app.
+class VodOverrideRule {
+  final String preferredProvider;
+  final String preferredSlug;
+  final bool disableAutoSubtitles;
+  final List<StreamSource> pinnedSources;
+
+  const VodOverrideRule({
+    this.preferredProvider = '',
+    this.preferredSlug = '',
+    this.disableAutoSubtitles = false,
+    this.pinnedSources = const [],
+  });
+
+  bool get isEmpty =>
+      preferredProvider.isEmpty &&
+      preferredSlug.isEmpty &&
+      !disableAutoSubtitles &&
+      pinnedSources.isEmpty;
+
+  factory VodOverrideRule.fromJson(Map<String, dynamic> json) {
+    final pinned = <StreamSource>[];
+    final rawPinned = json['pinnedSources'];
+    if (rawPinned is List) {
+      for (final item in rawPinned) {
+        if (item is! Map) continue;
+        final m = item.cast<String, dynamic>();
+        final url = (m['url'] ?? '').toString().trim();
+        if (!url.startsWith('http')) continue;
+        final hdrs = <String, String>{};
+        if (m['headers'] is Map) {
+          (m['headers'] as Map).forEach((k, v) {
+            final ks = k.toString().trim();
+            final vs = v?.toString().trim() ?? '';
+            if (ks.isNotEmpty && vs.isNotEmpty) hdrs[ks] = vs;
+          });
+        }
+        pinned.add(StreamSource(
+          url: url,
+          quality: (m['quality'] ?? 'Latino HD · Principal').toString().trim(),
+          server: (m['server'] ?? 'direct').toString().trim(),
+          headers: hdrs,
+        ));
+      }
+    }
+    return VodOverrideRule(
+      preferredProvider:
+          (json['preferredProvider'] ?? '').toString().trim().toLowerCase(),
+      preferredSlug: (json['preferredSlug'] ?? '').toString().trim(),
+      disableAutoSubtitles: json['disableAutoSubtitles'] == true,
+      pinnedSources: pinned,
+    );
+  }
+}
+
 /// Sincronizador silencioso del catálogo remoto curado en Cloudflare Edge
 /// (`https://meta.inutix.com/catalog/*`) para Inutix TV.
 ///
-/// Permite actualizar, depurar y agregar canales de TV en Vivo, espejos VOD
-/// y lista de salud/bloqueo **sin compilar APK ni lanzar OTAs**:
+/// Permite actualizar, depurar y agregar canales de TV en Vivo, espejos VOD,
+/// reglas por título (`vodOverrides`), headers de CDN (`hostHeaderRules`) y
+/// lista de salud/bloqueo **sin compilar APK ni lanzar OTAs**:
 /// - Usa `ETag` / `If-None-Match` (`304 Not Modified`) para consumo mínimo.
 /// - Mantiene caché atómica en disco (`getApplicationSupportDirectory()`)
 ///   para arranque instantáneo incluso sin conexión.
@@ -36,6 +94,99 @@ class RemoteCatalogService {
   String? _cacheDirOverride;
   Future<List<Channel>?>? _inFlightLive;
   Future<void>? _inFlightVodHealth;
+
+  // Reglas dinámicas hotfix cargadas desde `vod_health.json` sin reinstalar APK.
+  static final Map<String, VodOverrideRule> _vodOverrides = {};
+  static final Map<String, Map<String, String>> _hostHeaderRules = {};
+
+  /// Devuelve el hotfix remoto aplicable a una película, serie o anime
+  /// (soporta coincidencia por episodio exacto `titulo:TxE` / `slug:TxE` y por
+  /// título/slug completo).
+  VodOverrideRule? vodOverrideFor({
+    required String title,
+    String slug = '',
+    int? season,
+    int? episode,
+  }) {
+    if (_vodOverrides.isEmpty) return null;
+    final cleanSlug = slug.trim().toLowerCase();
+    final tailSlug = cleanSlug.isNotEmpty
+        ? cleanSlug.split('/').where((s) => s.isNotEmpty).lastOrNull
+        : null;
+    final normTitle = StreamValidator.normalizeTitle(title);
+
+    // 1. Coincidencia específica por episodio (ej. "solo leveling:1x3" o "stranger-things:5x1")
+    if (season != null && episode != null) {
+      final epTag = '${season}x$episode';
+      final epCandidates = <String>[
+        if (cleanSlug.isNotEmpty) '$cleanSlug:$epTag',
+        if (tailSlug != null && tailSlug.isNotEmpty) '$tailSlug:$epTag',
+        if (normTitle.isNotEmpty) '$normTitle:$epTag',
+      ];
+      for (final key in epCandidates) {
+        final hit = _vodOverrides[key];
+        if (hit != null) return hit;
+      }
+    }
+
+    // 2. Coincidencia por título o slug completo (película, serie o anime)
+    if (cleanSlug.isNotEmpty) {
+      final exactSlug = _vodOverrides[cleanSlug];
+      if (exactSlug != null) return exactSlug;
+      if (tailSlug != null && _vodOverrides.containsKey(tailSlug)) {
+        return _vodOverrides[tailSlug];
+      }
+    }
+    if (normTitle.isNotEmpty && _vodOverrides.containsKey(normTitle)) {
+      return _vodOverrides[normTitle];
+    }
+    return null;
+  }
+
+  /// Combina headers remotos por dominio (`hostHeaderRules`) para reparar
+  /// errores 403 de CDNs de video sin necesidad de actualizar la app.
+  Map<String, String> applyRemoteHostHeaders(
+    String url,
+    Map<String, String> existing,
+  ) {
+    if (_hostHeaderRules.isEmpty) return existing;
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return existing;
+    Map<String, String>? merged;
+    _hostHeaderRules.forEach((pattern, hdrs) {
+      if (host == pattern || host.endsWith('.$pattern')) {
+        merged ??= Map<String, String>.from(existing);
+        merged!.addAll(hdrs);
+      }
+    });
+    return merged ?? existing;
+  }
+
+  /// Aplica headers remotos (y opcionalmente desactiva subtítulos automáticos)
+  /// sobre una lista de fuentes de reproducción.
+  List<StreamSource> applyRemoteRulesToSources(
+    List<StreamSource> sources, {
+    bool stripAutoSubtitles = false,
+  }) {
+    if (sources.isEmpty) return sources;
+    if (_hostHeaderRules.isEmpty && !stripAutoSubtitles) return sources;
+    return [
+      for (final s in sources)
+        StreamSource(
+          url: s.url,
+          quality: s.quality,
+          server: s.server,
+          headers: applyRemoteHostHeaders(s.url, s.headers),
+          subtitles: stripAutoSubtitles ? const [] : s.subtitles,
+        ),
+    ];
+  }
+
+  @visibleForTesting
+  static void clearRemoteOverridesForTest() {
+    _vodOverrides.clear();
+    _hostHeaderRules.clear();
+  }
 
   @visibleForTesting
   set cacheDirForTest(String? dir) => _cacheDirOverride = dir;
@@ -276,6 +427,40 @@ class RemoteCatalogService {
           );
         }
       }
+    }
+    final overrides = doc['vodOverrides'];
+    if (overrides is Map) {
+      _vodOverrides.clear();
+      overrides.forEach((rawKey, rawVal) {
+        if (rawVal is! Map) return;
+        final rule = VodOverrideRule.fromJson(rawVal.cast<String, dynamic>());
+        if (rule.isEmpty) return;
+        final keyStr = rawKey.toString().trim();
+        if (keyStr.isEmpty) return;
+        _vodOverrides[keyStr.toLowerCase()] = rule;
+        final normKey = StreamValidator.normalizeTitle(keyStr);
+        if (normKey.isNotEmpty) {
+          _vodOverrides[normKey] = rule;
+        }
+      });
+    }
+    final hostHeaders = doc['hostHeaderRules'];
+    if (hostHeaders is Map) {
+      _hostHeaderRules.clear();
+      hostHeaders.forEach((rawHost, rawHdrs) {
+        if (rawHdrs is! Map) return;
+        final hostKey = rawHost.toString().trim().toLowerCase();
+        if (hostKey.isEmpty) return;
+        final parsed = <String, String>{};
+        rawHdrs.forEach((k, v) {
+          final ks = k.toString().trim();
+          final vs = v?.toString().trim() ?? '';
+          if (ks.isNotEmpty && vs.isNotEmpty) parsed[ks] = vs;
+        });
+        if (parsed.isNotEmpty) {
+          _hostHeaderRules[hostKey] = parsed;
+        }
+      });
     }
   }
 

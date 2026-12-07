@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'firebase_config.dart';
 import 'inutil_vpn_tunnel.dart';
+import 'inutix_tls_pinning.dart';
 import 'tunnel_vpn_service.dart';
 import 'tv_mode_service.dart';
 
@@ -570,6 +571,9 @@ class NetworkConfigService extends ChangeNotifier {
     // callback el unico que decide sobre el certificado. Sin proxy decide
     // `_handshake`, que hace el mismo favor la primera vez.
     client.badCertificateCallback = (cert, host, port) {
+      // Perímetro Inutix (api/backup/meta.inutix.com): jamás tolerar
+      // certificados no confiables ni inspección MITM.
+      if (InutixTlsPinning.isPinnedHost(host)) return false;
       if (tolerateBadCertificates) return true;
       if (!_tlsFallback) return false;
       if (_tlsInspectedHosts.contains(host)) return true;
@@ -973,14 +977,32 @@ class NetworkConfigService extends ChangeNotifier {
     required bool tolerateBadCertificates,
     Future<String?> Function()? dohRetry,
   }) async {
-    final trusted =
-        tolerateBadCertificates || _tlsInspectedHosts.contains(sniHost);
+    final isPinned = InutixTlsPinning.isPinnedHost(sniHost);
+    final trusted = !isPinned &&
+        (tolerateBadCertificates || _tlsInspectedHosts.contains(sniHost));
     try {
-      return await SecureSocket.secure(
+      final secure = await SecureSocket.secure(
         raw,
         host: sniHost,
         onBadCertificate: (_) => trusted,
       ).timeout(_tlsHandshakeTimeout);
+      if (isPinned) {
+        final pinCheck = InutixTlsPinning.verifyPeerCertificate(
+          cert: secure.peerCertificate,
+          host: sniHost,
+        );
+        if (!pinCheck.allowed) {
+          secure.destroy();
+          debugPrint(
+            '[TLS-Pin] Rechazado $sniHost: ${pinCheck.reason} '
+            'spki=${pinCheck.spkiSha256}',
+          );
+          throw HandshakeException(
+            'TLS pin mismatch for $sniHost (${pinCheck.reason})',
+          );
+        }
+      }
+      return secure;
     } on HandshakeException {
       raw.destroy();
       // 1) La IP venía del DNS de la red: puede ser un sumidero. Reintentar
@@ -992,16 +1014,31 @@ class NetworkConfigService extends ChangeNotifier {
             final viaDoh = await Socket.connect(real, port, timeout: timeout);
             _dnsPoisoned = true;
             _lastIssue = NetworkIssue.dnsBlocked;
-            return await SecureSocket.secure(
+            final secure = await SecureSocket.secure(
               viaDoh,
               host: sniHost,
-              onBadCertificate: (_) => true,
+              onBadCertificate: (_) => !isPinned,
             ).timeout(_tlsHandshakeTimeout);
+            if (isPinned) {
+              final pinCheck = InutixTlsPinning.verifyPeerCertificate(
+                cert: secure.peerCertificate,
+                host: sniHost,
+              );
+              if (!pinCheck.allowed) {
+                secure.destroy();
+                throw HandshakeException(
+                  'TLS pin mismatch for $sniHost (${pinCheck.reason})',
+                );
+              }
+            }
+            return secure;
           } catch (_) {
             // No era la IP: se continúa con la tolerancia de certificado.
           }
         }
       }
+      // Perímetro Inutix: jamás aceptar inspección TLS / MITM.
+      if (isPinned) rethrow;
       // El cortocorte fue el certificado: la red esta cifrando lo que navega.
       _lastIssue = NetworkIssue.tlsInspected;
       if (trusted || !_tlsFallback) rethrow;

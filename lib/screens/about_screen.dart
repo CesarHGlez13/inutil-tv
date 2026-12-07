@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/app_info.dart';
+import '../services/error_telemetry_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/inutil_update_service.dart';
 import '../services/inutil_wrapped_service.dart';
@@ -394,6 +395,17 @@ class AboutScreen extends StatelessWidget {
 
           _entryCard(
             context,
+            key: const ValueKey('about-report-problem'),
+            glyph: InutilGlyph.info,
+            title: 'Reportar un problema',
+            subtitle:
+                'Envía o copia un diagnóstico limpio (sin contraseñas ni datos personales)',
+            onTap: () => _showReportProblemDialog(context),
+          ),
+          const SizedBox(height: 10),
+
+          _entryCard(
+            context,
             key: const ValueKey('about-support'),
             glyph: InutilGlyph.heart,
             iconColorOverride: Colors.pinkAccent,
@@ -520,5 +532,120 @@ class AboutScreen extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _showReportProblemDialog(BuildContext context) async {
+    final noteCtl = TextEditingController();
+    final preview = ErrorTelemetryService.instance.buildDiagnosticReport();
+    final accent = AppColors.accentFor(context);
+    final headingColor = AppColors.contentHeadingFor(context);
+    final subColor = AppColors.contentSubtitleFor(context);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.cardSurfaceFor(ctx),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          'Reportar un problema',
+          style: TextStyle(
+            color: headingColor,
+            fontSize: 16.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Cuéntanos brevemente qué ocurrió. El diagnóstico no incluye contraseñas ni datos privados.',
+                  style: TextStyle(color: subColor, fontSize: 12.5, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: noteCtl,
+                  maxLines: 3,
+                  style: TextStyle(color: headingColor, fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Ej. Un canal o película tardó en cargar...',
+                    hintStyle: TextStyle(color: subColor),
+                    filled: true,
+                    fillColor: AppColors.inputSurfaceFor(ctx),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    preview,
+                    style: TextStyle(
+                      color: subColor,
+                      fontSize: 10.5,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              final report = ErrorTelemetryService.instance
+                  .buildDiagnosticReport(userNote: noteCtl.text);
+              Clipboard.setData(ClipboardData(text: report));
+              Navigator.pop(ctx);
+              _showSnack(context, 'Diagnóstico copiado al portapapeles');
+            },
+            child: Text('Copiar', style: TextStyle(color: subColor)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: accent),
+            onPressed: () async {
+              final note = noteCtl.text;
+              Navigator.pop(ctx);
+              final ok = await ErrorTelemetryService.instance
+                  .sendManualReport(userNote: note);
+              if (!context.mounted) return;
+              if (ok) {
+                _showSnack(context, 'Reporte enviado. ¡Gracias por avisar!');
+              } else {
+                final report = ErrorTelemetryService.instance
+                    .buildDiagnosticReport(userNote: note);
+                await Clipboard.setData(ClipboardData(text: report));
+                if (context.mounted) {
+                  _showSnack(
+                    context,
+                    'Sin conexión al buzón; copiamos el diagnóstico para compartirlo.',
+                  );
+                }
+              }
+            },
+            child: Text(
+              'Enviar reporte',
+              style: TextStyle(
+                color: AppColors.onAccentFor(context),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    noteCtl.dispose();
   }
 }

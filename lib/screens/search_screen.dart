@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/play_target.dart';
+import '../services/profile_service.dart';
 import '../services/remote_catalog_service.dart';
 import '../services/series_health_service.dart';
 import '../services/stream_validator.dart';
@@ -597,32 +598,46 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   List<VodItem> get _filteredVod {
+    List<VodItem> items;
     if (_activeQuery.isEmpty && _activeCategory == null) {
       switch (_selectedFilter) {
         case 'Películas':
-          return _trendingMovies;
+          items = _trendingMovies;
+          break;
         case 'Series':
-          return _trendingSeries;
+          items = _trendingSeries;
+          break;
         case 'Anime':
-          return _trendingAnime;
+          items = _trendingAnime;
+          break;
         case 'Canales TV':
           return const [];
         default:
-          return _matchedVod;
+          items = _matchedVod;
+          break;
+      }
+    } else {
+      switch (_selectedFilter) {
+        case 'Películas':
+          items = _matchedVod.where((it) => !it.isSeries && !it.isAnime).toList();
+          break;
+        case 'Series':
+          items = _matchedVod.where((it) => it.isSeries && !it.isAnime).toList();
+          break;
+        case 'Anime':
+          items = _matchedVod.where((it) => it.isAnime).toList();
+          break;
+        case 'Canales TV':
+          return const [];
+        default:
+          items = _matchedVod;
+          break;
       }
     }
-    switch (_selectedFilter) {
-      case 'Películas':
-        return _matchedVod.where((it) => !it.isSeries && !it.isAnime).toList();
-      case 'Series':
-        return _matchedVod.where((it) => it.isSeries && !it.isAnime).toList();
-      case 'Anime':
-        return _matchedVod.where((it) => it.isAnime).toList();
-      case 'Canales TV':
-        return const [];
-      default:
-        return _matchedVod;
+    if (ProfileService.instance.isKidsMode) {
+      return items.where(ProfileService.instance.isVodAllowed).toList();
     }
+    return items;
   }
 
   List<Channel> get _filteredChannels {
@@ -631,18 +646,28 @@ class _SearchScreenState extends State<SearchScreen> {
         _selectedFilter == 'Anime') {
       return const [];
     }
+    List<Channel> list;
     if (_activeCategory?.channelGroup != null) {
-      return _matchedChannels;
+      list = _matchedChannels;
+    } else if (_activeQuery.isEmpty && _selectedFilter == 'Canales TV') {
+      list = _allChannels;
+    } else {
+      list = _matchedChannels;
     }
-    if (_activeQuery.isEmpty && _selectedFilter == 'Canales TV') {
-      return _allChannels;
+    if (ProfileService.instance.isKidsMode) {
+      return list.where(ProfileService.instance.isChannelAllowed).toList();
     }
-    return _matchedChannels;
+    return list;
+  }
+
+  void _onProfileChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void initState() {
     super.initState();
+    ProfileService.instance.addListener(_onProfileChanged);
     _scrollController.addListener(_onScroll);
     _bootstrap();
     _SearchScreenState._activeInstance = this;
@@ -650,6 +675,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   void dispose() {
+    ProfileService.instance.removeListener(_onProfileChanged);
     _debounce?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -931,7 +957,7 @@ class _SearchScreenState extends State<SearchScreen> {
             child: TextField(
               controller: _controller,
               focusNode: _searchFocus,
-              autofocus: !useOnScreenKeyboard,
+              autofocus: false,
               readOnly: useOnScreenKeyboard,
               showCursor: true,
               textInputAction: TextInputAction.search,

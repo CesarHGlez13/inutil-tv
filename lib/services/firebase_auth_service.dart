@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../constants/app_info.dart';
+import 'app_integrity_service.dart';
 import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
 import 'inutil_wrapped_service.dart';
@@ -237,8 +238,15 @@ class InutilAuthService extends ChangeNotifier {
   static bool isBootstrapAdminEmail(String email) =>
       bootstrapAdminEmails.contains(email.trim().toLowerCase());
 
-  /// Ventana de gracia sin validación en línea (72 h).
-  static const Duration offlineGrace = Duration(hours: 72);
+  /// Ventana de gracia sin validación en línea (Fase 1.4: reducida de 72 h a 24 h).
+  static const Duration offlineGrace = Duration(hours: 24);
+
+  /// Gracia efectiva en tiempo de ejecución: `0` si se detectó manipulación de
+  /// firma del APK (obliga validación inmediata contra el servidor).
+  Duration get effectiveOfflineGrace =>
+      AppIntegrityService.instance.isSignatureTrusted
+          ? offlineGrace
+          : Duration.zero;
 
   /// Política de inactividad compartida con Inútil Music (`app_config/inactivity_policy`).
   static const int defaultInactivityDays = 15;
@@ -369,6 +377,9 @@ class InutilAuthService extends ChangeNotifier {
               'Tu cuenta incluye 1 celular y 1 Smart TV a la vez.';
     }
     if (!_licenseFresh()) {
+      if (!AppIntegrityService.instance.isSignatureTrusted) {
+        return 'Versión no oficial de Inutix TV detectada. Instala el APK oficial.';
+      }
       if (!testSkipOnlineValidation &&
           InutixLicenseTicketService.instance.isStrictEnforcementActive &&
           !InutixLicenseTicketService.instance.isOfflinePlaybackAuthorized(
@@ -378,7 +389,7 @@ class InutilAuthService extends ChangeNotifier {
         return 'Conéctate a internet para validar tu licencia oficial en el servidor.';
       }
       return 'Necesitas conexión a internet para validar tu licencia '
-          '(última validación hace más de 72 horas).';
+          '(última validación hace más de 24 horas).';
     }
     return '';
   }
@@ -410,10 +421,15 @@ class InutilAuthService extends ChangeNotifier {
         )) {
       return false;
     }
-    if (user.isAdmin) return true;
+    if (user.isAdmin) {
+      return AppIntegrityService.instance.isSignatureTrusted ||
+          testSkipOnlineValidation;
+    }
     final validated = _lastValidatedAt;
     if (validated == null) return false;
-    return DateTime.now().difference(validated) <= offlineGrace;
+    final grace = effectiveOfflineGrace;
+    if (grace == Duration.zero) return false;
+    return DateTime.now().difference(validated) <= grace;
   }
 
   // ---------------------------------------------------------------------------
@@ -451,6 +467,7 @@ class InutilAuthService extends ChangeNotifier {
       _lastValidatedAt = DateTime.tryParse(savedValidated);
     }
 
+    unawaited(AppIntegrityService.instance.verify());
     await _ticketService.initialize();
 
     // 2. Restaurar sesión desde almacenamiento seguro (o fallback prefs)
@@ -505,11 +522,28 @@ class InutilAuthService extends ChangeNotifier {
     });
   }
 
+  DateTime _lastNetworkRevalidateAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// Revalida la licencia al volver a primer plano.
   Future<void> onAppResumed() async {
     if (_currentUser == null) return;
+    unawaited(AppIntegrityService.instance.verify());
     await _ensureFreshIdToken();
     await _validateSession(reason: 'reanudada');
+  }
+
+  /// Revalida la licencia en línea ante cambios de red / proxy / túnel VPN
+  /// (Fase 1.4), con enfriamiento de 10 s para evitar tormentas de red.
+  Future<void> onNetworkChanged() async {
+    if (_currentUser == null || testSkipOnlineValidation) return;
+    final now = DateTime.now();
+    if (now.difference(_lastNetworkRevalidateAt) <
+        const Duration(seconds: 10)) {
+      return;
+    }
+    _lastNetworkRevalidateAt = now;
+    await _ensureFreshIdToken();
+    await _validateSession(reason: 'cambio_red');
   }
 
   Future<void> _migrateLegacy(SharedPreferences prefs) async {
@@ -1191,6 +1225,36 @@ class InutilAuthService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[InutilAuth] Bootstrap de sesión sin respuesta remota: $e');
     }
+  }
+
+  DateTime _lastEpochSyncAttempt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _epochSyncInFlight = false;
+
+  /// Invocado por [InutilFirestoreService] cuando una respuesta del relay
+  /// devuelve `X-Inutix-License-Epoch` mayor al del pase actual: fuerza
+  /// revalidación inmediata sin romper modo offline si falla la red.
+  void onServerLicenseEpochObserved(int serverEpoch) {
+    if (serverEpoch <= 0) return;
+    if (testSkipOnlineValidation && ticketServiceOverrideForTest == null) {
+      return;
+    }
+    final user = _currentUser;
+    if (user == null || user.uid.isEmpty || user.idToken.isEmpty) return;
+    unawaited(_ticketService.observeServerEpoch(serverEpoch));
+    final localEpoch = _ticketService.currentLicenseEpoch;
+    if (localEpoch < 0 || serverEpoch <= localEpoch) return;
+    final now = DateTime.now();
+    if (_epochSyncInFlight ||
+        now.difference(_lastEpochSyncAttempt) < const Duration(seconds: 15)) {
+      return;
+    }
+    _epochSyncInFlight = true;
+    _lastEpochSyncAttempt = now;
+    unawaited(
+      _syncServerLicenseTicket(force: true).whenComplete(() {
+        _epochSyncInFlight = false;
+      }),
+    );
   }
 
   /// Solicita/renueva el pase criptográfico de licencia (Nivel 2) desde

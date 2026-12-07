@@ -4,8 +4,11 @@ import 'package:tubotv/models/models.dart';
 import 'package:tubotv/services/app_settings_service.dart';
 import 'package:tubotv/services/audio_language_priority.dart';
 import 'package:tubotv/services/cuevana_poseidon_service.dart';
+import 'package:tubotv/services/pelisflix_service.dart';
+import 'package:tubotv/services/remote_catalog_service.dart';
 import 'package:tubotv/services/serieskao_service.dart';
 import 'package:tubotv/services/tv_taste_profile_service.dart';
+import 'package:tubotv/services/vod_catalog_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -183,6 +186,159 @@ void main() {
           ('spanish', 'Español'),
         ],
       );
+    });
+
+    test('PelisflixService preserva idioma en template base64 (pelisflix1.gold)',
+        () {
+      const goldHtml = '''
+<ul class="optnslst trsrcbx">
+  <li><div data-url="aHR0cHM6Ly9udXBsb2FkLm15L3dhdGNoL2xhdGlubzE=" class="Button sgty">
+    <span class="nmopt">01</span><span>LATINO<span>HD • Principal</span></span>
+  </div></li>
+</ul>
+<ul class="optnslst trsrcbx">
+  <li><div data-url="aHR0cHM6Ly9udXBsb2FkLm15L3dhdGNoL3N1YjE=" class="Button sgty">
+    <span class="nmopt">01</span><span>SUBTITULADO<span>HD • Nuuuppp</span></span>
+  </div></li>
+</ul>
+''';
+      final labeled = PelisflixService.labeledPlayerUrlsFromHtml(goldHtml);
+      expect(labeled.length, 2);
+      expect(labeled[0].url, 'https://nupload.my/watch/latino1');
+      expect(labeled[0].lang, 'Latino');
+      expect(labeled[1].url, 'https://nupload.my/watch/sub1');
+      expect(labeled[1].lang, 'Subtitulado');
+    });
+
+    test('PelisflixService preserva idioma y desenvuelve VOE en pelisflix.bio',
+        () {
+      const bioHtml = '''
+<select id="player-language" data-player-language>
+  <option value="0" selected>Latino</option>
+  <option value="2">Subtitulado</option>
+</select>
+<select id="player-source" data-player-source>
+  <option value="https://nupload.my/watch/lat_ok" data-language="0" selected>Opción 1</option>
+  <option value="https://nupload.my/iframe/?url=https%3A%2F%2Fvoe.sx%2Fe%2Fvxlobuzwso8h" data-language="0">Opción 2</option>
+  <option value="https://nupload.my/watch/sub_only" data-language="2" hidden disabled>Opción 1</option>
+</select>
+''';
+      final labeled = PelisflixService.labeledPlayerUrlsFromHtml(bioHtml);
+      expect(
+        labeled,
+        containsAllInOrder([
+          (url: 'https://nupload.my/watch/lat_ok', lang: 'Latino'),
+          (url: 'https://voe.sx/e/vxlobuzwso8h', lang: 'Latino'),
+          (url: 'https://nupload.my/watch/sub_only', lang: 'Subtitulado'),
+        ]),
+      );
+    });
+
+    test('PelisflixService.nuploadHeadersFor incluye Referer y Origin de nupload.my',
+        () {
+      final hdrs = PelisflixService.nuploadHeadersFor(
+        'https://nupload.my/watch/J93jz3S0Pnp1Fpn5L0ZuorEcalZRtYRMvIxlmTLGtNSSn4',
+      );
+      expect(hdrs['Referer'], 'https://nupload.my/');
+      expect(hdrs['Origin'], 'https://nupload.my');
+      expect(hdrs['User-Agent'], isNotEmpty);
+    });
+
+    test('PelisflixService.parseItemsFromHtml soporta tarjetas <article> de pelisflix.bio',
+        () {
+      const bioSearchHtml = '''
+<article class="card">
+  <a class="poster" href="https://pelisflix.bio/pelicula/la-nueva-focker/">
+    <img src="//s.pelisflix.bio/p/v2/w1/focker.webp" alt="Ahora los suegros son ellos">
+  </a>
+  <h3><a href="https://pelisflix.bio/pelicula/la-nueva-focker/">Ahora los suegros son ellos</a></h3>
+  <div class="card-meta"><span>2026 · </span><span>Película</span></div>
+</article>
+''';
+      final items = PelisflixService().parseItemsFromHtml(bioSearchHtml);
+      expect(items.length, 1);
+      expect(items.first.slug, 'la-nueva-focker');
+      expect(items.first.title, 'Ahora los suegros son ellos');
+      expect(items.first.year, '2026');
+      expect(items.first.poster, 'https://s.pelisflix.bio/p/v2/w1/focker.webp');
+    });
+
+    test('VodCatalogService.extractPlainMovieSlug extrae el slug limpio', () {
+      expect(
+        VodCatalogService.extractPlainMovieSlug('movies/1400336/la-nueva-focker'),
+        'la-nueva-focker',
+      );
+      expect(
+        VodCatalogService.extractPlainMovieSlug('ahora-los-suegros-son-ellos'),
+        'ahora-los-suegros-son-ellos',
+      );
+      expect(VodCatalogService.extractPlainMovieSlug('movies/1400336'), '');
+    });
+
+    test('RemoteCatalogService aplica vodOverrides (cine, series, anime y episodio) y hostHeaderRules sin OTA',
+        () {
+      RemoteCatalogService.clearRemoteOverridesForTest();
+      RemoteCatalogService.applyVodHealthMap({
+        'hostHeaderRules': {
+          'ibra.lat': {
+            'Referer': 'https://nupload.my/',
+            'Origin': 'https://nupload.my',
+          },
+        },
+        'vodOverrides': {
+          'ahora los suegros son ellos': {
+            'preferredProvider': 'pelisflix',
+            'preferredSlug': 'ahora-los-suegros-son-ellos',
+            'disableAutoSubtitles': true,
+          },
+          'solo leveling:1x3': {
+            'preferredProvider': 'jkanime',
+            'preferredSlug': 'solo-leveling',
+            'pinnedSources': [
+              {
+                'url': 'https://sv5.ibra.lat/hls/ep3.m3u8',
+                'quality': 'Latino HD · Principal',
+                'server': 'direct',
+              },
+            ],
+          },
+          'stranger things': {
+            'preferredProvider': 'serieskao',
+          },
+        },
+      });
+
+      final movieRule = RemoteCatalogService.instance.vodOverrideFor(
+        title: 'Ahora los suegros son ellos',
+      );
+      expect(movieRule, isNotNull);
+      expect(movieRule!.preferredProvider, 'pelisflix');
+      expect(movieRule.disableAutoSubtitles, isTrue);
+
+      final epRule = RemoteCatalogService.instance.vodOverrideFor(
+        title: 'Solo Leveling',
+        season: 1,
+        episode: 3,
+      );
+      expect(epRule, isNotNull);
+      expect(epRule!.preferredProvider, 'jkanime');
+      expect(epRule.pinnedSources.length, 1);
+
+      final seriesRule = RemoteCatalogService.instance.vodOverrideFor(
+        title: 'Stranger Things',
+        season: 5,
+        episode: 2,
+      );
+      expect(seriesRule, isNotNull);
+      expect(seriesRule!.preferredProvider, 'serieskao');
+
+      final enriched = RemoteCatalogService.instance.applyRemoteRulesToSources(
+        epRule.pinnedSources,
+      );
+      expect(enriched.first.headers['Referer'], 'https://nupload.my/');
+      expect(enriched.first.headers['Origin'], 'https://nupload.my');
+
+      RemoteCatalogService.clearRemoteOverridesForTest();
     });
   });
 }

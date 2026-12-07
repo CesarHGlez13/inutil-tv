@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:pointycastle/export.dart';
 
 import 'firebase_auth_service.dart';
+import 'license_guard.dart';
 import 'firebase_firestore_service.dart';
 
 /// Sesión activa de vinculación QR en la Smart TV.
@@ -306,8 +307,9 @@ class TvQrPairingService {
     if (initialUser == null || initialUser.refreshToken.isEmpty) {
       return 'Necesitas tener sesión iniciada en tu celular para vincular la TV.';
     }
-    if (!auth.isAccessAllowed) {
-      return 'Tu cuenta debe estar activa para vincular una Smart TV.';
+    final verdict = LicenseGuard.check(ProtectedFeature.qrPairingApproval);
+    if (!verdict.allowed) {
+      return verdict.reason;
     }
     if (!InutilAuthService.isInutixToken(initialUser.refreshToken)) {
       await auth.ensureFreshIdToken();
@@ -369,8 +371,9 @@ class TvQrPairingService {
     if (initialUser == null || initialUser.refreshToken.isEmpty) {
       return 'Necesitas tener sesión iniciada en tu celular para vincular la TV.';
     }
-    if (!auth.isAccessAllowed) {
-      return 'Tu cuenta debe estar activa para vincular una Smart TV.';
+    final verdict = LicenseGuard.check(ProtectedFeature.qrPairingApproval);
+    if (!verdict.allowed) {
+      return verdict.reason;
     }
     if (!InutilAuthService.isInutixToken(initialUser.refreshToken)) {
       await auth.ensureFreshIdToken();

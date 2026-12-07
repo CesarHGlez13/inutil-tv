@@ -7,9 +7,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_settings_service.dart';
 import 'firebase_auth_service.dart';
+import 'license_guard.dart';
 import 'firebase_firestore_service.dart';
 import 'inutil_wrapped_service.dart';
 import 'my_list_service.dart';
+import 'profile_service.dart';
 import 'tv_daily_usage_service.dart';
 import 'tv_taste_profile_service.dart';
 import 'watch_history.dart';
@@ -55,6 +57,8 @@ class InutilTvCloudBackupService extends ChangeNotifier {
     'inutiltv_appearance_surface_v3',
     'inutiltv_appearance_theme_v3',
     'inutiltv_preferred_audio_lang_v1',
+    'inutix_profiles_v1',
+    'inutix_active_profile_v1',
   };
 
   final _auth = InutilAuthService.instance;
@@ -99,6 +103,8 @@ class InutilTvCloudBackupService extends ChangeNotifier {
   Future<String> pushNow({bool force = false}) async {
     if (_pushing) return 'Respaldo en curso…';
     if (!canSync) return 'Inicia sesión para respaldar en la nube.';
+    final verdict = LicenseGuard.check(ProtectedFeature.cloudBackup);
+    if (!verdict.allowed) return verdict.reason;
     _pushing = true;
     notifyListeners();
     try {
@@ -180,6 +186,8 @@ class InutilTvCloudBackupService extends ChangeNotifier {
   Future<String> pullAndRestoreIfEmpty({bool mergeOverwrite = false}) async {
     if (_pulling) return 'Restauración en curso…';
     if (!canSync) return 'Inicia sesión para restaurar tu respaldo.';
+    final verdict = LicenseGuard.check(ProtectedFeature.cloudBackup);
+    if (!verdict.allowed) return verdict.reason;
     _pulling = true;
     notifyListeners();
     try {
@@ -306,6 +314,7 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       // Recargar todos los singletons en memoria y recalcular Home al instante
       await Future.wait([
         AppSettingsService.instance.load(force: true),
+        ProfileService.instance.load(force: true),
         MyListService.instance.reloadFromDisk(),
         WatchHistory().reloadFromDisk(),
         TvTasteProfileService.instance.reloadFromDisk(),

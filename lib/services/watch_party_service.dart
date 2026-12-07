@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
 import 'firebase_auth_service.dart';
+import 'license_guard.dart';
 import 'firebase_firestore_service.dart';
 
 typedef WatchPartyDocGetter = Future<Map<String, dynamic>?> Function(String path);
@@ -587,6 +588,14 @@ class WatchPartyService extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    if (_docSetter == null) {
+      final verdict = LicenseGuard.check(ProtectedFeature.watchParty);
+      if (!verdict.allowed) {
+        _lastError = verdict.reason;
+        notifyListeners();
+        return false;
+      }
+    }
 
     _busy = true;
     _lastError = null;
@@ -670,6 +679,13 @@ class WatchPartyService extends ChangeNotifier {
 
     try {
       if (_docGetter == null) {
+        final verdict = LicenseGuard.check(ProtectedFeature.watchParty);
+        if (!verdict.allowed) {
+          _lastError = verdict.reason;
+          _busy = false;
+          notifyListeners();
+          return false;
+        }
         await InutilAuthService.instance.ensureFreshIdToken();
       }
       final raw = await _getDoc(_docPath(code));

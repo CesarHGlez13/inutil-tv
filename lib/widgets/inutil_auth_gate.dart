@@ -3,13 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../services/app_settings_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/inutil_cloud_backup_service.dart';
+import '../services/network_config_service.dart';
 import '../services/tv_daily_usage_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_qr_pairing_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/inutil_icons.dart';
+import '../theme/inutix_seasonal_theme.dart';
 import 'inutil_inactivity_paused_screen.dart';
 import 'inutil_tv_keyboard.dart';
 import 'tv_focusable.dart';
@@ -33,13 +36,19 @@ class _InutilAuthGateState extends State<InutilAuthGate>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    NetworkConfigService.instance.addListener(_onNetworkConfigChanged);
     if (!_auth.isInitialized) {
       _auth.initialize();
     }
   }
 
+  void _onNetworkConfigChanged() {
+    unawaited(_auth.onNetworkChanged());
+  }
+
   @override
   void dispose() {
+    NetworkConfigService.instance.removeListener(_onNetworkConfigChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -558,6 +567,26 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
                     ],
                   ),
                 ),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ListenableBuilder(
+                listenable: AppSettingsService.instance,
+                builder: (_, __) {
+                  final seasonalTheme = resolveActiveSeasonalTheme(
+                    AppSettingsService.instance.seasonalEffectMode,
+                  );
+                  if (seasonalTheme == ActiveSeasonalTheme.none) {
+                    return const SizedBox.shrink();
+                  }
+                  return InutixSeasonalOverlay(
+                    key: const ValueKey('auth-seasonal-overlay'),
+                    theme: seasonalTheme,
+                    variant: SeasonalSurfaceVariant.authScreen,
+                  );
+                },
               ),
             ),
           ),
@@ -1433,6 +1462,26 @@ class _InutilLicenseBlockedScreenState
                     ],
                   ),
                 ),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ListenableBuilder(
+                listenable: AppSettingsService.instance,
+                builder: (_, __) {
+                  final seasonalTheme = resolveActiveSeasonalTheme(
+                    AppSettingsService.instance.seasonalEffectMode,
+                  );
+                  if (seasonalTheme == ActiveSeasonalTheme.none) {
+                    return const SizedBox.shrink();
+                  }
+                  return InutixSeasonalOverlay(
+                    key: const ValueKey('auth-status-seasonal-overlay'),
+                    theme: seasonalTheme,
+                    variant: SeasonalSurfaceVariant.authScreen,
+                  );
+                },
               ),
             ),
           ),

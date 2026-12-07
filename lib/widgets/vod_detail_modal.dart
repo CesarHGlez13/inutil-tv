@@ -5,9 +5,11 @@ import '../models/models.dart';
 import '../screens/downloads_screen.dart';
 import '../screens/player_screen.dart';
 import '../services/artwork_cache_service.dart';
+import '../services/media_vault/media_vault_bridge.dart';
 import '../services/my_list_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/title_logo_service.dart';
+import '../services/trailer_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../services/tv_taste_profile_service.dart';
@@ -201,6 +203,11 @@ class _VodDetailModalState extends State<VodDetailModal>
     _history.load();
     _myList.load();
     _vault.initialize();
+    // Consumo del Inutix Media Vault: portada HD principal
+    // (cover1200 ?? cover1024 ?? cover512) cuando el Vault la tenga.
+    unawaited(
+      InutixMediaVaultBridge.instance.resolvePrimaryCover(_item),
+    );
     _initForCurrentItem();
     if (!_reduceMotion) {
       _reveal = AnimationController(
@@ -567,7 +574,11 @@ class _VodDetailModalState extends State<VodDetailModal>
   @override
   Widget build(BuildContext context) {
     final item = _item;
-    final image = item.backdrop.isNotEmpty ? item.backdrop : item.poster;
+    // Portada HD principal: preferimos la portada del Inutix Media Vault
+    // (cover1200 ?? cover1024 ?? cover512) cuando está disponible.
+    final vaultCover = InutixMediaVaultBridge.instance.primaryCoverFor(item.id);
+    final image = vaultCover?.toString() ??
+        (item.backdrop.isNotEmpty ? item.backdrop : item.poster);
     final heroH = _heroHeight(context);
     final seasons = _seasons;
     final seasonEpisodes = _episodesForCurrentSeason;
@@ -594,7 +605,7 @@ class _VodDetailModalState extends State<VodDetailModal>
         !(item.provider == 'pelisflix' && item.rating == '8.5');
 
     return ListenableBuilder(
-      listenable: Listenable.merge([_myList, _history, _vault]),
+      listenable: Listenable.merge([_myList, _history, _vault, InutixMediaVaultBridge.instance]),
       builder: (context, _) {
         final inMyList = _myList.contains(item.id);
         final saved = _history.progressFor(item.id);
@@ -825,13 +836,12 @@ class _VodDetailModalState extends State<VodDetailModal>
                               ),
                             ),
                           ),
-                          // 3. Viñeta inferior compacta: deja la portada visible detrás del logo
-                          //    y funde suavemente justo en el borde con la barra negra
+                          // 3. Viñeta inferior sólida detrás del logo PNG para evitar doble texto con el póster
                           Positioned(
                             bottom: 0,
                             left: 0,
                             right: 0,
-                            height: 125,
+                            height: 175,
                             child: DecoratedBox(
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
@@ -839,11 +849,11 @@ class _VodDetailModalState extends State<VodDetailModal>
                                   end: Alignment.bottomCenter,
                                   colors: [
                                     Colors.transparent,
-                                    Colors.black.withValues(alpha: 0.28),
-                                    sheetBg.withValues(alpha: 0.78),
+                                    sheetBg.withValues(alpha: 0.58),
+                                    sheetBg.withValues(alpha: 0.92),
                                     sheetBg,
                                   ],
-                                  stops: const [0.0, 0.50, 0.86, 1.0],
+                                  stops: const [0.0, 0.38, 0.76, 1.0],
                                 ),
                               ),
                             ),
@@ -1008,10 +1018,10 @@ class _VodDetailModalState extends State<VodDetailModal>
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          item.overview.isNotEmpty
-                              ? item.overview
-                              : 'Título disponible en alta definición con cambio automático de servidor en Inutix TV.',
+                          _cleanOverview(item.overview),
                           textAlign: TextAlign.center,
+                          maxLines: 5,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: headingColor.withValues(alpha: 0.8),
                             fontSize: 13.5,
@@ -1307,6 +1317,24 @@ class _VodDetailModalState extends State<VodDetailModal>
     );
       },
     );
+  }
+
+  String _cleanOverview(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) {
+      return 'Título disponible en alta definición con cambio automático de servidor en Inutix TV.';
+    }
+    // Si el proveedor cortó la sinopsis a mitad de una palabra final (ej. "...lealtad q"),
+    // removemos ese fragmento suelto y cerramos limpiamente con puntos suspensivos.
+    if (RegExp(r'\s[a-zA-ZÁÉÍÓÚáéíóúñÑ]{1,2}$').hasMatch(s) &&
+        !s.endsWith('.') &&
+        !s.endsWith('!') &&
+        !s.endsWith('?')) {
+      s = '${s.replaceFirst(RegExp(r'\s+\S+$'), '').trimRight()}…';
+    } else if (!RegExp(r'[.!?…]$').hasMatch(s)) {
+      s = '$s…';
+    }
+    return s;
   }
 
   void _applyState(VoidCallback fn) {

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
+import 'audio_language_priority.dart';
 import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
@@ -28,6 +29,9 @@ class PelisflixService {
   };
 
   final Map<String, _CachedSources> _cache = {};
+
+  /// Limpia la caché de fuentes resueltas (usado al recargar catálogo remoto).
+  void clearCache() => _cache.clear();
 
   /// 19 géneros oficiales de PelisFlix mapeados con etiquetas legibles
   static const List<Map<String, String>> genres = [
@@ -86,6 +90,14 @@ class PelisflixService {
       items = await _parseCatalogPage('$baseUrl/?s=$plusQuery', isSeries: false);
     }
 
+    if (items.isEmpty) {
+      for (final mirror in mirrors) {
+        if (mirror == baseUrl) continue;
+        items = await _parseCatalogPage('$mirror/?s=$q', isSeries: false);
+        if (items.isNotEmpty) break;
+      }
+    }
+
     if (items.isEmpty) return [];
 
     // Filtrar ruido evidente cuando PelisFlix devuelve un fallback irrelevante
@@ -125,8 +137,10 @@ class PelisflixService {
     final seenSlugs = <String>{};
     final seenTitles = <String>{};
 
-    final liMatches =
-        RegExp(r'''<li[^>]*>(.*?)</li>''', dotAll: true).allMatches(html);
+    final liMatches = RegExp(
+      r'''<(?:li|article)[^>]*>(.*?)</(?:li|article)>''',
+      dotAll: true,
+    ).allMatches(html);
     for (final m in liMatches) {
       final b = m.group(1)!;
       final urlMatch = RegExp(
@@ -141,6 +155,7 @@ class PelisflixService {
       final isSeries = typeStr.startsWith('serie') || defaultIsSeries;
 
       final titleMatch = RegExp(r'''class=["\']Title["\']>([^<]+)<''').firstMatch(b) ??
+          RegExp(r'''<h3[^>]*>\s*<a[^>]*>([^<]+)</a>''').firstMatch(b) ??
           RegExp(r'''alt=["\']([^"\']+)["\']''').firstMatch(b);
       final title = titleMatch?.group(1)?.trim() ?? slug.replaceAll('-', ' ');
 
@@ -156,7 +171,9 @@ class PelisflixService {
       if (normTitle.isNotEmpty && !seenTitles.add(normTitle)) continue;
 
       final yearMatch = RegExp(r'''class=["\']Year["\']>([^<]*)<''').firstMatch(b) ??
-          RegExp(r'''class=["\']year[^"\']*["\']>([^<]*)<''').firstMatch(b);
+          RegExp(r'''class=["\']year[^"\']*["\']>([^<]*)<''').firstMatch(b) ??
+          RegExp(r'''class=["\']card-meta["\'][^>]*>.*?(\d{4})''', dotAll: true)
+              .firstMatch(b);
       final year = yearMatch?.group(1)?.trim() ?? '';
 
       seenSlugs.add(slug);
@@ -315,62 +332,167 @@ class PelisflixService {
     }
   }
 
-  /// Saca los servidores que publica una página (ver [playerUrlsFromHtml]).
-  /// `responded` false significa que no contestó, distinto de "respondió pero no
-  /// lista jugadores".
-  Future<({bool responded, List<String> urls})> _playersFor(String pageUrl) async {
+  /// Headers requeridos por el CDN HLS de Nupload (`sv*.ibra.lat` exige
+  /// `Referer` y `Origin` de `nupload.my`, no del sitio PelisFlix).
+  @visibleForTesting
+  static Map<String, String> nuploadHeadersFor(String nuploadEmbedUrl) {
+    final uri = Uri.tryParse(nuploadEmbedUrl);
+    final origin = (uri != null && uri.hasScheme && uri.host.isNotEmpty)
+        ? '${uri.scheme}://${uri.host}'
+        : 'https://nupload.my';
+    return {
+      'Referer': '$origin/',
+      'Origin': origin,
+      'User-Agent': _headers['User-Agent']!,
+    };
+  }
+
+  static String _displayLangLabel(String raw) {
+    return switch (AudioLanguagePriority.normalizeLanguage(raw)) {
+      'latino' => 'Latino',
+      'espanol' => 'Castellano',
+      'sub' => 'Subtitulado',
+      _ => '',
+    };
+  }
+
+  /// Saca los servidores etiquetados con idioma que publica una página.
+  /// `responded` false significa que no contestó (404/timeout), distinto de
+  /// "respondió pero no lista jugadores".
+  Future<({bool responded, List<({String url, String lang})> players})>
+      _playersFor(String pageUrl) async {
     try {
       final res = await http
           .get(Uri.parse(pageUrl), headers: _headers)
           .timeout(const Duration(seconds: 10));
-      if (res.statusCode != 200) return (responded: false, urls: <String>[]);
-      return (responded: true, urls: playerUrlsFromHtml(res.body));
+      if (res.statusCode != 200) {
+        return (responded: false, players: <({String url, String lang})>[]);
+      }
+      return (responded: true, players: labeledPlayerUrlsFromHtml(res.body));
     } catch (e) {
       debugPrint('[PelisflixService] Error cargando $pageUrl: $e');
-      return (responded: false, urls: <String>[]);
+      return (responded: false, players: <({String url, String lang})>[]);
     }
   }
 
-  /// Servidores que publica el HTML de una página. El template histórico los
-  /// publicaba como `data-url` en base64; el de ahora los lista en un `<select>`
-  /// con `<option value="http...">`, y algunos vienen envueltos (`?url=`
-  /// codificado) por el proveedor, así que el servidor real es el de adentro. Se
-  /// aceptan las tres formas para no romper a los proveedores que cambiaron de
-  /// template.
+  /// Servidores que publica el HTML de una página preservando el idioma real
+  /// (`Latino`, `Castellano`, `Subtitulado` o `''`).
+  /// Soporta:
+  /// 1. Template base64 (`pelisflix1.gold`/`guru`): `<div data-url="..."><span>LATINO...</span></div>`
+  /// 2. Template moderno (`pelisflix.bio`): `<select data-player-language>` +
+  ///    `<option value="https://..." data-language="0|1|2">`, desenvolviendo
+  ///    wrappers `?url=` sin perder la etiqueta de idioma.
   @visibleForTesting
-  static List<String> playerUrlsFromHtml(String html) {
-    final urls = <String>[];
-    void add(String u) {
-      if (u.startsWith('http') && !urls.contains(u)) urls.add(u);
+  static List<({String url, String lang})> labeledPlayerUrlsFromHtml(
+    String html,
+  ) {
+    final out = <({String url, String lang})>[];
+    final indexByUrl = <String, int>{};
+
+    void add(String u, String lang) {
+      if (!u.startsWith('http')) return;
+      final cleanLang = _displayLangLabel(lang);
+      final existingIdx = indexByUrl[u];
+      if (existingIdx == null) {
+        indexByUrl[u] = out.length;
+        out.add((url: u, lang: cleanLang));
+      } else if (out[existingIdx].lang.isEmpty && cleanLang.isNotEmpty) {
+        out[existingIdx] = (url: u, lang: cleanLang);
+      }
     }
 
+    // 1. Template base64 (`data-url` / `data-server`)
     for (final raw in RegExp(r'''data-(?:url|server)=["\']([^"\']+)["\']''')
         .allMatches(html)) {
       try {
-        add(utf8.decode(base64.decode(raw.group(1)!), allowMalformed: true));
+        final decoded =
+            utf8.decode(base64.decode(raw.group(1)!), allowMalformed: true);
+        // Inspeccionar primero el bloque propio del <li>/<div data-url> hacia adelante
+        // (ej. `<span>LATINO<span>HD • Principal</span></span></div>`) y si no,
+        // el encabezado inmediatamente anterior.
+        final aheadEnd =
+            (raw.end + 180) < html.length ? (raw.end + 180) : html.length;
+        final ahead = html.substring(raw.end, aheadEnd);
+        final closeLi = ahead.indexOf('</li>');
+        final itemSnippet =
+            closeLi > 0 ? ahead.substring(0, closeLi) : ahead;
+        var lang = _displayLangLabel(itemSnippet);
+        if (lang.isEmpty) {
+          final backStart = (raw.start - 200) > 0 ? (raw.start - 200) : 0;
+          lang = _displayLangLabel(html.substring(backStart, raw.start));
+        }
+        add(decoded, lang);
       } catch (_) {}
     }
 
-    final optionRe = RegExp(
-      r'''<option[^>]*value=["'](https?://[^"']+)["']''',
+    // 2. Template moderno (`<select data-player-language>` + `<option value="http..." data-language="...">`)
+    final langById = <String, String>{
+      '0': 'Latino',
+      '1': 'Castellano',
+      '2': 'Subtitulado',
+    };
+    final langSelectMatch = RegExp(
+      r'''<select[^>]*data-player-language[^>]*>(.*?)</select>''',
+      caseSensitive: false,
+      dotAll: true,
+    ).firstMatch(html);
+    if (langSelectMatch != null) {
+      final langOptRe = RegExp(
+        r'''<option[^>]*value=["']([^"']+)["'][^>]*>([^<]+)</option>''',
+        caseSensitive: false,
+      );
+      for (final lm in langOptRe.allMatches(langSelectMatch.group(1)!)) {
+        final key = lm.group(1)!.trim();
+        final label = _displayLangLabel(lm.group(2)!);
+        if (label.isNotEmpty) langById[key] = label;
+      }
+    }
+
+    final optionTagRe = RegExp(
+      r'''<option([^>]*)>''',
       caseSensitive: false,
     );
-    for (final m in optionRe.allMatches(html)) {
-      final u = m.group(1)!;
-      add(u);
-      final inner = Uri.parse(u).queryParameters['url'];
-      if (inner != null) add(inner);
+    final valueAttrRe = RegExp(
+      r'''value=["'](https?://[^"']+)["']''',
+      caseSensitive: false,
+    );
+    final langAttrRe = RegExp(
+      r'''data-language=["']([^"']+)["']''',
+      caseSensitive: false,
+    );
+    for (final m in optionTagRe.allMatches(html)) {
+      final attrs = m.group(1)!;
+      final valMatch = valueAttrRe.firstMatch(attrs);
+      if (valMatch == null) continue;
+      final u = valMatch.group(1)!;
+      final langKey = langAttrRe.firstMatch(attrs)?.group(1)?.trim() ?? '';
+      final lang = langById[langKey] ?? _displayLangLabel(langKey);
+
+      add(u, lang);
+      final inner = Uri.tryParse(u)?.queryParameters['url'];
+      if (inner != null && inner.startsWith('http')) {
+        add(inner, lang);
+      }
     }
-    return urls;
+    return out;
   }
 
+  /// Compatibilidad: devuelve solo las URLs de servidores publicadas por el HTML.
+  @visibleForTesting
+  static List<String> playerUrlsFromHtml(String html) =>
+      labeledPlayerUrlsFromHtml(html).map((e) => e.url).toList();
+
   /// Resuelve TODAS las fuentes de reproducción válidas (Nupload + VOE + directos)
-  /// reportando progreso humano paso a paso para el HUD del reproductor.
+  /// preservando el idioma real y reportando progreso paso a paso.
   Future<List<StreamSource>> resolveAllStreamSources(
     String slugOrUrl, {
     void Function(String status)? onStatus,
+    String? preferredAudioLang,
   }) async {
-    final cacheKey = slugOrUrl;
+    final desired = AudioLanguagePriority.resolveDesiredAudioLang(
+      activeSessionLang: preferredAudioLang,
+    );
+    final cacheKey = '$slugOrUrl|$desired';
     final cached = _cache[cacheKey];
     if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
       onStatus?.call('Preparando reproducción...');
@@ -393,67 +515,103 @@ class PelisflixService {
       onStatus?.call('Consultando servidores disponibles...');
       final primary = await _playersFor(pageUrl);
       var responded = primary.responded;
-      var decodedUrls = primary.urls;
+      var decodedPlayers = primary.players;
 
-      // v3.3.38: el dominio principal responde con un template cuyo reproductor
-      // llena el navegador, así que ahí el scraper no ve servidores. Reintentamos
-      // los espejos publicados, que sí listan los jugadores en el HTML.
-      if (responded && decodedUrls.isEmpty && isSlug) {
+      bool hasDesiredCandidate(List<({String url, String lang})> list) =>
+          list.any((p) =>
+              AudioLanguagePriority.normalizeLanguage(p.lang) == desired);
+
+      // Si el espejo principal falló (404/timeout), no listó jugadores o no
+      // tiene el idioma preferido (ej. Latino), probamos el resto de espejos.
+      if (isSlug &&
+          (!responded ||
+              decodedPlayers.isEmpty ||
+              !hasDesiredCandidate(decodedPlayers))) {
         for (final mirror in mirrors) {
           final mirrorUrl = '$mirror/pelicula/$slugOrUrl/';
           if (mirrorUrl == pageUrl) continue;
           onStatus?.call('Probando un espejo...');
-          pageUrl = mirrorUrl;
-          final tried = await _playersFor(pageUrl);
-          responded = tried.responded;
-          decodedUrls = tried.urls;
-          if (decodedUrls.isNotEmpty) break;
+          final tried = await _playersFor(mirrorUrl);
+          if (tried.players.isEmpty) continue;
+          if (decodedPlayers.isEmpty ||
+              (!hasDesiredCandidate(decodedPlayers) &&
+                  hasDesiredCandidate(tried.players))) {
+            pageUrl = mirrorUrl;
+            responded = tried.responded;
+            decodedPlayers = tried.players;
+            if (hasDesiredCandidate(decodedPlayers)) break;
+          }
         }
       }
 
-      // El Referer de reproducción es el de la página que dio la lista.
+      // El Referer de reproducción para VOE/directos es la página que dio la lista.
       playbackHeaders = {
         'Referer': pageUrl,
         'User-Agent': _headers['User-Agent']!,
       };
 
-      if (!responded) {
+      if (!responded && decodedPlayers.isEmpty) {
         onStatus?.call('Servidor no disponible temporalmente.');
         return [];
       }
 
-      if (decodedUrls.isEmpty) {
+      if (decodedPlayers.isEmpty) {
         onStatus?.call('No se encontraron servidores en este título.');
         return [];
       }
 
+      // Priorizar candidatos del idioma preferido (Latino > Castellano > Neutro > Sub)
+      // ANTES de limitar con .take(...) para que Latino siempre se pruebe primero.
+      final orderedPlayers = List<({String url, String lang})>.of(decodedPlayers);
+      orderedPlayers.sort((a, b) {
+        final ra = AudioLanguagePriority.rankForLabel(
+          a.lang,
+          desiredLang: desired,
+        );
+        final rb = AudioLanguagePriority.rankForLabel(
+          b.lang,
+          desiredLang: desired,
+        );
+        return ra.compareTo(rb);
+      });
+
       // 1. Probar Nupload + VOE en paralelo con sonda de velocidad real (rechaza DMCA y prioriza el más rápido)
       final scored = <({StreamSource source, double score})>[];
-      final nuploadUrls =
-          decodedUrls.where((x) => x.contains('nupload.my')).take(4).toList();
-      final voeUrls =
-          decodedUrls.where((x) => x.contains('voe.')).take(3).toList();
+      final nuploadCandidates = orderedPlayers
+          .where((x) =>
+              x.url.contains('nupload.my') && !x.url.contains('/iframe/'))
+          .take(4)
+          .toList();
+      final voeCandidates = orderedPlayers
+          .where((x) => x.url.contains('voe.'))
+          .take(3)
+          .toList();
 
-      if (nuploadUrls.isNotEmpty || voeUrls.isNotEmpty) {
+      if (nuploadCandidates.isNotEmpty || voeCandidates.isNotEmpty) {
         onStatus?.call('Verificando servidores rápidos...');
         final probeTasks = <Future<({StreamSource source, double score})?>>[
-          for (var i = 0; i < nuploadUrls.length; i++)
+          for (var i = 0; i < nuploadCandidates.length; i++)
             () async {
-              final stream = await _decryptNupload(nuploadUrls[i]);
+              final cand = nuploadCandidates[i];
+              final stream = await _decryptNupload(cand.url, referer: pageUrl);
               if (stream == null || stream.isEmpty) return null;
+              final nuploadHdrs = nuploadHeadersFor(cand.url);
               final probe = await StreamValidator.probeUrl(
                 stream,
-                headers: playbackHeaders,
+                headers: nuploadHdrs,
                 timeout: const Duration(seconds: 7),
                 server: 'nupload',
               );
               if (!probe.isValid) return null;
+              final label = cand.lang.isNotEmpty
+                  ? '${cand.lang} HD · Servidor ${i + 1}'
+                  : 'Servidor HD #${i + 1}';
               return (
                 source: StreamSource(
                   url: stream,
-                  quality: 'Servidor HD #${i + 1}',
+                  quality: label,
                   server: 'nupload',
-                  headers: playbackHeaders,
+                  headers: nuploadHdrs,
                 ),
                 score: StreamHostHealth.instance.scoreFor(
                   url: stream,
@@ -463,9 +621,10 @@ class PelisflixService {
                 ),
               );
             }(),
-          for (var i = 0; i < voeUrls.length; i++)
+          for (var i = 0; i < voeCandidates.length; i++)
             () async {
-              final stream = await _decryptVoe(voeUrls[i], referer: pageUrl);
+              final cand = voeCandidates[i];
+              final stream = await _decryptVoe(cand.url, referer: pageUrl);
               if (stream == null || stream.isEmpty) return null;
               final probe = await StreamValidator.probeUrl(
                 stream,
@@ -474,10 +633,13 @@ class PelisflixService {
                 server: 'voe',
               );
               if (!probe.isValid) return null;
+              final label = cand.lang.isNotEmpty
+                  ? '${cand.lang} HD · VOE'
+                  : 'Servidor HD';
               return (
                 source: StreamSource(
                   url: stream,
-                  quality: 'Servidor HD',
+                  quality: label,
                   server: 'voe',
                   headers: playbackHeaders,
                 ),
@@ -500,30 +662,33 @@ class PelisflixService {
 
       // 2. Directos .m3u8 o .mp4 (en paralelo si faltan fuentes)
       if (scored.length < 2) {
-        final directUrls = decodedUrls
-            .where((u) =>
-                (u.contains('.m3u8') || u.contains('.mp4')) &&
-                !seenUrls.contains(u))
+        final directCandidates = orderedPlayers
+            .where((c) =>
+                (c.url.contains('.m3u8') || c.url.contains('.mp4')) &&
+                !seenUrls.contains(c.url))
             .take(3)
             .toList();
-        if (directUrls.isNotEmpty) {
-          final directRes = await Future.wait(directUrls.map((u) async {
+        if (directCandidates.isNotEmpty) {
+          final directRes = await Future.wait(directCandidates.map((cand) async {
             final probe = await StreamValidator.probeUrl(
-              u,
+              cand.url,
               headers: playbackHeaders,
               timeout: const Duration(seconds: 7),
               server: 'direct',
             );
             if (!probe.isValid) return null;
+            final label = cand.lang.isNotEmpty
+                ? '${cand.lang} HD'
+                : 'Servidor HD';
             return (
               source: StreamSource(
-                url: u,
-                quality: 'Servidor HD',
+                url: cand.url,
+                quality: label,
                 server: 'direct',
                 headers: playbackHeaders,
               ),
               score: StreamHostHealth.instance.scoreFor(
-                url: u,
+                url: cand.url,
                 server: 'direct',
                 probeBytesPerSec: probe.bytesPerSec,
                 latencyMs: probe.latencyMs,
@@ -539,7 +704,12 @@ class PelisflixService {
       }
 
       scored.sort((a, b) => b.score.compareTo(a.score));
-      resolved.addAll(scored.map((e) => e.source));
+      resolved.addAll(
+        AudioLanguagePriority.prioritizeSources(
+          scored.map((e) => e.source).toList(),
+          desiredLang: desired,
+        ),
+      );
 
       if (resolved.isNotEmpty) {
         _cache[cacheKey] = _CachedSources(
@@ -560,13 +730,13 @@ class PelisflixService {
   }
 
   /// Descifra el stream HLS directo de Nupload.my
-  Future<String?> _decryptNupload(String nuploadUrl) async {
+  Future<String?> _decryptNupload(String nuploadUrl, {String? referer}) async {
     try {
       final res = await http.get(
         Uri.parse(nuploadUrl),
         headers: {
           ..._headers,
-          'Referer': baseUrl,
+          'Referer': referer ?? baseUrl,
         },
       ).timeout(const Duration(seconds: 8));
 

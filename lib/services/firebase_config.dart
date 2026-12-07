@@ -361,4 +361,29 @@ class FirebaseConfig {
 
   /// El emulador de Auth ignora la clave, pero el endpoint exige el parámetro.
   static String get keyParam => useEmulator ? 'key=emulator' : 'key=$apiKey';
+
+  /// Hosts HTTPS activos para el Inutix Media Vault (`api.inutix.com` con
+  /// failover a `backup.inutix.com` cuando hay sesión activa o `--dart-define`).
+  static List<String> get mediaVaultBaseUrls {
+    final urls = <String>[];
+    void addHost(String raw) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return;
+      final normalized =
+          trimmed.startsWith('http://') || trimmed.startsWith('https://')
+          ? trimmed
+          : 'https://$trimmed';
+      if (!urls.contains(normalized)) urls.add(normalized);
+    }
+
+    final effectiveCloudHost = cloudRelayHost.trim().isNotEmpty
+        ? cloudRelayHost
+        : (_hasInutixSession ? 'api.inutix.com' : '');
+    final effectiveBackupHost = backupRelayHost.trim().isNotEmpty
+        ? backupRelayHost
+        : (_hasInutixSession ? 'backup.inutix.com' : '');
+    addHost(effectiveCloudHost);
+    addHost(effectiveBackupHost);
+    return urls;
+  }
 }

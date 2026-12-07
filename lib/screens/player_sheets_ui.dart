@@ -482,6 +482,124 @@ extension _PlayerSheetsUi on _PlayerScreenState {
             _player.setSubtitleTrack(s);
           },
         ),
+      if (_isVodMode) ...[
+        const SizedBox(height: 8),
+        _sheetRow(
+          active: false,
+          leading: const Icon(Icons.cloud_download_outlined, color: Color(0xFF38BDF8)),
+          title: const Text(
+            'Buscar subtítulos en línea (Español)',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+          ),
+          subtitle: const Text(
+            'OpenSubtitles v3 automático',
+            style: TextStyle(color: Colors.white54, fontSize: 11.5),
+          ),
+          onTap: () {
+            Navigator.pop(context);
+            _openExternalSubtitlesSheet();
+          },
+        ),
+      ],
+      const Padding(
+        padding: EdgeInsets.only(top: 12, bottom: 6),
+        child: Text(
+          'Sincronización y estilo de subtítulos',
+          style: TextStyle(color: Colors.white54, fontSize: 12),
+        ),
+      ),
+      StatefulBuilder(
+        builder: (ctx, setSheet) {
+          Widget chip(String label, bool active, VoidCallback onTap) {
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: TvFocusable(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: active
+                          ? Colors.white
+                          : Colors.white.withValues(alpha: 0.09),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        color: active ? Colors.black : Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return Column(
+            children: [
+              Row(
+                children: [
+                  chip('-0.5s', false, () {
+                    _applySubtitleDelay(_subDelaySec - 0.5);
+                    setSheet(() {});
+                  }),
+                  chip(
+                    '${_subDelaySec >= 0 ? "+" : ""}${_subDelaySec.toStringAsFixed(1)}s',
+                    _subDelaySec == 0,
+                    () {
+                      _applySubtitleDelay(0);
+                      setSheet(() {});
+                    },
+                  ),
+                  chip('+0.5s', false, () {
+                    _applySubtitleDelay(_subDelaySec + 0.5);
+                    setSheet(() {});
+                  }),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  chip('Pequeño', _subScale < 0.9, () {
+                    _applySubtitleStyle(scale: 0.85);
+                    setSheet(() {});
+                  }),
+                  chip('Normal', _subScale >= 0.9 && _subScale <= 1.15, () {
+                    _applySubtitleStyle(scale: 1.0);
+                    setSheet(() {});
+                  }),
+                  chip('Grande', _subScale > 1.15, () {
+                    _applySubtitleStyle(scale: 1.3);
+                    setSheet(() {});
+                  }),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  chip('Blanco', _subColor == Colors.white, () {
+                    _applySubtitleStyle(color: Colors.white);
+                    setSheet(() {});
+                  }),
+                  chip('Amarillo', _subColor == const Color(0xFFFFE066), () {
+                    _applySubtitleStyle(color: const Color(0xFFFFE066));
+                    setSheet(() {});
+                  }),
+                  chip('Cian', _subColor == const Color(0xFF7DD3FC), () {
+                    _applySubtitleStyle(color: const Color(0xFF7DD3FC));
+                    setSheet(() {});
+                  }),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
     ];
 
     showModalBottomSheet<void>(
@@ -490,7 +608,7 @@ extension _PlayerSheetsUi on _PlayerScreenState {
       builder: (ctx) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -516,6 +634,128 @@ extension _PlayerSheetsUi on _PlayerScreenState {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openExternalSubtitlesSheet() async {
+    final item = widget.vodItem;
+    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final queryTitle = item?.title ?? _activeTitle;
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.carbonSurface,
+      builder: (ctx) => SafeArea(
+        child: FutureBuilder<List<ExternalSubtitleEntry>>(
+          future: ExternalSubtitleService.instance.search(
+            title: queryTitle,
+            year: item?.year ?? '',
+            isSeries: _hasEpisodes || (item?.isSeries ?? false),
+            seasonNumber: ep?.seasonNumber ?? 1,
+            episodeNumber: ep?.episodeNumber ?? 1,
+            language: 'es',
+          ),
+          builder: (ctx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const SizedBox(
+                height: 180,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: Colors.white),
+                      SizedBox(height: 12),
+                      Text(
+                        'Buscando subtítulos en Español...',
+                        style: TextStyle(color: Colors.white70, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            final results = snap.data ?? const [];
+            if (results.isEmpty) {
+              return const SizedBox(
+                height: 160,
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(20),
+                    child: Text(
+                      'No se encontraron subtítulos externos para este título.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                  ),
+                ),
+              );
+            }
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: Text(
+                      'Subtítulos en línea (Español)',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      itemCount: results.length,
+                      itemBuilder: (_, idx) {
+                        final entry = results[idx];
+                        return _sheetRow(
+                          active: false,
+                          leading: const Icon(
+                            Icons.subtitles_rounded,
+                            color: Color(0xFF38BDF8),
+                            size: 20,
+                          ),
+                          title: Text(
+                            entry.label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                          ),
+                          onTap: () async {
+                            Navigator.pop(ctx);
+                            _showHudToast('Descargando subtítulo...');
+                            final path = await ExternalSubtitleService.instance
+                                .downloadToTempFile(entry);
+                            if (!mounted) return;
+                            if (path != null) {
+                              await _player.setSubtitleTrack(
+                                SubtitleTrack.uri(path),
+                              );
+                              _showHudToast('Subtítulo cargado: ${entry.language}');
+                            } else {
+                              _showHudToast('No se pudo cargar ese subtítulo');
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import 'profile_service.dart';
 import 'stream_validator.dart';
 
 /// Puntaje de salud por serie/título (inspirado en arquitectura Source Health Scoring).
@@ -120,11 +121,23 @@ class SeriesHealthService {
     return (providerBase * 0.4 + empirical * 0.6 + latencyBonus).clamp(0.0, 1.0);
   }
 
-  /// Filtra títulos rotos conocidos (series o películas) y prioriza sanos.
+  /// Limpia títulos mal traducidos o con prefijos en escritura no-latina pegados
+  /// por el scraper (delegado a [VodItem.sanitizeTitle]).
+  static String sanitizeVodTitle(String raw) => VodItem.sanitizeTitle(raw);
+
+  /// Filtra títulos rotos conocidos (series o películas), aplica Modo Niños si
+  /// está activo, sanea títulos corruptos y prioriza títulos sanos.
   List<VodItem> filterAndRankItems(List<VodItem> items) {
     if (items.isEmpty) return items;
-    final clean = items.where((it) => !isKnownBroken(it.title)).toList();
-    final pool = clean.isNotEmpty ? clean : List<VodItem>.of(items);
+    final allowed = ProfileService.instance.isKidsMode
+        ? items.where(ProfileService.instance.isVodAllowed).toList()
+        : items;
+    if (allowed.isEmpty) return const [];
+    final clean = allowed.where((it) => !isKnownBroken(it.title)).toList();
+    final pool = (clean.isNotEmpty ? clean : List<VodItem>.of(allowed)).map((it) {
+      final cleanTitle = sanitizeVodTitle(it.title);
+      return cleanTitle == it.title ? it : it.copyWith(title: cleanTitle);
+    }).toList();
     // Orden estable: solo promovemos/relegamos si hay historial real registrado
     pool.sort((a, b) => healthScore(b).compareTo(healthScore(a)));
     return pool;

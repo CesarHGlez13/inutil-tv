@@ -77,10 +77,10 @@ void main() {
 
       expect(src.contains("import 'services/liquid_nav_metrics.dart';"), isTrue,
           reason: 'main.dart debe importar las métricas compartidas');
-      expect(src.contains('bottom: liquidNavTopOffset(context)'), isTrue,
-          reason: 'el FAB debe anclarse con liquidNavTopOffset(context)');
+      expect(src.contains('kLiquidNavHeight'), isTrue,
+          reason: 'la barra flotante debe usar la constante kLiquidNavHeight');
       expect(src.contains('liquidNavBottomInset(context)'), isTrue,
-          reason: 'el SafeArea de la barra debe usar la misma fórmula');
+          reason: 'la barra debe usar la misma fórmula de margen inferior');
       expect(
           src.contains('EdgeInsets.fromLTRB(14, 0, 14, bottomInset > 0 ? 6 : 12)'),
           isFalse,

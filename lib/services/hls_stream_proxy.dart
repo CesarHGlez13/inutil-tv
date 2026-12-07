@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
 import 'network_config_service.dart';
+import 'signed_stream_url_service.dart';
 import 'stream_validator.dart';
 import 'tv_mode_service.dart';
 import 'vault_crypto.dart';
@@ -146,9 +147,15 @@ class HlsStreamProxy {
       unawaited(_warmHlsStartup(session));
     }
 
+    final rawLocalUrl = 'http://127.0.0.1:$_port/s/$id/master.m3u8';
+    final signedLocalUrl = SignedStreamUrlService.instance.signUrl(
+      rawLocalUrl,
+      ttl: const Duration(hours: 4),
+      scope: id,
+    );
     return ProxyRegistration(
       sessionId: id,
-      localUrl: 'http://127.0.0.1:$_port/s/$id/master.m3u8',
+      localUrl: signedLocalUrl,
       isMp4: false,
     );
   }
@@ -202,9 +209,15 @@ class HlsStreamProxy {
 
     final safeExt =
         RegExp(r'^[a-z0-9]{1,5}$').hasMatch(extension) ? extension : 'mp4';
+    final rawLocalUrl = 'http://127.0.0.1:$_port/m/$id/video.$safeExt';
+    final signedLocalUrl = SignedStreamUrlService.instance.signUrl(
+      rawLocalUrl,
+      ttl: const Duration(hours: 4),
+      scope: id,
+    );
     return ProxyRegistration(
       sessionId: id,
-      localUrl: 'http://127.0.0.1:$_port/m/$id/video.$safeExt',
+      localUrl: signedLocalUrl,
       isMp4: true,
     );
   }
@@ -527,6 +540,15 @@ class HlsStreamProxy {
       session.lastAccessedAt = DateTime.now();
 
       if (kind == 'm' && session.isMp4) {
+        if (!SignedStreamUrlService.instance.verifyUri(
+          req.uri,
+          scope: sessionId,
+        )) {
+          req.response
+            ..statusCode = HttpStatus.forbidden
+            ..close();
+          return;
+        }
         await _serveMp4(req, session);
         return;
       }
@@ -534,6 +556,15 @@ class HlsStreamProxy {
       if (kind == 's' && !session.isMp4) {
         final action = segs[2];
         if (action == 'master.m3u8') {
+          if (!SignedStreamUrlService.instance.verifyUri(
+            req.uri,
+            scope: sessionId,
+          )) {
+            req.response
+              ..statusCode = HttpStatus.forbidden
+              ..close();
+            return;
+          }
           await _serveMasterPlaylist(req, session);
           return;
         }

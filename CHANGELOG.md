@@ -1,5 +1,26 @@
 # Changelog — Inutix TV
 
+## 3.3.74 — 2026-12-07
+- **Decoraciones de temporada siempre visibles:** Incorpora el motor vectorial de 17 temas estacionales de Inutix (nieve en diciembre, Año Nuevo, Día de Muertos, Fiestas Patrias y más) en la pantalla de Inicio y acceso, ahora funcionando también en teléfonos Xiaomi/HyperOS, Samsung o Motorola con animaciones del sistema desactivadas (`0x`), con interruptor dedicado en Ajustes → Apariencia.
+- **Seguridad reforzada (actualización obligatoria):** Integra verificación de integridad oficial de la aplicación, fijación TLS/SPKI para proteger la comunicación con el servidor, renovación automática de sesiones y controles reforzados de licencia con compatibilidad total en Smart TV y TV Boxes.
+- **Portadas HD 1200 px e Inutix Media Vault:** Mejora la nitidez y velocidad de carga de pósters en películas y series mediante caché colaborativa compartida en segundo plano.
+
+## 3.3.73 — 2026-12-06
+- **Guardado colaborativo Inutix Media Vault:** Inutix TV ahora consume y contribuye al catálogo compartido de portadas HD y videos. Al abrir una película o serie, si el catálogo compartido tiene una portada en alta resolución (hasta 1200 px) se usa como imagen principal; y cuando el catálogo aún no la tiene, la app aporta en segundo plano la fuente oficial que ya resolvió (tráiler y póster) para enriquecerla para toda la familia, sin gastar datos ni bloquear la reproducción.
+- **Portadas HD más nítidas:** las imágenes se descargan directo del servidor compartido con caché optimizada, abriendo los detalles más rápido y con menor consumo.
+
+## 3.3.72 — 2026-12-06
+- **Barra flotante Liquid Glass idéntica a Inutix Music en móvil:** Ahora utiliza exactamente el mismo cristal óptico con refracción en vivo, brillo curvo sin borde gris plano, gota de selección con proporciones exactas, iconos de 25 dp y colapso suave al desplazarte.
+- **Audio en Español Latino y catálogo siempre al día:** Mantiene todas las mejoras de audio en Español Latino limpio sin subtítulos empalmados, Perfiles y Modo Niños con PIN, Subtítulos externos, Tráilers, Guía de TV en vivo y botón «Recargar catálogo y servidores» en Ajustes.
+
+## 3.3.71 — 2026-12-05
+- **Nueva barra de navegación flotante Liquid Glass en móvil:** Ahora comparte exactamente el mismo diseño, tamaño, transparencia y animaciones fluidas de Inutix Music, contrayéndose suavemente al desplazarte para dejar más espacio a tu contenido.
+- **Audio en Español Latino garantizado en películas, series y anime:** Prioriza automáticamente el audio limpio en Español Latino y evita subtítulos encimados o duplicados sobre el video.
+- **Perfiles, Modo Niños y Control Parental:** Crea perfiles familiares, activa el Modo Niños para filtrar contenido infantil y protégelo con un PIN de 4 dígitos respaldado en tu cuenta.
+- **Subtítulos externos, Tráilers y Guía de TV en vivo:** Busca subtítulos adicionales con ajuste de tamaño, color y desfase en tiempo real, reproduce tráilers antes de ver y consulta el programa actual y el siguiente en TV en Vivo con botón de «Último canal».
+- **Picture-in-Picture y Smart TV más nítida:** Sigue viendo en ventana flotante en tu celular, controla la reproducción desde los controles del sistema y disfruta portadas en alta definición en Smart TV.
+- **Catálogo siempre al día desde Ajustes:** Nuevo botón «Recargar catálogo y servidores» para recibir nuevos canales y mejoras de reproducción al instante sin tener que reinstalar la app.
+
 ## 3.3.70 — 2026-12-03
 - **Salas de Cine con amigos:** Crea una sala desde cualquier película o serie con un código corto y disfrútenla sincronizada entre celular y Smart TV, con reacciones en pantalla y chat rápido.
 - **Modo VPN Inutix para redes restringidas:** Actívalo con un solo toque en Ajustes cuando el Wi-Fi del trabajo, escuela u hotel bloquee el catálogo o el video, sin instalar apps externas ni afectar el resto de tu teléfono.

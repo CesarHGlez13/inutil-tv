@@ -504,6 +504,11 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
   /// Banner minimalista de cambio de canal en Smart TV (sin iconos; se oculta solo).
   Widget _buildMinimalTvLiveBanner() {
     final chNum = '${_channelIndex + 1}'.padLeft(3, '0');
+    final curCh = _hasChannels && _channelIndex < widget.channelList!.length
+        ? widget.channelList![_channelIndex]
+        : null;
+    final epg = curCh != null ? EpgService.instance.guideFor(curCh) : null;
+    final now = DateTime.now();
     return Positioned(
       left: 0,
       right: 0,
@@ -604,6 +609,38 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
                         ],
                       ],
                     ),
+                    if (epg?.current != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Ahora: ${epg!.current!.title} (${epg.current!.remainingMinutesAt(now)} min)'
+                              '${epg.next != null ? '  ·  Siguiente: ${epg.next!.title}' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: LinearProgressIndicator(
+                          value: epg.current!.progressAt(now),
+                          minHeight: 3,
+                          backgroundColor: Colors.white.withValues(alpha: 0.16),
+                          valueColor: const AlwaysStoppedAnimation<Color>(
+                            Color(0xFF38BDF8),
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     Text(
                       '$_activeSubtitle  ·  ▲▼ Cambiar canal  ·  OK Guía  ·  ▶ Ajuste  ·  Atrás Salir',
@@ -1005,6 +1042,35 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
                   },
                 ),
                 if (!isTv) ...[
+                  _iconCircle(
+                    icon: Icons.picture_in_picture_alt_rounded,
+                    tooltip: 'Ventana flotante (PiP)',
+                    onTap: () async {
+                      final ok = await DeviceControlService.enterPipMode();
+                      if (!ok) {
+                        _showHudToast('PiP no disponible en este dispositivo');
+                      }
+                    },
+                  ),
+                  if (_activePlayables.isNotEmpty &&
+                      _current < _activePlayables.length &&
+                      _activePlayables[_current].url.startsWith('http'))
+                    _iconCircle(
+                      icon: Icons.cast_rounded,
+                      tooltip: 'Enviar a Cast / DLNA externo',
+                      onTap: () async {
+                        final url = _activePlayables[_current].url;
+                        final ok = await DeviceControlService.castExternalVideo(
+                          url,
+                          title: _activeTitle,
+                        );
+                        if (!ok) {
+                          _showHudToast(
+                            'Instala Web Video Caster o VLC para Cast/DLNA',
+                          );
+                        }
+                      },
+                    ),
                   _iconCircle(
                     icon: Icons.lock_outline_rounded,
                     tooltip: 'Bloquear pantalla',

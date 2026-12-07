@@ -107,6 +107,22 @@ extension _TvScreenChannelList on _TvScreenState {
                           ),
                         ),
                       ),
+                    if (ch != null &&
+                        EpgService.instance.previousChannelId(ch.id) != null)
+                      IconButton(
+                        icon: const Icon(
+                          Icons.history_rounded,
+                          color: Colors.white,
+                          size: 21,
+                        ),
+                        tooltip: 'Último canal',
+                        onPressed: _recallLastChannel,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                      ),
                     if (!TvModeService.of(context) && ch != null)
                       ListenableBuilder(
                         listenable: TvRemoteService.instance,
@@ -179,6 +195,8 @@ extension _TvScreenChannelList on _TvScreenState {
     final border = AppColors.cardBorderFor(context);
     final headingColor = AppColors.contentHeadingFor(context);
     final subColor = AppColors.contentSubtitleFor(context);
+    final epg = EpgService.instance.guideFor(ch);
+    final now = DateTime.now();
 
     return TvFocusable(
       key: ValueKey('ch_${ch.id}'),
@@ -257,14 +275,38 @@ extension _TvScreenChannelList on _TvScreenState {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    ch.sources.length > 1
-                        ? '${ch.group} · ${ch.sources.length} señales'
-                        : ch.group,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: subColor, fontSize: 10.5),
-                  ),
+                  if (epg.current != null) ...[
+                    Text(
+                      'Ahora: ${epg.current!.title} · ${epg.current!.remainingMinutesAt(now)}m',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isCurrent
+                            ? accent.withValues(alpha: 0.92)
+                            : headingColor.withValues(alpha: 0.78),
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        value: epg.current!.progressAt(now),
+                        minHeight: 2.5,
+                        backgroundColor: subColor.withValues(alpha: 0.18),
+                        valueColor: AlwaysStoppedAnimation<Color>(accent),
+                      ),
+                    ),
+                  ] else
+                    Text(
+                      ch.sources.length > 1
+                          ? '${ch.group} · ${ch.sources.length} señales'
+                          : ch.group,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: subColor, fontSize: 10.5),
+                    ),
                 ],
               ),
             ),

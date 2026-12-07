@@ -288,9 +288,9 @@ class _PosterCardState extends State<PosterCard> {
               FastArtwork(
                 url: item.poster,
                 tier: ArtworkTier.poster,
-                // En TV Box de 2 GB RAM decodificar a 260px ahorra ~73% de VRAM
-                // por póster manteniendo nitidez total en tarjetas de 128–150dp.
-                cacheWidth: isTv ? 260 : 340,
+                // En TV 1080p/4K las tarjetas escalan a ~1.06x al enfocarse:
+                // 420px garantiza nitidez superior sin disparar VRAM en TV Box 2 GB.
+                cacheWidth: isTv ? 420 : 340,
                 fit: BoxFit.cover,
                 placeholder: placeholderCanvas,
                 errorWidget: errorCanvas,

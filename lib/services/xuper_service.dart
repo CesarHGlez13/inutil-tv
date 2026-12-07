@@ -13,6 +13,7 @@ import 'live_tv_sync_service.dart';
 import 'my_list_service.dart';
 import 'pelisflix_service.dart';
 import 'remote_catalog_service.dart';
+import 'remote_providers_config.dart';
 import 'series_health_service.dart';
 import 'serieskao_service.dart';
 import 'stream_validator.dart';
@@ -249,13 +250,17 @@ class XuperService extends ChangeNotifier {
     }
   }
 
-  /// Fuerza recarga de estrenos, series, anime y respaldos de TV desde la red,
-  /// refrescando y rotando las recomendaciones personalizadas al estilo Music.
+  /// Fuerza recarga de estrenos, series, anime, reglas remotas VOD (`vodOverrides`
+  /// y `hostHeaderRules`) y canales de TV desde la red, limpiando cachés viejas
+  /// de servidores para aplicar correcciones sin reinstalar la app.
   Future<void> refreshLiveCatalog({bool forceShuffle = false}) async {
     if (forceShuffle) {
       TvTasteProfileService.instance.bumpSession(persist: true);
     }
+    VodCatalogService().clearResolutionCaches();
     await Future.wait([
+      RemoteProvidersConfig.instance.loadAndRefresh(force: true),
+      RemoteCatalogService.instance.loadAndRefreshVodHealth(force: true),
       _refreshLiveCatalogInBackground(forceShuffle: forceShuffle),
       _syncLiveTvInBackground(forceRefresh: true),
     ]);
@@ -765,7 +770,10 @@ class XuperService extends ChangeNotifier {
       if (selected.length >= 6) break;
       if (seen.add(it.id)) selected.add(it);
     }
-    final result = selected.take(6).toList();
+    final result = selected.take(6).map((it) {
+      final clean = VodItem.sanitizeTitle(it.title);
+      return clean == it.title ? it : it.copyWith(title: clean);
+    }).toList();
     _featuredCache[seed] = result;
     return result;
   }

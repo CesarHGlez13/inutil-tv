@@ -1019,9 +1019,9 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
                   overflow: TextOverflow.ellipsis,
                   style: appTabTitleStyle(context).copyWith(fontSize: 20),
                 ),
-                if (ch != null)
+                if (ch != null) ...[
                   Text(
-                    '${ch.group}${_detectedQuality.isNotEmpty ? ' · $_detectedQuality' : ''} · Pulsa OK de nuevo en el canal para pantalla completa',
+                    '${ch.group}${_detectedQuality.isNotEmpty ? ' · $_detectedQuality' : ''} · OK para pantalla completa',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1030,6 +1030,28 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
+                  Builder(
+                    builder: (_) {
+                      final guide = EpgService.instance.guideFor(ch);
+                      if (guide.current == null) return const SizedBox.shrink();
+                      final now = DateTime.now();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Ahora: ${guide.current!.title} (${guide.current!.remainingMinutesAt(now)} min)'
+                          '${guide.next != null ? '  ·  Siguiente: ${guide.next!.title}' : ''}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: headingColor.withValues(alpha: 0.88),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
                 const SizedBox(height: 14),
                 Wrap(
                   spacing: 10,

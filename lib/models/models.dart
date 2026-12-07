@@ -532,43 +532,93 @@ class VodItem {
         if (titleLogo.isNotEmpty) 'titleLogo': titleLogo,
       };
 
-  factory VodItem.fromJson(Map<String, dynamic> j) => VodItem(
-        id: j['id'] as String? ?? '',
-        title: j['title'] as String? ?? '',
-        poster: j['poster'] as String? ?? '',
-        backdrop: j['backdrop'] as String? ?? '',
-        overview: j['overview'] as String? ?? '',
-        year: j['year'] as String? ?? '',
-        genre: j['genre'] as String? ?? '',
-        rating: j['rating'] as String? ?? '8.0',
-        duration: j['duration'] as String? ?? '',
-        isSeries: j['isSeries'] as bool? ?? false,
-        isAnime: j['isAnime'] as bool? ?? false,
-        slug: j['slug'] as String? ?? '',
-        provider: j['provider'] as String? ?? '',
-        quality: j['quality'] as String? ?? '',
-        seasonCount: (j['seasonCount'] as num?)?.toInt() ?? 0,
-        episodeCount: (j['episodeCount'] as num?)?.toInt() ?? 0,
-        genrePath: j['genrePath'] as String? ?? '',
-        sources: (j['sources'] as List?)
-                ?.map((s) => StreamSource.fromJson(s as Map<String, dynamic>))
-                .toList() ??
-            const [],
-        episodes: (j['episodes'] as List?)
-                ?.map((e) => VodEpisode.fromJson(e as Map<String, dynamic>))
-                .toList() ??
-            const [],
-        seasonRefs: (j['seasonRefs'] as List?)
-                ?.map((r) => VodSeasonRef.fromJson(r as Map<String, dynamic>))
-                .toList() ??
-            const [],
-        highlightStills: (j['highlightStills'] as List?)
-                ?.map((e) => '$e')
-                .where((e) => e.isNotEmpty)
-                .toList() ??
-            const [],
-        titleLogo: j['titleLogo'] as String? ?? '',
-      );
+  static const Map<String, String> _knownBadTitles = {
+    'extraño al revés': 'Stranger Things',
+    'extrano al reves': 'Stranger Things',
+    'cosas más extrañas': 'Stranger Things',
+    'cosas mas extranas': 'Stranger Things',
+    'rompiendo mal': 'Breaking Bad',
+    'el último de nosotros': 'The Last of Us',
+    'el ultimo de nosotros': 'The Last of Us',
+    'los muertos vivientes': 'The Walking Dead',
+    'chicos malos': 'Bad Boys',
+  };
+
+  /// Normaliza títulos mal traducidos por scrapers y elimina prefijos en
+  /// escrituras no-latinas pegados al título (ej. `"الكمينAl Kameen"` -> `"Al Kameen"`).
+  static String sanitizeTitle(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return s;
+    final fixed = _knownBadTitles[s.toLowerCase()];
+    if (fixed != null) return fixed;
+    final strippedPrefix = s
+        .replaceFirst(
+          RegExp(
+            r'^[\u0600-\u06FF\u0590-\u05FF\u0400-\u04FF\u4E00-\u9FFF\s·\-:]+(?=[A-Za-zÁÉÍÓÚáéíóúñÑ])',
+          ),
+          '',
+        )
+        .trim();
+    if (strippedPrefix.length >= 3) s = strippedPrefix;
+    return s;
+  }
+
+  /// Devuelve `true` solo si [backdrop] es una imagen horizontal distinta al
+  /// póster vertical (detectando incluso URLs TMDB que solo cambian `/w500/` a `/w780/`).
+  bool get hasRealBackdrop {
+    if (backdrop.trim().isEmpty) return false;
+    if (poster.trim().isEmpty) return true;
+    final bFile = backdrop.split('?').first.split('/').last.toLowerCase();
+    final pFile = poster.split('?').first.split('/').last.toLowerCase();
+    return bFile.isNotEmpty && bFile != pFile;
+  }
+
+  factory VodItem.fromJson(Map<String, dynamic> j) {
+    final poster = j['poster'] as String? ?? '';
+    var backdrop = j['backdrop'] as String? ?? '';
+    if (poster.isNotEmpty && backdrop.isNotEmpty) {
+      final bFile = backdrop.split('?').first.split('/').last.toLowerCase();
+      final pFile = poster.split('?').first.split('/').last.toLowerCase();
+      if (bFile == pFile) backdrop = '';
+    }
+    return VodItem(
+      id: j['id'] as String? ?? '',
+      title: sanitizeTitle(j['title'] as String? ?? ''),
+      poster: poster,
+      backdrop: backdrop,
+      overview: j['overview'] as String? ?? '',
+      year: j['year'] as String? ?? '',
+      genre: j['genre'] as String? ?? '',
+      rating: j['rating'] as String? ?? '8.0',
+      duration: j['duration'] as String? ?? '',
+      isSeries: j['isSeries'] as bool? ?? false,
+      isAnime: j['isAnime'] as bool? ?? false,
+      slug: j['slug'] as String? ?? '',
+      provider: j['provider'] as String? ?? '',
+      quality: j['quality'] as String? ?? '',
+      seasonCount: (j['seasonCount'] as num?)?.toInt() ?? 0,
+      episodeCount: (j['episodeCount'] as num?)?.toInt() ?? 0,
+      genrePath: j['genrePath'] as String? ?? '',
+      sources: (j['sources'] as List?)
+              ?.map((s) => StreamSource.fromJson(s as Map<String, dynamic>))
+              .toList() ??
+          const [],
+      episodes: (j['episodes'] as List?)
+              ?.map((e) => VodEpisode.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          const [],
+      seasonRefs: (j['seasonRefs'] as List?)
+              ?.map((r) => VodSeasonRef.fromJson(r as Map<String, dynamic>))
+              .toList() ??
+          const [],
+      highlightStills: (j['highlightStills'] as List?)
+              ?.map((e) => '$e')
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const [],
+      titleLogo: j['titleLogo'] as String? ?? '',
+    );
+  }
 
   VodItem copyWith({
     String? id,

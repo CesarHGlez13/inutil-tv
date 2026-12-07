@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/remote_providers_config.dart';
 import '../services/tv_mode_service.dart';
 
 import '../models/models.dart';
 import '../services/artwork_cache_service.dart';
+import '../services/media_vault/media_vault_bridge.dart';
 import '../services/play_target.dart';
 import '../services/title_logo_service.dart';
 import '../services/tv_remote_service.dart';
@@ -45,6 +49,9 @@ class HeroCarousel extends StatefulWidget {
 class _HeroCarouselState extends State<HeroCarousel>
     with SingleTickerProviderStateMixin {
   static const _autoMs = 8000;
+  static final Map<String, String> _resolvedBackdrops = {};
+  static final Map<String, String> _resolvedTitles = {};
+  static final Set<String> _tmdbAttempted = {};
 
   late final PageController _pageController;
   late final AnimationController _kenBurns;
@@ -85,7 +92,9 @@ class _HeroCarouselState extends State<HeroCarousel>
   void _prefetchSlides() {
     if (widget.featured.isEmpty) return;
     final urls = widget.featured
-        .map((v) => v.backdrop.isNotEmpty ? v.backdrop : v.poster)
+        .map((v) => _effectiveBackdrop(v).isNotEmpty
+            ? _effectiveBackdrop(v)
+            : v.poster)
         .where((u) => u.isNotEmpty);
     unawaited(
       ArtworkCacheService.instance.prefetchUrls(
@@ -95,6 +104,85 @@ class _HeroCarouselState extends State<HeroCarousel>
         limit: 6,
       ),
     );
+    // Enriquecer en segundo plano los slides del Hero sin backdrop horizontal real
+    // usando nuestro proxy TMDB (`meta.inutix.com/tmdb`) -> backdrop 16:9 w1280 + título es-MX.
+    unawaited(_enrichHeroSlidesFromTmdb());
+  }
+
+  String _effectiveBackdrop(VodItem item) {
+    final cached = _resolvedBackdrops[item.id];
+    if (cached != null && cached.isNotEmpty) return cached;
+    return item.hasRealBackdrop ? item.backdrop : '';
+  }
+
+  String _effectiveTitle(VodItem item) {
+    final cached = _resolvedTitles[item.id];
+    if (cached != null && cached.isNotEmpty) return cached;
+    return VodItem.sanitizeTitle(item.title);
+  }
+
+  Future<void> _enrichHeroSlidesFromTmdb() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final base = '${RemoteProvidersConfig.instance.metaBaseUrl}/tmdb';
+    final candidates = widget.featured.take(6).where((item) {
+      if (_tmdbAttempted.contains(item.id)) return false;
+      return !item.hasRealBackdrop;
+    }).toList();
+    if (candidates.isEmpty) return;
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      for (final item in candidates) {
+        if (!mounted) return;
+        _tmdbAttempted.add(item.id);
+        final clean = TitleLogoService.cleanTitle(VodItem.sanitizeTitle(item.title));
+        if (clean.length < 2) continue;
+        final endpoint = item.isSeries ? 'search/tv' : 'search/movie';
+        final yearParam = item.year.trim().length == 4
+            ? (item.isSeries
+                ? '&first_air_date_year=${item.year.trim()}'
+                : '&year=${item.year.trim()}')
+            : '';
+        try {
+          final uri = Uri.parse(
+            '$base/$endpoint?query=${Uri.encodeQueryComponent(clean)}&language=es-MX$yearParam',
+          );
+          final req = await client.getUrl(uri);
+          req.headers.set('Accept', 'application/json');
+          final res = await req.close();
+          if (res.statusCode != 200) {
+            await res.drain<void>();
+            continue;
+          }
+          final body = await res.transform(utf8.decoder).join();
+          final decoded = jsonDecode(body);
+          final results = decoded is Map ? decoded['results'] : null;
+          if (results is! List || results.isEmpty) continue;
+          final hit = results.first;
+          if (hit is! Map) continue;
+          final bp = (hit['backdrop_path'] ?? '').toString().trim();
+          final officialName =
+              (hit[item.isSeries ? 'name' : 'title'] ?? '').toString().trim();
+          var changed = false;
+          if (bp.startsWith('/')) {
+            _resolvedBackdrops[item.id] = 'https://image.tmdb.org/t/p/w1280$bp';
+            changed = true;
+          }
+          if (officialName.isNotEmpty &&
+              officialName.toLowerCase() != item.title.toLowerCase()) {
+            _resolvedTitles[item.id] = VodItem.sanitizeTitle(officialName);
+            changed = true;
+          }
+          // Fuente oficial resuelta (TMDB): dispara en background el consumo
+          // del Inutix Media Vault (portada HD principal) y, si el Vault
+          // confirma miss, la contribución colaborativa fire-and-forget.
+          InutixMediaVaultBridge.instance.onOfficialTmdbResolve(item);
+          if (changed && mounted) setState(() {});
+        } catch (_) {}
+      }
+    } finally {
+      client.close(force: true);
+    }
   }
 
   void _startTimer() {
@@ -262,7 +350,8 @@ class _HeroCarouselState extends State<HeroCarousel>
     double carouselHeight,
   ) {
     final item = widget.featured[_currentIndex % widget.featured.length];
-    final image = item.backdrop.isNotEmpty ? item.backdrop : item.poster;
+    final realBackdrop = _effectiveBackdrop(item);
+    final displayTitle = _effectiveTitle(item);
 
     return Focus(
       onFocusChange: (hasFocus) {
@@ -310,24 +399,27 @@ class _HeroCarouselState extends State<HeroCarousel>
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        if (image.isNotEmpty)
+                        if (realBackdrop.isNotEmpty)
                           RepaintBoundary(
                             child: FastArtwork(
-                              url: image,
+                              url: realBackdrop,
                               tier: ArtworkTier.backdrop,
-                              // 720px ahorra ~55% VRAM en TV Box de 2 GB con nitidez HD
-                              cacheWidth: 720,
+                              // 1280px nativo HD para TV 1080p/4K sin borrosidad
+                              cacheWidth: 1280,
                               fit: BoxFit.cover,
-                              placeholder: _buildDegradado(title: item.title),
-                              errorWidget: _buildFallback(
-                                portada:
-                                    item.poster == image ? '' : item.poster,
-                                title: item.title,
+                              alignment: const Alignment(0, -0.25),
+                              placeholder: _buildDegradado(title: displayTitle),
+                              errorWidget: _buildTvPosterStage(
+                                posterUrl: item.poster,
+                                title: displayTitle,
                               ),
                             ),
                           )
                         else
-                          _buildFallback(portada: item.poster, title: item.title),
+                          _buildTvPosterStage(
+                            posterUrl: item.poster,
+                            title: displayTitle,
+                          ),
 
                         // Degradado cinematográfico de alto contraste
                         DecoratedBox(
@@ -447,7 +539,7 @@ class _HeroCarouselState extends State<HeroCarousel>
                                         fit: BoxFit.contain,
                                         alignment: Alignment.centerLeft,
                                         errorWidget: Text(
-                                          item.title,
+                                          displayTitle,
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
@@ -462,7 +554,7 @@ class _HeroCarouselState extends State<HeroCarousel>
                                     );
                                   }
                                   return Text(
-                                    item.title,
+                                    displayTitle,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
@@ -691,19 +783,23 @@ class _HeroCarouselState extends State<HeroCarousel>
                   onTap: () => _prevSlide(fromTv: true),
                   borderRadius: BorderRadius.circular(20),
                   focusColor: accent,
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.25),
+                  builder: (_, focused, __) => AnimatedOpacity(
+                    duration: const Duration(milliseconds: 160),
+                    opacity: focused ? 0.95 : 0.0,
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.3),
+                        ),
                       ),
-                    ),
-                    child: const Icon(
-                      Icons.chevron_left_rounded,
-                      color: Colors.white,
-                      size: 26,
+                      child: const Icon(
+                        Icons.chevron_left_rounded,
+                        color: Colors.white,
+                        size: 26,
+                      ),
                     ),
                   ),
                 ),
@@ -733,19 +829,23 @@ class _HeroCarouselState extends State<HeroCarousel>
                   onTap: () => _nextSlide(fromTv: true),
                   borderRadius: BorderRadius.circular(20),
                   focusColor: accent,
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.25),
+                  builder: (_, focused, __) => AnimatedOpacity(
+                    duration: const Duration(milliseconds: 160),
+                    opacity: focused ? 0.95 : 0.0,
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.3),
+                        ),
                       ),
-                    ),
-                    child: const Icon(
-                      Icons.chevron_right_rounded,
-                      color: Colors.white,
-                      size: 26,
+                      child: const Icon(
+                        Icons.chevron_right_rounded,
+                        color: Colors.white,
+                        size: 26,
+                      ),
                     ),
                   ),
                 ),
@@ -757,6 +857,52 @@ class _HeroCarouselState extends State<HeroCarousel>
     ),
   );
 }
+
+  /// Escenario editorial sin zoom 3× para títulos que solo tienen póster vertical 2:3:
+  /// muestra fondo cromático oscuro + el póster vertical nítido completo a la derecha.
+  Widget _buildTvPosterStage({
+    required String posterUrl,
+    required String title,
+  }) {
+    final tint = DynamicPosterCanvas.accentForTitle(title);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color.alphaBlend(tint.withValues(alpha: 0.30), const Color(0xFF0A0C12)),
+                const Color(0xFF070709),
+              ],
+            ),
+          ),
+        ),
+        if (posterUrl.isNotEmpty)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(0, 14, 28, 14),
+              child: AspectRatio(
+                aspectRatio: 2 / 3,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: FastArtwork(
+                    url: posterUrl,
+                    tier: ArtworkTier.poster,
+                    cacheWidth: 500,
+                    fit: BoxFit.cover,
+                    placeholder: _buildDegradado(title: title),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 
   /// Experiencia Móvil / Tablet: carrusel con gestos táctiles fluidos mediante PageView.
   Widget _buildMobileHero(
@@ -788,7 +934,9 @@ class _HeroCarouselState extends State<HeroCarousel>
   }
 
   Widget _buildHeroSlide(BuildContext context, VodItem item, int index) {
-    final image = item.backdrop.isNotEmpty ? item.backdrop : item.poster;
+    final realBackdrop = _effectiveBackdrop(item);
+    final image = realBackdrop.isNotEmpty ? realBackdrop : item.poster;
+    final displayTitle = _effectiveTitle(item);
     final isActive = index == _currentIndex;
     final accent = AppColors.accentFor(context);
 
@@ -844,12 +992,15 @@ class _HeroCarouselState extends State<HeroCarousel>
                     child: FastArtwork(
                       url: image,
                       tier: ArtworkTier.backdrop,
-                      cacheWidth: 860,
+                      cacheWidth: 960,
                       fit: BoxFit.cover,
-                      placeholder: _buildDegradado(title: item.title),
+                      alignment: realBackdrop.isNotEmpty
+                          ? const Alignment(0, -0.2)
+                          : Alignment.topCenter,
+                      placeholder: _buildDegradado(title: displayTitle),
                       errorWidget: _buildFallback(
                         portada: item.poster == image ? '' : item.poster,
-                        title: item.title,
+                        title: displayTitle,
                       ),
                     ),
                   )
@@ -976,7 +1127,7 @@ class _HeroCarouselState extends State<HeroCarousel>
                                 fit: BoxFit.contain,
                                 alignment: Alignment.centerLeft,
                                 errorWidget: Text(
-                                  item.title,
+                                  displayTitle,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -991,7 +1142,7 @@ class _HeroCarouselState extends State<HeroCarousel>
                             );
                           }
                           return Text(
-                            item.title,
+                            displayTitle,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

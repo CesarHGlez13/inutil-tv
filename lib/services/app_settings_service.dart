@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/inutix_seasonal_theme.dart';
 import 'inutil_cloud_backup_service.dart';
 
 /// Preferencias reales y persistentes del motor de video y apariencia de InútilTV.
@@ -26,6 +27,7 @@ class AppSettingsService extends ChangeNotifier {
   static const _kShapeStyle = 'inutiltv_appearance_shape_style_v1';
   static const _kPreferredAudio = 'inutiltv_preferred_audio_lang_v1';
   static const _kAudioNormalize = 'inutiltv_audio_normalize_v1';
+  static const _kSeasonalDecorations = 'inutiltv_seasonal_decorations_v1';
 
   bool _loaded = false;
   bool _hwAcceleration = true;
@@ -33,6 +35,7 @@ class AppSettingsService extends ChangeNotifier {
   bool _autoNextEpisode = true;
   bool _preloadNextEpisode = true;
   bool _audioNormalize = false;
+  bool _seasonalDecorationsEnabled = true;
   int _skipIntroSeconds = 85;
   String _preferredAudioLang = 'auto';
 
@@ -51,6 +54,10 @@ class AppSettingsService extends ChangeNotifier {
   bool get autoNextEpisode => _autoNextEpisode;
   bool get preloadNextEpisode => _preloadNextEpisode;
   bool get audioNormalize => _audioNormalize;
+  bool get seasonalDecorationsEnabled => _seasonalDecorationsEnabled;
+  SeasonalEffectMode get seasonalEffectMode => _seasonalDecorationsEnabled
+      ? SeasonalEffectMode.auto
+      : SeasonalEffectMode.off;
   int get skipIntroSeconds => _skipIntroSeconds;
 
   /// Preferencia de idioma/audio para VOD: `auto` | `latino` | `sub` | `espanol`.
@@ -74,6 +81,7 @@ class AppSettingsService extends ChangeNotifier {
       _autoNextEpisode = sp.getBool(_kAutoNext) ?? true;
       _preloadNextEpisode = sp.getBool(_kPreloadNext) ?? true;
       _audioNormalize = sp.getBool(_kAudioNormalize) ?? false;
+      _seasonalDecorationsEnabled = sp.getBool(_kSeasonalDecorations) ?? true;
       _skipIntroSeconds = (sp.getInt(_kSkipIntroSec) ?? 85).clamp(30, 150);
       _accent = AppAccent.fromCode(sp.getString(_kAccent));
       _surfaceMode = SurfaceBackgroundMode.fromCode(sp.getString(_kSurfaceMode));
@@ -166,6 +174,17 @@ class AppSettingsService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_kShapeStyle, value.code);
+      InutilTvCloudBackupService.instance.schedulePush();
+    } catch (_) {}
+  }
+
+  Future<void> setSeasonalDecorationsEnabled(bool value) async {
+    if (_seasonalDecorationsEnabled == value) return;
+    _seasonalDecorationsEnabled = value;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool(_kSeasonalDecorations, value);
       InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
   }

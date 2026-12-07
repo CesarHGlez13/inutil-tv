@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../constants/app_info.dart';
 import '../models/models.dart';
+import '../services/app_settings_service.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/my_list_service.dart';
@@ -19,6 +21,7 @@ import '../services/xuper_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
+import '../theme/inutix_seasonal_theme.dart';
 import '../widgets/content_rail.dart';
 import '../widgets/continue_watching_rail.dart';
 import '../widgets/fast_artwork.dart';
@@ -83,7 +86,8 @@ class _HomeTabState extends State<HomeTab> {
   ];
 
   String _greetingText() {
-    final hour = DateTime.now().hour;
+    final now = DateTime.now();
+    final hour = now.hour;
     final prefix = hour < 12
         ? 'Buenos días'
         : (hour < 19 ? 'Buenas tardes' : 'Buenas noches');
@@ -92,6 +96,18 @@ class _HomeTabState extends State<HomeTab> {
     final firstName = rawName.isNotEmpty
         ? rawName.split(' ').first
         : (user?.email.split('@').first ?? '');
+    if (AppSettingsService.instance.seasonalDecorationsEnabled) {
+      final isSpanish = !PlatformDispatcher.instance.locale.languageCode
+          .toLowerCase()
+          .startsWith('en');
+      final seasonal = resolveSeasonalGreeting(
+        now: now,
+        countryCode: detectDeviceCountryCode(),
+        spanish: isSpanish,
+        firstName: firstName.isNotEmpty ? firstName : null,
+      );
+      if (seasonal != null) return seasonal;
+    }
     return firstName.isNotEmpty ? '$prefix, $firstName' : prefix;
   }
 
@@ -168,6 +184,7 @@ class _HomeTabState extends State<HomeTab> {
         _myList,
         _vault,
         TvTasteProfileService.instance,
+        AppSettingsService.instance,
       ]),
       builder: (context, _) {
         final liveMovies = _service.getLiveMovies();
@@ -256,11 +273,17 @@ class _HomeTabState extends State<HomeTab> {
           }
         }
 
-        return RefreshIndicator(
-          color: accent,
-          backgroundColor: AppColors.elevatedSurfaceFor(context),
-          onRefresh: () => _refreshHomeData(shuffle: true),
-          child: ListView(
+        final activeSeasonalTheme = resolveActiveSeasonalTheme(
+          AppSettingsService.instance.seasonalEffectMode,
+        );
+
+        return Stack(
+          children: [
+            RefreshIndicator(
+              color: accent,
+              backgroundColor: AppColors.elevatedSurfaceFor(context),
+              onRefresh: () => _refreshHomeData(shuffle: true),
+              child: ListView(
             controller: _homeScrollController,
             cacheExtent: TvModeService.instance.isTv ? 320 : 700,
             padding: const EdgeInsets.only(top: 10, bottom: 112),
@@ -599,6 +622,23 @@ class _HomeTabState extends State<HomeTab> {
               ),
             ],
           ),
+        ),
+            if (activeSeasonalTheme != ActiveSeasonalTheme.none)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 175,
+                child: IgnorePointer(
+                  child: InutixSeasonalOverlay(
+                    key: const ValueKey('home-seasonal-header-overlay'),
+                    theme: activeSeasonalTheme,
+                    variant: SeasonalSurfaceVariant.homeHeader,
+                    enabled: widget.isTabActive && _heroInView,
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,8 +15,11 @@ import 'screens/search_screen.dart';
 import 'screens/series_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/tv_screen.dart';
+import 'services/app_integrity_service.dart';
 import 'services/app_settings_service.dart';
 import 'services/artwork_cache_service.dart';
+import 'services/epg_service.dart';
+import 'services/error_telemetry_service.dart';
 import 'services/firebase_auth_service.dart';
 import 'services/firebase_config.dart';
 import 'services/inutil_cloud_backup_service.dart';
@@ -24,6 +28,7 @@ import 'services/liquid_nav_metrics.dart';
 import 'services/my_list_service.dart';
 import 'services/network_config_service.dart';
 import 'services/offline_vault_service.dart';
+import 'services/profile_service.dart';
 import 'services/remote_catalog_service.dart';
 import 'services/remote_providers_config.dart';
 import 'services/tv_mode_service.dart';
@@ -35,22 +40,24 @@ import 'services/xuper_service.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_ui.dart';
 import 'theme/inutil_icons.dart';
-import 'widgets/glass_surface.dart';
 import 'widgets/inutil_auth_gate.dart';
 import 'widgets/liquid_glass_nav_bar.dart';
 import 'widgets/inutil_onboarding_tour.dart';
 import 'widgets/inutil_support_popup.dart';
 import 'widgets/inutil_update_gate.dart';
+import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/tv_focusable.dart';
 import 'widgets/tv_remote_sheet.dart';
 import 'widgets/watch_party_sheet.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorTelemetryService.instance.installGlobalHandlers();
   // Red tolerante a restricciones (Modo VPN integrado, DNS seguro y proxy).
   // Debe quedar lista antes de la primera petición para que el catálogo inicial
   // ya salga cifrado si el usuario dejó el Modo VPN encendido.
   NetworkConfigService.instance.installGlobalOverride();
+  unawaited(AppIntegrityService.instance.verify());
   try {
     await NetworkConfigService.instance
         .load()
@@ -77,6 +84,8 @@ Future<void> main() async {
     unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
     unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
     unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
+    unawaited(ProfileService.instance.load());
+    unawaited(EpgService.instance.loadRecentChannels());
   });
   runApp(const InutilTvApp());
 }
@@ -178,6 +187,12 @@ class _MainScaffoldState extends State<MainScaffold> {
   int _liveTvCategoryRequestSeq = 0;
   final Set<int> _mountedTabs = {0};
   bool _tvRailFocused = false;
+  bool _liquidCollapsed = false;
+  final BackdropKey _liquidGlassChromeBackdropKey = BackdropKey();
+  final ValueNotifier<bool> _liquidGlassChromeMoving = ValueNotifier<bool>(
+    false,
+  );
+  Timer? _liquidGlassMotionTimer;
   final FocusNode _tvContentContainerNode = FocusNode(
     debugLabel: 'tv_content_area',
     canRequestFocus: false,
@@ -203,6 +218,9 @@ class _MainScaffoldState extends State<MainScaffold> {
     AppSettingsService.instance.load();
     MyListService.instance.load();
     XuperService().initialize();
+    if (!TvModeService.instance.isTv) {
+      unawaited(LiquidGlassSurface.warmUp());
+    }
     TvRemoteService.instance.registerTvLaunchHandler(_handleRemoteTvLaunch);
     TvRemoteService.instance
         .registerSystemNavigationHandler(_handleRemoteNavigation);
@@ -224,6 +242,8 @@ class _MainScaffoldState extends State<MainScaffold> {
   @override
   void dispose() {
     _promoPopupTimer?.cancel();
+    _liquidGlassMotionTimer?.cancel();
+    _liquidGlassChromeMoving.dispose();
     _tvContentContainerNode.dispose();
     _tvRailContainerNode.dispose();
     TvRemoteService.instance.registerTvLaunchHandler(null);
@@ -605,24 +625,10 @@ class _MainScaffoldState extends State<MainScaffold> {
             appBar: isImmersive ? null : _buildEditorialHeader(context),
             body: Stack(
               children: [
-                tabsStack,
-                if (!isImmersive)
-                  Positioned(
-                    right: 18,
-                    // Solo se muestra el acceso flotante de control remoto cuando
-                    // la Smart TV está realmente en línea; cuando está desconectada
-                    // el botón del header basta y no tapa pósters del catálogo.
-                    bottom: liquidNavTopOffset(context),
-                    child: ListenableBuilder(
-                      listenable: TvRemoteService.instance,
-                      builder: (context, _) {
-                        if (!TvRemoteService.instance.isTvOnline) {
-                          return const SizedBox.shrink();
-                        }
-                        return _buildFloatingRemoteFab(context);
-                      },
-                    ),
-                  ),
+                NotificationListener<ScrollNotification>(
+                  onNotification: _handleMobileScroll,
+                  child: tabsStack,
+                ),
                 if (!isImmersive)
                   Positioned(
                     left: 0,
@@ -703,7 +709,7 @@ class _MainScaffoldState extends State<MainScaffold> {
             ),
           ),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 10),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final showLabels = constraints.maxWidth >= 135;
@@ -712,7 +718,7 @@ class _MainScaffoldState extends State<MainScaffold> {
               children: [
                 // Marca Inutix TV
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 2, 4, 18),
+                  padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
                   child: Row(
                     mainAxisAlignment: showLabels
                         ? MainAxisAlignment.start
@@ -780,9 +786,9 @@ class _MainScaffoldState extends State<MainScaffold> {
                   subColor: subColor,
                   onTap: _openSearch,
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 2),
 
-                // Secciones principales
+                // Secciones principales (todas visibles en 1080p sin scroll oculto)
                 Expanded(
                   child: SingleChildScrollView(
                     child: Column(
@@ -807,14 +813,14 @@ class _MainScaffoldState extends State<MainScaffold> {
                               }
                             },
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 2),
                         ],
                       ],
                     ),
                   ),
                 ),
 
-                Divider(color: AppColors.dividerFor(context), height: 18),
+                Divider(color: AppColors.dividerFor(context), height: 10),
 
                 // Descargas (en TV Box solo se muestra si ya existen descargas previas)
                 ListenableBuilder(
@@ -869,6 +875,31 @@ class _MainScaffoldState extends State<MainScaffold> {
                   },
                 ),
 
+                // Perfiles y Modo Niños (PIN parental)
+                ListenableBuilder(
+                  listenable: ProfileService.instance,
+                  builder: (context, _) {
+                    final prof = ProfileService.instance.activeProfile;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: _tvRailItem(
+                        context,
+                        label: prof.isKids ? 'Niños' : prof.name,
+                        glyph: InutilGlyph.profile,
+                        iconData: prof.isKids
+                            ? Icons.child_care_rounded
+                            : Icons.account_circle_outlined,
+                        selected: prof.isKids,
+                        expanded: showLabels,
+                        accent: prof.isKids ? const Color(0xFF18C75A) : accent,
+                        headingColor: headingColor,
+                        subColor: subColor,
+                        onTap: () => ProfileSwitcherSheet.show(context),
+                      ),
+                    );
+                  },
+                ),
+
                 // Ajustes
                 _tvRailItem(
                   context,
@@ -916,23 +947,23 @@ class _MainScaffoldState extends State<MainScaffold> {
                 : Colors.transparent);
         final fg = (focused || selected) ? accent : subColor;
         return Container(
-          height: 52,
-          padding: EdgeInsets.symmetric(horizontal: expanded ? 14 : 0),
+          height: 42,
+          padding: EdgeInsets.symmetric(horizontal: expanded ? 12 : 0),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Row(
             mainAxisAlignment:
                 expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
             children: [
               if (iconData != null)
-                Icon(iconData, size: 23, color: fg)
+                Icon(iconData, size: 20, color: fg)
               else
                 InutilIcon(glyph,
-                    size: 23, color: fg, filled: selected || focused),
+                    size: 20, color: fg, filled: selected || focused),
               if (expanded) ...[
-                const SizedBox(width: 14),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     label,
@@ -940,7 +971,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: (focused || selected) ? headingColor : subColor,
-                      fontSize: 16.5,
+                      fontSize: 15.0,
                       fontWeight: (focused || selected)
                           ? FontWeight.w800
                           : FontWeight.w600,
@@ -967,8 +998,8 @@ class _MainScaffoldState extends State<MainScaffold> {
       child: SafeArea(
         bottom: false,
         child: Container(
-          height: 60,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          height: 58,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: theme.scaffoldBackgroundColor,
             border: Border(
@@ -980,57 +1011,65 @@ class _MainScaffoldState extends State<MainScaffold> {
           ),
           child: Row(
             children: [
-              if (_navIndex == 0)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(7),
-                      child: Image.asset(
-                        'assets/logo.png',
-                        width: 28,
-                        height: 28,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              Expanded(
+                child: _navIndex == 0
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(7),
+                            child: Image.asset(
+                              'assets/logo.png',
+                              width: 26,
+                              height: 26,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) =>
+                                  const SizedBox.shrink(),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Inutix',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: appTabTitleStyle(context).copyWith(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.8,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.accentFor(context),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'TV',
+                              style: TextStyle(
+                                color: AppColors.onAccentFor(context),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Text(
+                        currentTab.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: appTabTitleStyle(context).copyWith(fontSize: 21),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Inutix',
-                      style: appTabTitleStyle(context).copyWith(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.9,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6.5,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.accentFor(context),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Text(
-                        'TV',
-                        style: TextStyle(
-                          color: AppColors.onAccentFor(context),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                    ),
-                  ],
-                )
-              else
-                Text(
-                  currentTab.title,
-                  style: appTabTitleStyle(context),
-                ),
-              const Spacer(),
+              ),
+              const SizedBox(width: 8),
               // Botón Mi Smart TV / Vincular por QR / Control remoto
               ListenableBuilder(
                 listenable: TvRemoteService.instance,
@@ -1047,18 +1086,18 @@ class _MainScaffoldState extends State<MainScaffold> {
                         onTap: () => TvRemoteSheet.show(context),
                         child: InutilIcon(
                           InutilGlyph.liveTv,
-                          size: 20,
+                          size: 18,
                           color:
                               online ? const Color(0xFF18C75A) : headingColor,
                         ),
                       ),
                       if (online)
                         Positioned(
-                          top: 2,
-                          right: 2,
+                          top: 1,
+                          right: 1,
                           child: Container(
-                            width: 9,
-                            height: 9,
+                            width: 8,
+                            height: 8,
                             decoration: BoxDecoration(
                               color: const Color(0xFF18C75A),
                               shape: BoxShape.circle,
@@ -1073,7 +1112,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                   );
                 },
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 5),
               ListenableBuilder(
                 listenable: OfflineVaultService.instance,
                 builder: (context, _) {
@@ -1091,7 +1130,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                         onTap: _openDownloads,
                         child: InutilIcon(
                           InutilGlyph.download,
-                          size: 20,
+                          size: 18,
                           color: isActive
                               ? AppColors.accentFor(context)
                               : headingColor,
@@ -1103,7 +1142,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                           right: -2,
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
+                              horizontal: 4.5,
                               vertical: 1.5,
                             ),
                             decoration: BoxDecoration(
@@ -1118,7 +1157,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                                 color: isActive
                                     ? AppColors.onAccentFor(context)
                                     : Colors.black,
-                                fontSize: 9.5,
+                                fontSize: 9,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -1128,7 +1167,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                   );
                 },
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 5),
               ListenableBuilder(
                 listenable: WatchPartyService.instance,
                 builder: (context, _) {
@@ -1145,7 +1184,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                         onTap: () => WatchPartySheet.show(context),
                         child: Icon(
                           Icons.groups_rounded,
-                          size: 21,
+                          size: 19,
                           color: active
                               ? AppColors.accentFor(context)
                               : headingColor,
@@ -1156,8 +1195,8 @@ class _MainScaffoldState extends State<MainScaffold> {
                           top: -1,
                           right: -1,
                           child: Container(
-                            width: 9,
-                            height: 9,
+                            width: 8,
+                            height: 8,
                             decoration: const BoxDecoration(
                               color: Color(0xFF18C75A),
                               shape: BoxShape.circle,
@@ -1168,14 +1207,54 @@ class _MainScaffoldState extends State<MainScaffold> {
                   );
                 },
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 5),
+              ListenableBuilder(
+                listenable: ProfileService.instance,
+                builder: (context, _) {
+                  final prof = ProfileService.instance.activeProfile;
+                  final kids = prof.isKids;
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      _headerActionButton(
+                        context,
+                        tooltip: kids
+                            ? 'Modo Niños activo (toca para cambiar perfil)'
+                            : 'Perfil: ${prof.name}',
+                        onTap: () => ProfileSwitcherSheet.show(context),
+                        child: Icon(
+                          kids
+                              ? Icons.child_care_rounded
+                              : Icons.account_circle_outlined,
+                          size: 19,
+                          color: kids ? const Color(0xFF18C75A) : headingColor,
+                        ),
+                      ),
+                      if (kids)
+                        Positioned(
+                          top: -1,
+                          right: -1,
+                          child: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF18C75A),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(width: 5),
               _headerActionButton(
                 context,
                 tooltip: 'Ajustes y Cuenta',
                 onTap: _openSettings,
                 child: InutilIcon(
                   InutilGlyph.settings,
-                  size: 21,
+                  size: 19,
                   color: headingColor,
                 ),
               ),
@@ -1202,215 +1281,440 @@ class _MainScaffoldState extends State<MainScaffold> {
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: onTap,
-          child: SizedBox(width: 40, height: 40, child: Center(child: child)),
+          child: SizedBox(width: 36, height: 36, child: Center(child: child)),
         ),
       ),
     );
   }
 
-  /// Cápsula inferior flotante Liquid Glass + botón circular de Búsqueda
-  /// (misma silueta icónica que Inútil Music).
-  Widget _buildFloatingLiquidNav(BuildContext context) {
-    final accent = AppColors.accentFor(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final inactiveColor = isDark
-        ? Colors.white.withValues(alpha: 0.52)
-        : Colors.black.withValues(alpha: 0.52);
-
-    return SafeArea(
-      top: false,
-      // `liquidNavBottomInset` es la única fuente de verdad del margen
-      // inferior: el FAB del control remoto se ancla con la misma fórmula.
-      minimum: EdgeInsets.fromLTRB(
-        kLiquidNavSideMargin,
-        0,
-        kLiquidNavSideMargin,
-        liquidNavBottomInset(context),
-      ),
-      child: Row(
-        children: [
-          // Cápsula principal con las 5 secciones + gota óptica Liquid Glass
-          Expanded(
-            child: GlassSurface(
-              borderRadius: BorderRadius.circular(30),
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-              child: SizedBox(
-                height: 52,
-                child: LiquidGlassNavSelectionLayer(
-                  selectedOrdinal: _navIndex,
-                  itemCount: _tabs.length,
-                  useGlassMaterial: AppColors.surfaceBackgroundModeFor(context)
-                      .usesBackdrop,
-                  onOrdinalSelected: _selectTab,
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < _tabs.length; i++)
-                        Expanded(
-                          child: _navItem(
-                            context,
-                            label: _tabs[i].label,
-                            glyph: _tabs[i].glyph,
-                            selected: _navIndex == i,
-                            accent: accent,
-                            inactiveColor: inactiveColor,
-                            onTap: () => _selectTab(i),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // Botón circular flotante independiente de Búsqueda (dimensionado para
-          // dejar respirar los 5 labels de la cápsula Liquid Glass en 360px).
-          Tooltip(
-            message: 'Buscar',
-            child: TvFocusable(
-              onTap: () {
-                HapticFeedback.selectionClick();
-                _openSearch();
-              },
-              borderRadius: BorderRadius.circular(26),
-              child: GlassSurface(
-                borderRadius: BorderRadius.circular(26),
-                padding: EdgeInsets.zero,
-                child: SizedBox(
-                  width: 52,
-                  height: 52,
-                  child: Center(
-                    child: InutilIcon(
-                      InutilGlyph.search,
-                      size: 21,
-                      color: AppColors.contentHeadingFor(context),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+  bool _handleMobileScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollUpdateNotification) {
+      final delta = notification.scrollDelta ?? 0.0;
+      final pixels = notification.metrics.pixels;
+      if (delta.abs() > 0.5) {
+        if (!_liquidGlassChromeMoving.value) {
+          _liquidGlassChromeMoving.value = true;
+        }
+        _liquidGlassMotionTimer?.cancel();
+        _liquidGlassMotionTimer = Timer(const Duration(milliseconds: 180), () {
+          if (mounted && _liquidGlassChromeMoving.value) {
+            _liquidGlassChromeMoving.value = false;
+          }
+        });
+      }
+      if (pixels <= 16 || delta < -6) {
+        if (_liquidCollapsed) setState(() => _liquidCollapsed = false);
+      } else if (delta > 10 && pixels > 48) {
+        if (!_liquidCollapsed) setState(() => _liquidCollapsed = true);
+      }
+    }
+    return false;
   }
 
-  /// Botón circular flotante de Control Remoto Smart TV (FAB).
-  /// Permite abrir y cerrar el mando con un toque desde cualquier lugar del móvil.
-  Widget _buildFloatingRemoteFab(BuildContext context) {
-    return ListenableBuilder(
-      listenable: TvRemoteService.instance,
-      builder: (context, _) {
-        final online = TvRemoteService.instance.isTvOnline;
-        final playing = TvRemoteService.instance.tvState.isPlaying;
+  /// Cápsula inferior flotante Liquid Glass + botón circular de Búsqueda
+  /// usando exactamente el mismo motor `LiquidGlassSurface` de Inutix Music
+  /// (altura 64 dp, radio 34, blurSigma 8, chromeIntensity 1.16, chromeOpacity
+  /// 0.68, refracción GPU acotada sin borde plano, gota 1.22× con desborde
+  /// óptico y colapso suave a mini-cápsula circular al desplazarte).
+  Widget _buildFloatingLiquidNav(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = AppColors.accentFor(context);
+    final inactiveColor =
+        theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.72);
+    final surfaceMode = AppColors.surfaceBackgroundModeFor(context);
+    final useGlassMaterial = surfaceMode.isLiquidGlass;
+    final transparent = surfaceMode.usesBackdrop;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final transitionDuration =
+        disableAnimations ? Duration.zero : const Duration(milliseconds: 240);
+    final contentTransitionDuration = Duration(
+      milliseconds: math.min(200, transitionDuration.inMilliseconds),
+    );
+    const liquidHeight = kLiquidNavHeight; // 64 dp exactos como Inutix Music
+    final capsuleRadius = BorderRadius.circular(34);
+    final activeTab = _tabs[_navIndex];
 
-        return Tooltip(
-          message: TvRemoteSheet.isOpen
-              ? 'Cerrar control remoto'
-              : (online
-                  ? 'Abrir control remoto Smart TV'
-                  : 'Vincular Smart TV con QR'),
-          child: TvFocusable(
-            onTap: () => TvRemoteSheet.show(context),
-            borderRadius: BorderRadius.circular(28),
-            child: Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: const Color(0xFF131318).withValues(alpha: 0.90),
-                border: Border.all(
-                  color: online
-                      ? const Color(0xFF18C75A).withValues(alpha: 0.85)
-                      : Colors.white.withValues(alpha: 0.18),
-                  width: online ? 2.0 : 1.2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: online
-                        ? const Color(0xFF18C75A).withValues(alpha: 0.35)
-                        : Colors.black.withValues(alpha: 0.35),
-                    blurRadius: online ? 14 : 8,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Icon(
-                    Icons.settings_remote_rounded,
-                    size: 25,
-                    color: online ? const Color(0xFF18C75A) : Colors.white70,
-                  ),
-                  if (online)
-                    Positioned(
-                      top: 9,
-                      right: 9,
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: playing
-                              ? const Color(0xFF18C75A)
-                              : const Color(0xFF38BDF8),
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: (playing
-                                      ? const Color(0xFF18C75A)
-                                      : const Color(0xFF38BDF8))
-                                  .withValues(alpha: 0.85),
-                              blurRadius: 4,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+    final solidBase = isDark
+        ? AppColors.visualThemeFor(context).surfaceDark
+        : theme.colorScheme.surfaceContainerHigh;
+    final neutralDockFill = transparent
+        ? solidBase.withValues(alpha: isDark ? 0.78 : 0.84)
+        : solidBase;
+    final neutralDockBorder = isDark
+        ? Colors.white.withValues(alpha: transparent ? 0.12 : 0.09)
+        : Colors.black.withValues(alpha: 0.08);
+
+    final expandedNavItems = Row(
+      children: [
+        for (var i = 0; i < _tabs.length; i++)
+          Expanded(
+            child: _navItem(
+              context,
+              index: i,
+              label: _tabs[i].label,
+              glyph: _tabs[i].glyph,
+              selected: _navIndex == i,
+              accent: accent,
+              inactiveColor: inactiveColor,
+              onTap: () {
+                if (_liquidCollapsed) setState(() => _liquidCollapsed = false);
+                _selectTab(i);
+              },
             ),
           ),
-        );
+      ],
+    );
+
+    final mainContent = AnimatedSwitcher(
+      duration: contentTransitionDuration,
+      reverseDuration: contentTransitionDuration,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      layoutBuilder: (currentChild, previousChildren) => Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          ...previousChildren,
+          if (currentChild != null) currentChild,
+        ],
+      ),
+      child: _liquidCollapsed
+          ? LiquidGlassNavSelectionLayer(
+              key: const ValueKey('bottom-navigation-liquid-collapsed'),
+              selectedOrdinal: 0,
+              itemCount: 1,
+              useGlassMaterial: useGlassMaterial,
+              child: SizedBox.expand(
+                child: _navItem(
+                  context,
+                  index: _navIndex,
+                  label: activeTab.label,
+                  glyph: activeTab.glyph,
+                  selected: true,
+                  accent: accent,
+                  inactiveColor: inactiveColor,
+                  iconOnly: true,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _liquidCollapsed = false);
+                  },
+                ),
+              ),
+            )
+          : LiquidGlassNavSelectionLayer(
+              key: const ValueKey('bottom-navigation-liquid-expanded'),
+              selectedOrdinal: _navIndex,
+              itemCount: _tabs.length,
+              useGlassMaterial: useGlassMaterial,
+              onOrdinalSelected: (ordinal) {
+                if (_liquidCollapsed) setState(() => _liquidCollapsed = false);
+                _selectTab(ordinal);
+              },
+              child: expandedNavItems,
+            ),
+    );
+
+    // En modo Liquid Glass el fondo del contenido es 100% transparente (SIN
+    // borde plano gris): `LiquidGlassSurface` pinta el velo neutro, la
+    // refracción GPU y el brillo especular curvo idéntico a Inutix Music.
+    final mainGlassContent = DecoratedBox(
+      key: const ValueKey('bottom-navigation-surface'),
+      decoration: BoxDecoration(
+        color: useGlassMaterial ? Colors.transparent : neutralDockFill,
+        borderRadius: capsuleRadius,
+        border: useGlassMaterial
+            ? null
+            : Border.all(color: neutralDockBorder, width: 0.9),
+        boxShadow: useGlassMaterial
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.12),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+      ),
+      child: SizedBox(
+        key: const ValueKey('bottom-navigation-content'),
+        child: mainContent,
+      ),
+    );
+
+    final systemBottom = math.max(
+      MediaQuery.viewPaddingOf(context).bottom,
+      MediaQuery.paddingOf(context).bottom,
+    );
+    final bottomInset =
+        systemBottom > 0 ? liquidNavBottomInset(context) : 0.0;
+
+    final searchOrbContent = InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        if (_liquidCollapsed) {
+          setState(() => _liquidCollapsed = false);
+        }
+        _openSearch();
       },
+      customBorder: const CircleBorder(),
+      splashFactory: NoSplash.splashFactory,
+      child: Center(
+        child: InutilIcon(
+          InutilGlyph.search,
+          size: 26,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: AnimatedPadding(
+        duration: transitionDuration,
+        curve: Curves.easeOutCubic,
+        padding: _liquidCollapsed
+            ? const EdgeInsets.fromLTRB(
+                kLiquidNavSideMargin,
+                0,
+                kLiquidNavSideMargin,
+                8,
+              )
+            : const EdgeInsets.fromLTRB(
+                kLiquidNavSideMargin,
+                4,
+                kLiquidNavSideMargin,
+                4,
+              ),
+        child: SizedBox(
+          height: liquidHeight,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              const searchExtent = liquidHeight + 8;
+              final expandedMainWidth =
+                  math.max(0.0, constraints.maxWidth - searchExtent);
+              final collapsedMainWidth =
+                  math.min(liquidHeight, expandedMainWidth);
+              return TweenAnimationBuilder<double>(
+                tween: Tween<double>(end: _liquidCollapsed ? 0 : 1),
+                duration: transitionDuration,
+                curve: Curves.easeOutCubic,
+                child: mainGlassContent,
+                builder: (context, value, child) {
+                  final mainWidth = ui.lerpDouble(
+                    collapsedMainWidth,
+                    expandedMainWidth,
+                    value,
+                  )!;
+                  final rtl = Directionality.of(context) == TextDirection.rtl;
+                  final envelope =
+                      useGlassMaterial && theme.platform == TargetPlatform.android
+                          ? Rect.fromLTWH(
+                              rtl ? mainWidth - expandedMainWidth : 0,
+                              0,
+                              expandedMainWidth,
+                              liquidHeight,
+                            )
+                          : null;
+                  final Widget mainSurface = useGlassMaterial
+                      ? ValueListenableBuilder<bool>(
+                          valueListenable: _liquidGlassChromeMoving,
+                          child: child,
+                          builder: (context, moving, inner) =>
+                              LiquidGlassSurface(
+                            key: const ValueKey('bottom-navigation-glass'),
+                            borderRadius: capsuleRadius,
+                            blurSigma: 8,
+                            intensity: LiquidGlassSurface.chromeIntensity,
+                            materialOpacity: LiquidGlassSurface.chromeOpacity,
+                            backdropGroupKey: _liquidGlassChromeBackdropKey,
+                            backdropEnvelope: envelope,
+                            backdropMotion: moving,
+                            allowContentOverflow: true,
+                            child: inner!,
+                          ),
+                        )
+                      : ClipRRect(
+                          borderRadius: capsuleRadius,
+                          child: child!,
+                        );
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        width: mainWidth,
+                        child: mainSurface,
+                      ),
+                      const Spacer(),
+                      const SizedBox(width: 8),
+                      SizedBox.square(
+                        dimension: liquidHeight,
+                        child: Tooltip(
+                          message: 'Buscar',
+                          child: useGlassMaterial
+                              ? ValueListenableBuilder<bool>(
+                                  valueListenable: _liquidGlassChromeMoving,
+                                  child: DecoratedBox(
+                                    key: const ValueKey(
+                                      'bottom-navigation-search-surface',
+                                    ),
+                                    decoration: const BoxDecoration(
+                                      color: Colors.transparent,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: searchOrbContent,
+                                  ),
+                                  builder: (context, moving, inner) =>
+                                      LiquidGlassSurface(
+                                    key: const ValueKey(
+                                      'bottom-navigation-search-glass',
+                                    ),
+                                    borderRadius: BorderRadius.circular(
+                                      liquidHeight / 2,
+                                    ),
+                                    blurSigma: 8,
+                                    intensity:
+                                        LiquidGlassSurface.chromeIntensity,
+                                    materialOpacity:
+                                        LiquidGlassSurface.chromeOpacity,
+                                    backdropGroupKey:
+                                        _liquidGlassChromeBackdropKey,
+                                    backdropMotion: moving,
+                                    child: inner!,
+                                  ),
+                                )
+                              : DecoratedBox(
+                                  key: const ValueKey(
+                                    'bottom-navigation-search-surface',
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: neutralDockFill,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: neutralDockBorder,
+                                      width: 0.9,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: isDark ? 0.45 : 0.12,
+                                        ),
+                                        blurRadius: 16,
+                                        offset: const Offset(0, 6),
+                                      ),
+                                    ],
+                                  ),
+                                  child: searchOrbContent,
+                                ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ),
     );
   }
 
   Widget _navItem(
     BuildContext context, {
+    required int index,
     required String label,
     required InutilGlyph glyph,
     required bool selected,
     required Color accent,
     required Color inactiveColor,
     required VoidCallback onTap,
+    bool iconOnly = false,
   }) {
-    final fg = selected ? accent : inactiveColor;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 260);
 
-    return TvFocusable(
+    return InkWell(
+      key: ValueKey('bottom-navigation-item-$index'),
       onTap: onTap,
-      borderRadius: BorderRadius.circular(22),
-      focusScale: 1.02,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            InutilIcon(glyph, size: 20, color: fg, filled: selected),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: fg,
-                fontSize: 10,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                letterSpacing: -0.1,
+      borderRadius: iconOnly ? null : BorderRadius.circular(22),
+      customBorder: iconOnly ? const CircleBorder() : null,
+      splashFactory: NoSplash.splashFactory,
+      overlayColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.focused)) {
+          return accent.withValues(alpha: 0.12);
+        }
+        return Colors.transparent;
+      }),
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.25,
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey('bottom-navigation-selection-$index'),
+          tween: Tween<double>(end: selected ? 1 : 0),
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          builder: (context, value, _) {
+            final fg = Color.lerp(inactiveColor, accent, value)!;
+            if (iconOnly) {
+              return Center(
+                child: Transform.scale(
+                  scale: ui.lerpDouble(1, 1.12, value)!,
+                  child: InutilIcon(
+                    glyph,
+                    color: fg,
+                    size: 26,
+                    filled: selected,
+                  ),
+                ),
+              );
+            }
+            return Container(
+              margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+              alignment: Alignment.center,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Transform.scale(
+                    scale: ui.lerpDouble(1, 1.12, value)!,
+                    child: InutilIcon(
+                      glyph,
+                      color: fg,
+                      size: 25,
+                      filled: value > 0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                          color: fg,
+                          fontSize: 10.8,
+                          letterSpacing: 0.08,
+                          fontWeight: FontWeight.lerp(
+                            FontWeight.w500,
+                            FontWeight.w800,
+                            value,
+                          ),
+                        ),
+                  ),
+                  const SizedBox(height: 2),
+                  Container(
+                    width: ui.lerpDouble(0, 16, value)!,
+                    height: 2.5,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: value),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );

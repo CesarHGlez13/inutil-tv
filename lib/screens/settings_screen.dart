@@ -8,10 +8,12 @@ import '../services/inutil_cloud_backup_service.dart';
 import '../services/inutil_update_service.dart';
 import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';
+import '../services/profile_service.dart';
 import '../services/sleep_timer_service.dart';
 import '../services/tunnel_vpn_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../services/watch_history.dart';
+import '../services/xuper_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_ui.dart';
@@ -20,6 +22,7 @@ import '../widgets/inutil_sleep_timer_sheet.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../widgets/inutil_update_gate.dart';
+import '../widgets/profile_switcher_sheet.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/tv_remote_sheet.dart';
 import 'about_screen.dart';
@@ -51,6 +54,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   );
   String _searchQuery = '';
   bool _syncing = false;
+  bool _reloadingCatalog = false;
   bool _checkingOta = false;
   bool _checkingNetwork = false;
   bool _togglingRealVpn = false;
@@ -410,6 +414,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _reloadCatalogAndServers() async {
+    setState(() => _reloadingCatalog = true);
+    try {
+      await XuperService().refreshLiveCatalog(forceShuffle: true);
+    } finally {
+      if (mounted) {
+        setState(() => _reloadingCatalog = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Catálogo, canales y servidores VOD actualizados desde Inutix.',
+            ),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _changePasswordDialog() async {
     final passCtl = TextEditingController();
     final confirmCtl = TextEditingController();
@@ -584,6 +607,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _realVpn,
         SleepTimerService.instance,
         OfflineVaultService.instance,
+        ProfileService.instance,
       ]),
       builder: (context, _) {
         final user = _auth.currentUser;
@@ -596,11 +620,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final showApariencia = _matchesSettings(
           'apariencia color acento estilo fondo carbon original negro puro oled '
           'forma tarjetas organico editorial estudio superficies barra flotante '
-          'liquid glass tema oscuro claro pantalla smart tv celular',
+          'liquid glass tema oscuro claro pantalla smart tv celular '
+          'decoraciones temporada festivos navidad efectos',
         );
         final showCuenta = _matchesSettings(
-          'cuenta seguridad perfil respaldo nube restaurar contraseña qr '
-          'vincular smart tv control remoto sesion wrapped resumen',
+          'cuenta seguridad perfil perfiles niños parental pin respaldo nube '
+          'restaurar contraseña qr vincular smart tv control remoto sesion wrapped resumen',
         );
         final showReproduccion = _matchesSettings(
           'reproduccion video fluida aceleracion hardware nivelacion dialogos '
@@ -1032,6 +1057,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         },
                       ),
                     ],
+                    const SizedBox(height: 14),
+                    Divider(color: AppColors.dividerFor(context), height: 1),
+                    const SizedBox(height: 10),
+                    TvFocusable(
+                      key: const ValueKey('settings-seasonal-decorations-toggle'),
+                      onTap: () => _settings.setSeasonalDecorationsEnabled(
+                        !_settings.seasonalDecorationsEnabled,
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 2,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Decoraciones de temporada',
+                                    style: appListCardTitleStyle(context),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Efectos atmosféricos y saludos automáticos en fechas festivas',
+                                    style: TextStyle(
+                                      color: subColor,
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            ExcludeFocus(
+                              child: Switch(
+                                value: _settings.seasonalDecorationsEnabled,
+                                activeThumbColor: accent,
+                                onChanged: (v) =>
+                                    _settings.setSeasonalDecorationsEnabled(v),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1049,6 +1122,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     _actionRow(
                       context,
+                      glyph: InutilGlyph.profile,
+                      title: 'Perfiles y Control Parental',
+                      subtitle: ProfileService.instance.isKidsMode
+                          ? 'Modo Niños activo · ${ProfileService.instance.hasPin ? "PIN de 4 dígitos activo" : "sin PIN"}'
+                          : 'Perfil actual: ${ProfileService.instance.activeProfile.name} (${ProfileService.instance.profiles.length} perfiles)',
+                      onTap: () => ProfileSwitcherSheet.show(context),
+                    ),
+                    Divider(color: AppColors.dividerFor(context), height: 1),
+                    _actionRow(
+                      context,
                       glyph: InutilGlyph.refresh,
                       title: 'Sincronizar licencia',
                       subtitle: 'Actualiza tu vigencia desde tu cuenta Inutix',
@@ -1062,6 +1145,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             )
                           : null,
                       onTap: _syncing ? null : _syncLicenseNow,
+                    ),
+                    Divider(color: AppColors.dividerFor(context), height: 1),
+                    _actionRow(
+                      context,
+                      glyph: InutilGlyph.refresh,
+                      title: 'Recargar catálogo y servidores',
+                      subtitle:
+                          'Actualiza canales, espejos y correcciones de audio sin reinstalar la app',
+                      trailing: _reloadingCatalog
+                          ? SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: accent,
+                              ),
+                            )
+                          : null,
+                      onTap: _reloadingCatalog ? null : _reloadCatalogAndServers,
                     ),
                     Divider(color: AppColors.dividerFor(context), height: 1),
                     _actionRow(

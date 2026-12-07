@@ -206,7 +206,7 @@ void main() {
       expect(auth.blockedReason, contains('Otro dispositivo'));
     });
 
-    test('Ventana de gracia offline de 72 horas', () async {
+    test('Ventana de gracia offline de 24 horas', () async {
       final future = DateTime.now().add(const Duration(days: 15));
       await seedSession(
         uid: 'uid_stale',
@@ -217,11 +217,11 @@ void main() {
       );
       await InutilAuthService.instance.initialize();
       InutilAuthService.instance.testSeedLicenseValidation(
-        DateTime.now().subtract(const Duration(hours: 73)),
+        DateTime.now().subtract(const Duration(hours: 25)),
       );
 
       expect(InutilAuthService.instance.canPlay, isFalse);
-      expect(InutilAuthService.instance.blockedReason, contains('72 horas'));
+      expect(InutilAuthService.instance.blockedReason, contains('24 horas'));
     });
 
     test('Purga claves legadas locales al inicializar', () async {

@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.70';
+  static const String appVersion = '3.3.74';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,14 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Decoraciones de temporada vectoriales (nieve navideña y 17 temas del calendario regional) visibles incluso en equipos Xiaomi/HyperOS con animaciones del sistema en 0x, con interruptor en Ajustes',
+    'Portadas HD de hasta 1200 px con carga más rápida gracias a Inutix Media Vault y caché compartida en segundo plano',
+    'Seguridad reforzada de cuentas y licencias: verificación oficial de la app, conexiones blindadas con pinning TLS y renovación automática de sesión sin interrumpir tu reproducción',
+    'Nueva barra de navegación flotante Liquid Glass en móvil, igual a Inutix Music en tamaño, brillo óptico y animaciones, que se contrae al desplazarte para darte más espacio en pantalla',
+    'Audio en Español Latino siempre prioritario en películas, series y anime, evitando subtítulos duplicados o empalmados sobre el video',
+    'Perfiles de familia, Modo Niños y Control Parental con PIN de 4 dígitos sincronizados en tu cuenta',
+    'Subtítulos externos con ajuste de tamaño, color y sincronización en vivo, tráilers oficiales y guía de programación en TV en Vivo con botón de Último canal',
+    'Modo Picture-in-Picture en celular, controles en notificación y pantalla de bloqueo, portadas más nítidas en Smart TV y botón en Ajustes para recargar el catálogo al instante',
     'Salas de Cine con amigos: crea una sala con código corto y disfruta películas o series sincronizadas entre celular y Smart TV con reacciones en pantalla',
     'Modo VPN Inutix para redes restringidas: actívalo con un toque en Ajustes cuando el Wi-Fi de oficina, escuela u hotel bloquee el catálogo o el video, sin afectar el resto de tu teléfono',
     'Omitir intro inteligente y Modo Noche: detecta mejor las intros y créditos para pasar al siguiente capítulo y nivela diálogos y explosiones para ver de noche',

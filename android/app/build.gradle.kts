@@ -82,4 +82,6 @@ dependencies {
     // Motor Chromium HTTP/3 (QUIC sobre UDP 443) para TunnelVpnService: permite
     // evadir proxies corporativos TCP que bloquean o interceptan HTTPS/WSS.
     implementation("org.chromium.net:cronet-embedded:143.7445.0")
+    // Atestación Play Integrity (Fase 2.4) con degradación elegante en cajas TV sin GMS.
+    implementation("com.google.android.play:integrity:1.4.0")
 }

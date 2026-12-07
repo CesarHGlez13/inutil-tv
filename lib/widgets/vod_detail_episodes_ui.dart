@@ -32,18 +32,18 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Container(
-      padding: EdgeInsets.fromLTRB(16, 12, 16, 12 + bottomInset),
+      padding: EdgeInsets.fromLTRB(16, 18, 16, 12 + bottomInset),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
           colors: [
             bg,
-            bg.withValues(alpha: 0.96),
-            bg.withValues(alpha: 0.85),
+            bg,
+            bg.withValues(alpha: 0.94),
             bg.withValues(alpha: 0.0),
           ],
-          stops: const [0.0, 0.45, 0.75, 1.0],
+          stops: const [0.0, 0.72, 0.88, 1.0],
         ),
       ),
       child: Row(
@@ -233,6 +233,22 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
               },
             ),
           _crunchyrollActionItem(
+            icon: Icons.ondemand_video_rounded,
+            label: 'Tráiler',
+            color: Colors.white,
+            onTap: () async {
+              final ok = await TrailerService.instance.openTrailer(item);
+              if (!ok && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('No se pudo abrir el tráiler en YouTube'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              }
+            },
+          ),
+          _crunchyrollActionItem(
             icon: Icons.groups_rounded,
             label: 'Sala',
             color: Colors.white,
@@ -240,16 +256,6 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
               context,
               initialItem: item,
               initialEpisode: _episodes.isNotEmpty ? _episodes.first : null,
-            ),
-          ),
-          _crunchyrollActionItem(
-            icon: Icons.share_rounded,
-            label: 'Compartir',
-            color: Colors.white,
-            onTap: () => StoryShareSheet.show(
-              context,
-              item: item,
-              subtitle: item.genre.isNotEmpty ? item.genre : null,
             ),
           ),
         ],
@@ -268,21 +274,24 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, color: color, size: 24),
               const SizedBox(height: 6),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: color.withValues(alpha: 0.9),
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: color.withValues(alpha: 0.9),
+                    fontSize: 11.2,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],

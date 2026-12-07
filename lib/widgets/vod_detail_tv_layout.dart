@@ -512,6 +512,63 @@ extension _VodDetailTvLayout on _VodDetailModalState {
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 12),
+                            // Botón Tráiler oficial TMDB/YouTube en Smart TV
+                            TvFocusable(
+                              ensureVisible: false,
+                              descendantsAreFocusable: false,
+                              descendantsAreTraversable: false,
+                              onTap: () async {
+                                final ok = await TrailerService.instance
+                                    .openTrailer(item);
+                                if (!ok && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'No se pudo abrir el tráiler en YouTube',
+                                      ),
+                                      duration: Duration(seconds: 2),
+                                    ),
+                                  );
+                                }
+                              },
+                              borderRadius: BorderRadius.circular(24),
+                              focusScale: 1.05,
+                              focusColor: accent,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.2),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.ondemand_video_rounded,
+                                      color: Colors.white,
+                                      size: 18,
+                                    ),
+                                    SizedBox(width: 6),
+                                    Text(
+                                      'Tráiler',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ],

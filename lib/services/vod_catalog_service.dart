@@ -10,6 +10,7 @@ import 'audio_language_priority.dart';
 import 'cuevana_poseidon_service.dart';
 import 'jkanime_service.dart';
 import 'pelisflix_service.dart';
+import 'remote_catalog_service.dart';
 import 'series_health_service.dart';
 import 'serieskao_service.dart';
 import 'stream_validator.dart';
@@ -865,12 +866,141 @@ class VodCatalogService {
     return verified;
   }
 
+  /// Limpia las cachés de resolución en memoria al recargar el catálogo remoto.
+  void clearResolutionCaches() {
+    _pelisflix.clearCache();
+  }
+
+  /// Resuelve TODAS las fuentes de reproducción válidas (con fallback automático
+  /// entre proveedores y soporte para hotfixes remotos `vodOverrides` /
+  /// `hostHeaderRules` servidos desde `meta.inutix.com` sin reinstalar APK).
   Future<List<StreamSource>> resolveAllPlaybackSources(
     VodItem item, [
     VodEpisode? episode,
     void Function(String status)? onStatus,
     String? preferredAudioLang,
   ]) async {
+    final desired = AudioLanguagePriority.resolveDesiredAudioLang(
+      activeSessionLang: preferredAudioLang,
+    );
+    final remoteOverride = RemoteCatalogService.instance.vodOverrideFor(
+      title: item.title,
+      slug: item.slug,
+      season: episode?.seasonNumber,
+      episode: episode?.episodeNumber,
+    );
+    final stripSubs = remoteOverride?.disableAutoSubtitles ?? false;
+
+    if (remoteOverride != null) {
+      final overrideSources = <StreamSource>[];
+      if (remoteOverride.pinnedSources.isNotEmpty) {
+        onStatus?.call('Aplicando servidor principal actualizado...');
+        overrideSources.addAll(remoteOverride.pinnedSources);
+      }
+      if (remoteOverride.preferredProvider.isNotEmpty) {
+        onStatus?.call('Cargando servidor principal...');
+        final targetSlug = remoteOverride.preferredSlug.isNotEmpty
+            ? remoteOverride.preferredSlug
+            : extractPlainMovieSlug(item.slug);
+        final prov = remoteOverride.preferredProvider;
+        if (prov == 'pelisflix') {
+          if (!item.isSeries) {
+            final pf = targetSlug.isNotEmpty
+                ? await _pelisflix.resolveAllStreamSources(
+                    targetSlug,
+                    onStatus: onStatus,
+                    preferredAudioLang: desired,
+                  )
+                : await _rescueMovieFromPelisflix(
+                    item,
+                    onStatus: onStatus,
+                    desiredLang: desired,
+                  );
+            overrideSources.addAll(pf);
+          } else if (episode != null && targetSlug.isNotEmpty) {
+            final epTarget = targetSlug.startsWith('http')
+                ? targetSlug
+                : '${PelisflixService.baseUrl}/episodio/$targetSlug-${episode.seasonNumber}x${episode.episodeNumber}/';
+            final pf = await _pelisflix.resolveAllStreamSources(
+              epTarget,
+              onStatus: onStatus,
+              preferredAudioLang: desired,
+            );
+            overrideSources.addAll(pf);
+          }
+        } else if (prov == 'poseidon') {
+          final posItem = targetSlug.isNotEmpty
+              ? item.copyWith(slug: targetSlug, provider: 'poseidon')
+              : item.copyWith(provider: 'poseidon');
+          final cp = await _poseidon.resolveAllStreamSources(
+            posItem,
+            episode: episode,
+            onStatus: onStatus,
+            preferredAudioLang: desired,
+          );
+          overrideSources.addAll(cp);
+        } else if (prov == 'serieskao' && episode != null) {
+          final sk = await _serieskao.resolveByTitleAndEpisode(
+            remoteOverride.preferredSlug.isNotEmpty
+                ? remoteOverride.preferredSlug
+                : item.title,
+            episode.seasonNumber,
+            episode.episodeNumber,
+            onStatus: onStatus,
+            preferredAudioLang: desired,
+          );
+          overrideSources.addAll(sk);
+        } else if (prov == 'jkanime' && episode != null) {
+          final jkSlug = targetSlug.isNotEmpty
+              ? targetSlug
+              : item.id.replaceAll('jk_', '');
+          if (jkSlug.isNotEmpty) {
+            final jk = await _jkanime.getEpisodeSources(
+              jkSlug,
+              episode.episodeNumber,
+              onStatus: onStatus,
+            );
+            overrideSources.addAll(jk);
+          }
+        } else if (prov == 'tioanime' && episode != null) {
+          final tioSlug = targetSlug.isNotEmpty ? targetSlug : item.title;
+          final tio = await _tioanime.resolveEpisodeFallback(
+            tioSlug,
+            episode.episodeNumber,
+            onStatus: onStatus,
+          );
+          overrideSources.addAll(tio);
+        }
+      }
+      if (overrideSources.isNotEmpty) {
+        return RemoteCatalogService.instance.applyRemoteRulesToSources(
+          AudioLanguagePriority.prioritizeSources(
+            overrideSources,
+            desiredLang: desired,
+          ),
+          stripAutoSubtitles: stripSubs,
+        );
+      }
+    }
+
+    final resolved = await _resolveAllPlaybackSourcesCore(
+      item,
+      episode: episode,
+      onStatus: onStatus,
+      preferredAudioLang: preferredAudioLang,
+    );
+    return RemoteCatalogService.instance.applyRemoteRulesToSources(
+      resolved,
+      stripAutoSubtitles: stripSubs,
+    );
+  }
+
+  Future<List<StreamSource>> _resolveAllPlaybackSourcesCore(
+    VodItem item, {
+    VodEpisode? episode,
+    void Function(String status)? onStatus,
+    String? preferredAudioLang,
+  }) async {
     await Future.wait([
       _health.load(),
       DeadStreamRegistry.instance.load(),
@@ -1175,7 +1305,7 @@ class VodCatalogService {
           cpSources,
           desiredLang: desired,
         );
-        if (hasPreferred || !item.isSeries || episode == null) {
+        if (hasPreferred) {
           if (item.isSeries) {
             _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
           }
@@ -1185,21 +1315,46 @@ class VodCatalogService {
           );
         }
 
-        // Poseidon solo encontró otro idioma (ej. Subtitulado): rescatar el
-        // idioma preferido desde SeriesKao antes de caer a inglés.
-        onStatus?.call(
-          'Buscando audio preferido para T${episode.seasonNumber}·E${episode.episodeNumber}...',
-        );
-        final skRescue = await _serieskao.resolveByTitleAndEpisode(
-          item.title,
-          episode.seasonNumber,
-          episode.episodeNumber,
-          onStatus: onStatus,
-          preferredAudioLang: desired,
-        );
-        _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
-        return _mergePrioritizedSources(
-          skRescue,
+        // Poseidon solo encontró otro idioma (ej. Inglés/CAM o Subtitulado):
+        // rescatar el idioma preferido (Latino) desde SeriesKao (series) o
+        // PelisFlix (películas) y ponerlo como servidor principal.
+        if (item.isSeries && episode != null) {
+          onStatus?.call(
+            'Buscando audio preferido para T${episode.seasonNumber}·E${episode.episodeNumber}...',
+          );
+          final skRescue = await _serieskao.resolveByTitleAndEpisode(
+            item.title,
+            episode.seasonNumber,
+            episode.episodeNumber,
+            onStatus: onStatus,
+            preferredAudioLang: desired,
+          );
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+          return _mergePrioritizedSources(
+            skRescue,
+            cpSources,
+            desiredLang: desired,
+          );
+        }
+
+        if (!item.isSeries) {
+          onStatus?.call('Buscando audio en Español Latino...');
+          final pfRescue = await _rescueMovieFromPelisflix(
+            item,
+            onStatus: onStatus,
+            desiredLang: desired,
+          );
+          if (pfRescue.isNotEmpty) {
+            _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+            return _mergePrioritizedSources(
+              pfRescue,
+              cpSources,
+              desiredLang: desired,
+            );
+          }
+        }
+
+        return AudioLanguagePriority.prioritizeSources(
           cpSources,
           desiredLang: desired,
         );
@@ -1225,30 +1380,27 @@ class VodCatalogService {
         return [];
       }
 
-      // Cross-provider failover para PELÍCULAS -> PelisFlix
+      // Cross-provider failover para PELÍCULAS -> PelisFlix (slug directo + búsqueda)
       if (!item.isSeries) {
         onStatus?.call('Buscando servidor alterno...');
-        final pfHits = await _pelisflix.search(item.title);
-        final match = _pickBestMatch(pfHits, item.title, isSeries: false);
-        if (match != null) {
-          final pfSources = await _pelisflix.resolveAllStreamSources(
-            match.slug,
-            onStatus: onStatus,
+        final pfSources = await _rescueMovieFromPelisflix(
+          item,
+          onStatus: onStatus,
+          desiredLang: desired,
+        );
+        if (pfSources.isNotEmpty) {
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+          return AudioLanguagePriority.prioritizeSources(
+            pfSources,
+            desiredLang: desired,
           );
-          if (pfSources.isNotEmpty) {
-            _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
-            return AudioLanguagePriority.prioritizeSources(
-              pfSources,
-              desiredLang: desired,
-            );
-          }
         }
       }
       _health.recordFailure(item.title);
       return [];
     }
 
-    // 5. PelisFlix -> si está caído, failover automático a SeriesKao (series) / PoseidonHD2!
+    // 5. PelisFlix -> si está caído o sin idioma preferido, failover automático a SeriesKao / PoseidonHD2!
     final targetUrl = (episode != null && episode.id.startsWith('http'))
         ? episode.id
         : (item.slug.isNotEmpty
@@ -1260,8 +1412,40 @@ class VodCatalogService {
     final pfSources = await _pelisflix.resolveAllStreamSources(
       targetUrl,
       onStatus: onStatus,
+      preferredAudioLang: desired,
     );
     if (pfSources.isNotEmpty) {
+      final hasPreferred = AudioLanguagePriority.hasDesiredLanguage(
+        pfSources,
+        desiredLang: desired,
+      );
+      if (hasPreferred || item.isSeries) {
+        _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+        return AudioLanguagePriority.prioritizeSources(
+          pfSources,
+          desiredLang: desired,
+        );
+      }
+      // Si PelisFlix solo encontró Subtitulado para esta película, intentar
+      // rescatar Español Latino desde PoseidonHD2 sin perder PelisFlix de respaldo.
+      onStatus?.call('Buscando audio en Español Latino...');
+      final cpHits = await _poseidon.search(item.title);
+      final match = _pickBestMatch(cpHits, item.title, isSeries: false);
+      if (match != null) {
+        final cpRescue = await _poseidon.resolveAllStreamSources(
+          match,
+          onStatus: onStatus,
+          preferredAudioLang: desired,
+        );
+        if (cpRescue.isNotEmpty) {
+          _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+          return _mergePrioritizedSources(
+            cpRescue,
+            pfSources,
+            desiredLang: desired,
+          );
+        }
+      }
       _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
       return AudioLanguagePriority.prioritizeSources(
         pfSources,
@@ -1414,25 +1598,83 @@ class VodCatalogService {
         }
       }
       if (item.provider != 'pelisflix') {
-        final pfHits = await _pelisflix.search(item.title);
-        final match = _pickBestMatch(pfHits, item.title, isSeries: false);
-        if (match != null) {
-          final pfRes = await _pelisflix.resolveAllStreamSources(
-            match.slug,
-            onStatus: onStatus,
+        final pfRes = await _rescueMovieFromPelisflix(
+          item,
+          onStatus: onStatus,
+          desiredLang: desired,
+        );
+        if (pfRes.isNotEmpty) {
+          return AudioLanguagePriority.prioritizeSources(
+            pfRes,
+            desiredLang: desired,
           );
-          if (pfRes.isNotEmpty) {
-            return AudioLanguagePriority.prioritizeSources(
-              pfRes,
-              desiredLang: desired,
-            );
-          }
         }
       }
     } catch (e) {
       debugPrint('[VodCatalog] resolveAlternativeProviderSources err: $e');
     }
     return const [];
+  }
+
+  /// Extrae el slug limpio de una película (ej. `movies/1400336/la-nueva-focker`
+  /// -> `la-nueva-focker`) para intentar resolución directa entre proveedores.
+  @visibleForTesting
+  static String extractPlainMovieSlug(String rawSlug) {
+    final clean = rawSlug.trim();
+    if (clean.isEmpty) return '';
+    final segments = clean
+        .split('/')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.isEmpty) return '';
+    final last = segments.last.split('?').first.trim();
+    if (last.isEmpty || RegExp(r'^\d+$').hasMatch(last)) return '';
+    return last;
+  }
+
+  /// Rescata una película desde PelisFlix (incluyendo sus espejos `pelisflix.bio`
+  /// y `pelisflix1.gold`) intentando primero coincidencia directa por slug y luego
+  /// por búsqueda de título, priorizando el idioma deseado (Español Latino).
+  Future<List<StreamSource>> _rescueMovieFromPelisflix(
+    VodItem item, {
+    void Function(String status)? onStatus,
+    required String desiredLang,
+  }) async {
+    var directSources = <StreamSource>[];
+    final directSlug = extractPlainMovieSlug(item.slug);
+    if (directSlug.isNotEmpty) {
+      directSources = await _pelisflix.resolveAllStreamSources(
+        directSlug,
+        onStatus: onStatus,
+        preferredAudioLang: desiredLang,
+      );
+      if (directSources.isNotEmpty &&
+          AudioLanguagePriority.hasDesiredLanguage(
+            directSources,
+            desiredLang: desiredLang,
+          )) {
+        return directSources;
+      }
+    }
+
+    final pfHits = await _pelisflix.search(item.title);
+    final match = _pickBestMatch(pfHits, item.title, isSeries: false);
+    if (match != null && match.slug.isNotEmpty && match.slug != directSlug) {
+      final searchSources = await _pelisflix.resolveAllStreamSources(
+        match.slug,
+        onStatus: onStatus,
+        preferredAudioLang: desiredLang,
+      );
+      if (searchSources.isNotEmpty) {
+        return _mergePrioritizedSources(
+          searchSources,
+          directSources,
+          desiredLang: desiredLang,
+        );
+      }
+    }
+    return directSources;
   }
 
   static List<VodItem> _dedupeByTitle(List<VodItem> items) {

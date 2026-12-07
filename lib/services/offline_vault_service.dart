@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 import 'hls_stream_proxy.dart';
+import 'license_guard.dart';
 import 'network_config_service.dart';
 import 'stream_validator.dart';
 import 'vault_crypto.dart';
@@ -523,6 +524,10 @@ class OfflineVaultService extends ChangeNotifier {
 
   /// Encola la descarga cifrada de una película.
   Future<OfflineDownloadItem> enqueueMovie(VodItem item) async {
+    final verdict = LicenseGuard.check(ProtectedFeature.offlineDownload);
+    if (!verdict.allowed) {
+      throw StateError(verdict.reason);
+    }
     await initialize();
     final id = idForMovie(item.id);
     final existing = findById(id);
@@ -563,6 +568,10 @@ class OfflineVaultService extends ChangeNotifier {
     VodItem item,
     VodEpisode episode,
   ) async {
+    final verdict = LicenseGuard.check(ProtectedFeature.offlineDownload);
+    if (!verdict.allowed) {
+      throw StateError(verdict.reason);
+    }
     await initialize();
     final id =
         idForEpisode(item.id, episode.seasonNumber, episode.episodeNumber);
@@ -637,6 +646,10 @@ class OfflineVaultService extends ChangeNotifier {
 
   /// Reanuda una descarga pausada o fallida exactamente donde se quedó.
   Future<OfflineDownloadItem> resumeDownload(String downloadId) async {
+    final verdict = LicenseGuard.check(ProtectedFeature.offlineDownload);
+    if (!verdict.allowed) {
+      throw StateError(verdict.reason);
+    }
     await initialize();
     _pausedOrCancelledIds.remove(downloadId);
     final idx = _items.indexWhere((i) => i.id == downloadId);

@@ -1,283 +1,20 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../services/tv_mode_service.dart';
+import 'liquid_glass_surface.dart';
 
-abstract final class _NavLensShaderCache {
-  static const String assetPath = 'shaders/liquid_glass_refraction.frag';
-  static ui.FragmentProgram? _program;
-  static Future<ui.FragmentProgram?>? _loading;
-  static bool _failed = false;
-
-  static ui.FragmentProgram? get program => _program;
-
-  static Future<ui.FragmentProgram?> ensureLoaded() {
-    if (_program != null) return Future.value(_program);
-    if (_failed || !ui.ImageFilter.isShaderFilterSupported) {
-      return Future.value(null);
-    }
-    return _loading ??= ui.FragmentProgram.fromAsset(assetPath).then(
-      (p) {
-        _program = p;
-        return p;
-      },
-      onError: (_) {
-        _failed = true;
-        return null;
-      },
-    );
-  }
-}
-
-/// Lente óptica Liquid Glass (portada 1:1 de Inutix Music) que refracta y
-/// magnifica los iconos/etiquetas debajo de la gota flotante de navegación al
-/// arrastrar o presionar la barra inferior en móvil.
-class LiquidGlassRefractiveLens extends StatefulWidget {
-  const LiquidGlassRefractiveLens({
-    super.key,
-    required this.baseSize,
-    required this.scale,
-    this.maxScale = 1.24,
-    this.enabled = true,
-  }) : assert(scale >= 1 && scale <= maxScale);
-
-  static const backdropKey = ValueKey('liquid-glass-refractive-selection');
-  final Size baseSize;
-  final double scale;
-  final double maxScale;
-  final bool enabled;
-
-  @override
-  State<LiquidGlassRefractiveLens> createState() =>
-      _LiquidGlassRefractiveLensState();
-}
-
-class _LiquidGlassRefractiveLensState extends State<LiquidGlassRefractiveLens> {
-  ui.FragmentShader? _shader;
-
-  @override
-  void initState() {
-    super.initState();
-    if (TvModeService.instance.isTv) return;
-    final program = _NavLensShaderCache.program;
-    if (program != null) {
-      _prepare(program);
-    } else {
-      _NavLensShaderCache.ensureLoaded().then((program) {
-        if (!mounted || program == null || TvModeService.instance.isTv) return;
-        setState(() => _prepare(program));
-      });
-    }
-  }
-
-  void _prepare(ui.FragmentProgram program) {
-    ui.FragmentShader? shader;
-    try {
-      shader = program.fragmentShader();
-      shader
-        ..setFloat(6, 0.23)
-        ..setFloat(7, 0.025)
-        ..setFloat(8, 0.86)
-        ..setFloat(9, 0.035)
-        ..setFloat(10, 0.5)
-        ..setFloat(11, 0.5)
-        ..setFloat(12, 0.5)
-        ..setFloat(13, 0.5)
-        ..setFloat(14, 1.02)
-        ..setFloat(15, 1.12)
-        ..setFloat(16, 0)
-        ..setFloat(17, 1)
-        ..setFloat(18, 0);
-      ui.ImageFilter.shader(shader);
-      _shader = shader;
-    } on Object {
-      shader?.dispose();
-    }
-  }
-
-  @override
-  void dispose() {
-    _shader?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final shader = _shader;
-    if (!widget.enabled ||
-        TvModeService.of(context) ||
-        shader == null ||
-        widget.baseSize.isEmpty) {
-      return const SizedBox.expand();
-    }
-    return _RefractiveLensHost(
-      key: LiquidGlassRefractiveLens.backdropKey,
-      shader: shader,
-      baseSize: widget.baseSize,
-      scale: widget.scale,
-      maxScale: widget.maxScale,
-      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-    );
-  }
-}
-
-class _RefractiveLensHost extends LeafRenderObjectWidget {
-  const _RefractiveLensHost({
-    super.key,
-    required this.shader,
-    required this.baseSize,
-    required this.scale,
-    required this.maxScale,
-    required this.devicePixelRatio,
-  });
-
-  final ui.FragmentShader shader;
-  final Size baseSize;
-  final double scale;
-  final double maxScale;
-  final double devicePixelRatio;
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderRefractiveLens()..update(this);
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderRefractiveLens renderObject,
-  ) =>
-      renderObject.update(this);
-}
-
-class _RenderRefractiveLens extends RenderBox {
-  _RefractiveLensHost? _configuration;
-  final _composition = LayerHandle<_RefractiveLensCompositionLayer>();
-  final _clip = LayerHandle<_RefractiveLensClipLayer>();
-  final _backdrop = LayerHandle<BackdropFilterLayer>();
-  Rect? _lastBounds;
-
-  void update(_RefractiveLensHost configuration) {
-    final previous = _configuration;
-    if (previous != null &&
-        previous.shader == configuration.shader &&
-        previous.baseSize == configuration.baseSize &&
-        previous.scale == configuration.scale &&
-        previous.maxScale == configuration.maxScale &&
-        previous.devicePixelRatio == configuration.devicePixelRatio) {
-      return;
-    }
-    _configuration = configuration;
-    _lastBounds = null;
-    markNeedsPaint();
-  }
-
-  @override
-  bool get isRepaintBoundary => true;
-
-  @override
-  bool get alwaysNeedsCompositing => true;
-
-  @override
-  void performLayout() => size = constraints.constrain(
-        Size(
-          _configuration!.baseSize.width * _configuration!.maxScale + 2,
-          _configuration!.baseSize.height * _configuration!.maxScale + 2,
-        ),
-      );
-
-  void _resolve() {
-    if (!attached || !hasSize || size.isEmpty) return;
-    final config = _configuration!;
-    final base = config.baseSize;
-    final local = Rect.fromLTWH(
-      1 + base.width * (config.maxScale - config.scale) / 2,
-      1 + base.height * (config.maxScale - config.scale) * 0.7,
-      base.width * config.scale,
-      base.height * config.scale,
-    );
-    final logical = MatrixUtils.transformRect(getTransformTo(null), local);
-    final bounds = Rect.fromLTRB(
-      logical.left * config.devicePixelRatio,
-      logical.top * config.devicePixelRatio,
-      logical.right * config.devicePixelRatio,
-      logical.bottom * config.devicePixelRatio,
-    );
-    if (bounds == _lastBounds) return;
-    _lastBounds = bounds;
-    try {
-      final activity = config.maxScale > 1
-          ? ((config.scale - 1) / (config.maxScale - 1)).clamp(0.0, 1.0)
-          : 0.0;
-      config.shader
-        ..setFloat(2, bounds.width)
-        ..setFloat(3, bounds.height)
-        ..setFloat(4, bounds.left)
-        ..setFloat(5, bounds.top)
-        ..setFloat(7, 0.025 + 0.155 * activity)
-        ..setFloat(18, 0.025 + 0.275 * activity);
-      _backdrop.layer!.filter = ui.ImageFilter.shader(config.shader);
-    } on Object {
-      _backdrop.layer!.filter = const ui.ColorFilter.mode(
-        Color(0x00000000),
-        BlendMode.src,
-      );
-    }
-    _clip.layer!.invalidateResolvedChild();
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    _composition.layer ??= _RefractiveLensCompositionLayer(_resolve);
-    _clip.layer ??= _RefractiveLensClipLayer();
-    _clip.layer!.clipRect = offset & size;
-    _backdrop.layer ??= BackdropFilterLayer(
-      filter: const ui.ColorFilter.mode(Color(0x00000000), BlendMode.src),
-    );
-    context.pushLayer(_composition.layer!, (context, offset) {
-      context.pushLayer(_clip.layer!, (context, offset) {
-        context.pushLayer(_backdrop.layer!, (context, offset) {}, offset);
-      }, offset);
-    }, offset);
-  }
-
-  @override
-  void dispose() {
-    _composition.layer?.resolve = null;
-    _composition.layer = null;
-    _clip.layer = null;
-    _backdrop.layer = null;
-    super.dispose();
-  }
-}
-
-class _RefractiveLensCompositionLayer extends ContainerLayer {
-  _RefractiveLensCompositionLayer(this.resolve);
-  VoidCallback? resolve;
-
-  @override
-  bool get alwaysNeedsAddToScene => true;
-
-  @override
-  void addToScene(ui.SceneBuilder builder) {
-    resolve?.call();
-    addChildrenToScene(builder);
-  }
-}
-
-class _RefractiveLensClipLayer extends ClipRectLayer {
-  void invalidateResolvedChild() => markNeedsAddToScene();
-}
+export 'liquid_glass_surface.dart'
+    show LiquidGlassRefractiveLens, LiquidGlassSurface;
 
 /// Capa interactiva de selección con gota óptica Liquid Glass para la barra
-/// inferior flotante de Inutix TV (móvil).
+/// inferior flotante de Inutix TV (móvil), portada 1:1 de Inutix Music.
 ///
 /// Soporta toque normal (deslizamiento suave) y arrastre horizontal / presión
-/// sostenida sobre las pestañas, inflando la gota lupa (`1.24×`) con refracción
+/// sostenida sobre las pestañas, inflando la gota lupa (`1.22×`) con refracción
 /// GPU real sobre los iconos y textos mientras se desliza el dedo.
 class LiquidGlassNavSelectionLayer extends StatefulWidget {
   const LiquidGlassNavSelectionLayer({
@@ -303,7 +40,7 @@ class LiquidGlassNavSelectionLayer extends StatefulWidget {
 class _LiquidGlassNavSelectionLayerState
     extends State<LiquidGlassNavSelectionLayer>
     with SingleTickerProviderStateMixin {
-  static const double _activeScale = 1.24;
+  static const double _activeScale = 1.22;
   late int _lastVisibleOrdinal;
   late final AnimationController _pressGrowth;
   final ValueNotifier<double?> _dragOrdinal = ValueNotifier<double?>(null);
@@ -318,7 +55,7 @@ class _LiquidGlassNavSelectionLayerState
     _pressGrowth = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 140),
-      reverseDuration: const Duration(milliseconds: 200),
+      reverseDuration: const Duration(milliseconds: 180),
     );
   }
 
@@ -426,17 +163,23 @@ class _LiquidGlassNavSelectionLayerState
                 key: const ValueKey('bottom-navigation-selection-lens'),
                 decoration: BoxDecoration(
                   color: colors.brightness == Brightness.dark
-                      ? Colors.white.withValues(alpha: 0.12)
+                      ? Colors.white.withValues(alpha: 0.11)
                       : Colors.black.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: const SizedBox.expand(),
               );
 
-        final lens = IgnorePointer(
-          child: compatibleBlendMode
-              ? RepaintBoundary(child: paintedLens)
-              : paintedLens,
+        final lens = AnimatedOpacity(
+          key: const ValueKey('bottom-navigation-selection-lens-opacity'),
+          opacity: widget.selectedOrdinal >= 0 || _dragging ? 1 : 0,
+          duration: travelDuration,
+          curve: Curves.easeOutCubic,
+          child: IgnorePointer(
+            child: compatibleBlendMode
+                ? RepaintBoundary(child: paintedLens)
+                : paintedLens,
+          ),
         );
 
         Widget refractedLens(Size base, double scale, Widget highlight) => Stack(
@@ -463,7 +206,7 @@ class _LiquidGlassNavSelectionLayerState
                 Transform.scale(
                   key: const ValueKey('bottom-navigation-selection-lens-scale'),
                   scale: scale,
-                  alignment: const Alignment(0, 0.35),
+                  alignment: const Alignment(0, 0.4),
                   child: highlight,
                 ),
               ],
@@ -476,46 +219,65 @@ class _LiquidGlassNavSelectionLayerState
           children: [
             ClipRRect(
               key: const ValueKey('bottom-navigation-refracted-controls'),
-              borderRadius: BorderRadius.circular(30),
+              borderRadius: BorderRadius.circular(34),
               child: widget.child,
             ),
-            ValueListenableBuilder<double?>(
-              valueListenable: _dragOrdinal,
-              child: AnimatedBuilder(
-                animation: _pressGrowth,
-                child: lens,
-                builder: (context, child) => refractedLens(
+            if (widget.itemCount == 1)
+              Positioned(
+                key: const ValueKey('bottom-navigation-selection-lens-position'),
+                left: 3,
+                top: 2,
+                right: 3,
+                bottom: 2,
+                child: refractedLens(
                   Size(
-                    math.max(0, slotWidth - 4),
+                    math.max(0, constraints.maxWidth - 6),
                     math.max(0, constraints.maxHeight - 4),
                   ),
-                  1 +
-                      Curves.easeOutCubic.transform(_pressGrowth.value) *
-                          (_activeScale - 1),
-                  child!,
+                  1,
+                  lens,
                 ),
-              ),
-              builder: (context, dragOrdinal, child) =>
-                  TweenAnimationBuilder<double>(
-                key: const ValueKey('bottom-navigation-selection-lens-position'),
-                tween: Tween<double>(
-                  end: slotWidth * (dragOrdinal ?? ordinal) + 2,
+              )
+            else
+              ValueListenableBuilder<double?>(
+                valueListenable: _dragOrdinal,
+                child: AnimatedBuilder(
+                  animation: _pressGrowth,
+                  child: lens,
+                  builder: (context, child) => refractedLens(
+                    Size(
+                      math.max(0, slotWidth - 6),
+                      math.max(0, constraints.maxHeight - 4),
+                    ),
+                    1 +
+                        Curves.easeOutCubic.transform(_pressGrowth.value) *
+                            (_activeScale - 1),
+                    child!,
+                  ),
                 ),
-                duration: dragOrdinal != null ? Duration.zero : travelDuration,
-                curve: Curves.easeOutQuart,
-                child: child,
-                builder: (context, left, child) => Positioned(
-                  left: 0,
-                  top: 2,
-                  bottom: 2,
-                  width: math.max(0, slotWidth - 4),
-                  child: Transform.translate(
-                    offset: Offset(left, 0),
-                    child: child,
+                builder: (context, dragOrdinal, child) =>
+                    TweenAnimationBuilder<double>(
+                  key: const ValueKey(
+                    'bottom-navigation-selection-lens-position',
+                  ),
+                  tween: Tween<double>(
+                    end: slotWidth * (dragOrdinal ?? ordinal) + 3,
+                  ),
+                  duration: dragOrdinal != null ? Duration.zero : travelDuration,
+                  curve: Curves.easeOutQuart,
+                  child: child,
+                  builder: (context, left, child) => Positioned(
+                    left: 0,
+                    top: 2,
+                    bottom: 2,
+                    width: math.max(0, slotWidth - 6),
+                    child: Transform.translate(
+                      offset: Offset(left, 0),
+                      child: child,
+                    ),
                   ),
                 ),
               ),
-            ),
           ],
         );
 
@@ -574,7 +336,9 @@ class _LiquidNavigationSelectionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final dark = brightness == Brightness.dark;
-    final contrast = highContrast ? 1.25 : 1.0;
+    final contrast = (highContrast ? 1.25 : 1.0) *
+        LiquidGlassSurface.chromeOpacity *
+        LiquidGlassSurface.chromeIntensity;
     final opticalBlendMode =
         useCompatibleBlendMode ? BlendMode.srcOver : BlendMode.softLight;
     final bounds = (Offset.zero & size).deflate(0.75);
@@ -586,7 +350,7 @@ class _LiquidNavigationSelectionPainter extends CustomPainter {
       radius.toRSuperellipse(shadowBounds),
       Paint()
         ..color = Colors.black.withValues(
-          alpha: ((dark ? 0.22 : 0.12) * contrast).clamp(0.0, 0.28),
+          alpha: ((dark ? 0.19 : 0.11) * contrast).clamp(0.0, 0.26),
         )
         ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 4.5),
     );
@@ -598,10 +362,10 @@ class _LiquidNavigationSelectionPainter extends CustomPainter {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Colors.white.withValues(alpha: dark ? 0.18 : 0.24),
+            Colors.white.withValues(alpha: dark ? 0.15 : 0.2),
             Colors.transparent,
-            Colors.black.withValues(alpha: dark ? 0.12 : 0.065),
-            Colors.white.withValues(alpha: dark ? 0.09 : 0.12),
+            Colors.black.withValues(alpha: dark ? 0.11 : 0.065),
+            Colors.white.withValues(alpha: dark ? 0.075 : 0.1),
           ],
           stops: const [0, 0.3, 0.72, 1],
         ).createShader(bounds),
@@ -617,7 +381,7 @@ class _LiquidNavigationSelectionPainter extends CustomPainter {
           end: Alignment.bottomRight,
           colors: [
             Colors.white.withValues(alpha: dark ? 0.66 : 0.74),
-            accent.withValues(alpha: dark ? 0.16 : 0.10),
+            accent.withValues(alpha: dark ? 0.14 : 0.1),
             Colors.white.withValues(alpha: dark ? 0.42 : 0.52),
           ],
           stops: const [0, 0.5, 1],

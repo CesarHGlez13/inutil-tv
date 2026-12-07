@@ -1009,10 +1009,9 @@ class CuevanaPoseidonService {
     required bool defaultIsSeries,
   }) {
     final titles = raw['titles'];
-    final title = (titles is Map ? titles['name'] : raw['title'])
-            ?.toString()
-            .trim() ??
-        '';
+    final title = VodItem.sanitizeTitle(
+      (titles is Map ? titles['name'] : raw['title'])?.toString().trim() ?? '',
+    );
     if (title.isEmpty) return null;
 
     final urlObj = raw['url'];
@@ -1026,9 +1025,9 @@ class CuevanaPoseidonService {
     final images = raw['images'] is Map ? raw['images'] as Map : const {};
     var poster = _optimizeTmdbImage(images['poster']?.toString() ?? '', 'w500');
     var backdrop =
-        _optimizeTmdbImage(images['backdrop']?.toString() ?? '', 'w780');
+        _optimizeTmdbImage(images['backdrop']?.toString() ?? '', 'w1280');
     if (poster.isEmpty && backdrop.isNotEmpty) poster = backdrop;
-    if (backdrop.isEmpty && poster.isNotEmpty) backdrop = poster;
+    // Jamás copiar el póster vertical 2:3 como backdrop horizontal 16:9.
 
     // Ignorar entradas sin póster válido
     if (poster.contains('404x.jpg')) poster = '';

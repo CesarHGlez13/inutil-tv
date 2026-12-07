@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:pointycastle/export.dart' as pc;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_integrity_service.dart';
+import 'signed_stream_url_service.dart';
 import 'tv_mode_service.dart';
 
 /// Runtime Android APK integrity snapshot returned by [InutixAppIntegrityPlugin].
@@ -39,6 +41,8 @@ class InutixLicenseTicketPayload {
     required this.uid,
     required this.role,
     required this.status,
+    this.licenseEpoch = 0,
+    this.nonce = '',
     required this.deviceId,
     required this.platform,
     required this.apkCertSha256,
@@ -55,6 +59,8 @@ class InutixLicenseTicketPayload {
   final String uid;
   final String role;
   final String status;
+  final int licenseEpoch;
+  final String nonce;
   final String deviceId;
   final String platform;
   final String apkCertSha256;
@@ -104,6 +110,9 @@ class InutixLicenseTicketPayload {
       uid: uid,
       role: role,
       status: status,
+      licenseEpoch:
+          raw['licenseEpoch'] is num ? (raw['licenseEpoch'] as num).toInt() : 0,
+      nonce: (raw['nonce'] as String?)?.trim() ?? '',
       deviceId: deviceId,
       platform: platform,
       apkCertSha256: apkCert,
@@ -281,8 +290,11 @@ class InutixLicenseTicketService extends ChangeNotifier {
   static const String _storageTicketKey = 'inutix_tv_l2_signed_ticket_v1';
   static const String _storageLastServerNowKey =
       'inutix_tv_l2_last_server_now_v1';
+  static const String _storageMinEpochKey = 'inutix_tv_l2_min_epoch_v1';
   static const Duration _clockRollbackTolerance = Duration(minutes: 10);
-  static const Duration _refreshInterval = Duration(hours: 6);
+  // Fase 2.1: rotación silenciosa frecuente (45 min) para mantener tickets
+  // frescos y revocables casi en tiempo real sin interrumpir reproducción.
+  static const Duration _refreshInterval = Duration(minutes: 45);
 
   /// Compile-time pinned server public key (`k1`, 130-hex uncompressed SEC1
   /// P-256 point) active on `https://api.inutix.com`. Can be overridden at
@@ -324,6 +336,7 @@ class InutixLicenseTicketService extends ChangeNotifier {
   String? _rawTicket;
   InutixLicenseTicketPayload? _verifiedPayload;
   int _lastSeenServerNowMs = 0;
+  int _minAcceptedLicenseEpoch = 0;
   DateTime? _lastRefreshAttempt;
   String _lastServerRejectionCode = '';
   String _lastServerRejectionMessage = '';
@@ -332,9 +345,27 @@ class InutixLicenseTicketService extends ChangeNotifier {
   bool get isStrictEnforcementActive => _pinnedPublicKeysHex.isNotEmpty;
 
   InutixLicenseTicketPayload? get verifiedPayload => _verifiedPayload;
+  int get currentLicenseEpoch => _verifiedPayload?.licenseEpoch ?? -1;
+  int get minAcceptedLicenseEpoch => _minAcceptedLicenseEpoch;
   String get lastServerRejectionCode => _lastServerRejectionCode;
   String get lastServerRejectionMessage => _lastServerRejectionMessage;
   bool get hasServerRejection => _lastServerRejectionCode.isNotEmpty;
+
+  /// Eleva de forma monotónica el epoch mínimo de revocación aceptado (Fase 2.2).
+  /// Si el ticket en caché pertenece a un epoch anterior, se invalida al
+  /// instante para impedir el reuso de tickets revocados.
+  Future<void> observeServerEpoch(int serverEpoch) async {
+    if (serverEpoch <= _minAcceptedLicenseEpoch) return;
+    _minAcceptedLicenseEpoch = serverEpoch;
+    await _writeSecure(_storageMinEpochKey, serverEpoch.toString());
+    final current = _verifiedPayload;
+    if (current != null && current.licenseEpoch < serverEpoch) {
+      _rawTicket = null;
+      _verifiedPayload = null;
+      await _deleteSecure(_storageTicketKey);
+      notifyListeners();
+    }
+  }
 
   Map<String, String> get dynamicProfileVersions =>
       _verifiedPayload?.profileVersions ?? const <String, String>{};
@@ -392,7 +423,9 @@ class InutixLicenseTicketService extends ChangeNotifier {
   Future<void> initialize() async {
     final storedTicket = await _readSecure(_storageTicketKey);
     final storedServerNow = await _readSecure(_storageLastServerNowKey);
+    final storedMinEpoch = await _readSecure(_storageMinEpochKey);
     _lastSeenServerNowMs = int.tryParse(storedServerNow ?? '') ?? 0;
+    _minAcceptedLicenseEpoch = int.tryParse(storedMinEpoch ?? '') ?? 0;
 
     if (storedTicket != null && storedTicket.isNotEmpty) {
       _tryAcceptTicket(storedTicket);
@@ -426,6 +459,16 @@ class InutixLicenseTicketService extends ChangeNotifier {
     _lastRefreshAttempt = now;
 
     final integrity = await getIntegrityInfo();
+    final nonce = SignedStreamUrlService.generateNonce();
+    // Fase 2.4 / 2.5: atestación Play Integrity no bloqueante; si el equipo no
+    // tiene GMS (ej. TV Box AOSP) degrada elegantemente a `gms_unavailable`.
+    PlayIntegritySnapshot playIntegrity = PlayIntegritySnapshot.empty;
+    if (!_hasCustomIntegrityLoader && !kIsWeb && Platform.isAndroid) {
+      try {
+        playIntegrity = await AppIntegrityService.instance
+            .requestPlayIntegrityToken(nonce: nonce);
+      } catch (_) {}
+    }
     final platformName = kIsWeb
         ? 'web'
         : (Platform.isAndroid
@@ -440,7 +483,7 @@ class InutixLicenseTicketService extends ChangeNotifier {
       'Authorization': 'Bearer $idToken',
       'Content-Type': 'application/json',
     };
-    final reqBody = jsonEncode(<String, Object?>{
+    final reqMap = <String, Object?>{
       'app': 'tv',
       'slot': TvModeService.instance.isTv ? 'smart_tv' : 'mobile',
       'deviceId': deviceId,
@@ -448,7 +491,13 @@ class InutixLicenseTicketService extends ChangeNotifier {
       'appVersion': appVersion,
       'packageName': integrity.packageName,
       'apkCertSha256': integrity.apkCertSha256,
-    });
+      'nonce': nonce,
+      'integrityStatus': AppIntegrityService.instance.integrityStatusLabel,
+    };
+    if (playIntegrity.hasToken) {
+      reqMap['playIntegrityToken'] = playIntegrity.token;
+    }
+    final reqBody = jsonEncode(reqMap);
 
     try {
       http.Response res;
@@ -541,7 +590,7 @@ class InutixLicenseTicketService extends ChangeNotifier {
         );
       }
 
-      // Confirm ticket binds to the exact authenticated user & device.
+      // Confirm ticket binds to the exact authenticated user, device, nonce & epoch.
       final verified = _verifiedPayload!;
       if (verified.uid != uid ||
           (verified.deviceId.isNotEmpty && verified.deviceId != deviceId)) {
@@ -555,6 +604,44 @@ class InutixLicenseTicketService extends ChangeNotifier {
           rejectionMessage:
               'El pase de licencia no corresponde a este dispositivo.',
         );
+      }
+      if (verified.nonce.isNotEmpty && verified.nonce != nonce) {
+        await _revokeLocalTicket(
+          code: 'TICKET_NONCE_MISMATCH',
+          message: 'La respuesta de licencia no coincide con esta solicitud.',
+        );
+        return const LicenseTicketRefreshResult(
+          status: LicenseTicketRefreshStatus.rejectedByServer,
+          rejectionCode: 'TICKET_NONCE_MISMATCH',
+          rejectionMessage:
+              'La respuesta de licencia no coincide con esta solicitud.',
+        );
+      }
+      final headerEpoch =
+          int.tryParse(res.headers['x-inutix-license-epoch'] ?? '') ?? 0;
+      final bodyEpoch = body['licenseEpoch'] is num
+          ? (body['licenseEpoch'] as num).toInt()
+          : 0;
+      final observedEpoch = [
+        verified.licenseEpoch,
+        headerEpoch,
+        bodyEpoch,
+      ].reduce((a, b) => a > b ? a : b);
+      if (verified.licenseEpoch < _minAcceptedLicenseEpoch) {
+        await _revokeLocalTicket(
+          code: 'STALE_LICENSE_EPOCH',
+          message: 'Tu pase de licencia fue revocado. Vuelve a validar en línea.',
+        );
+        return const LicenseTicketRefreshResult(
+          status: LicenseTicketRefreshStatus.rejectedByServer,
+          rejectionCode: 'STALE_LICENSE_EPOCH',
+          rejectionMessage:
+              'Tu pase de licencia fue revocado. Vuelve a validar en línea.',
+        );
+      }
+      if (observedEpoch > _minAcceptedLicenseEpoch) {
+        _minAcceptedLicenseEpoch = observedEpoch;
+        await _writeSecure(_storageMinEpochKey, observedEpoch.toString());
       }
 
       _rawTicket = ticket;
@@ -629,6 +716,8 @@ class InutixLicenseTicketService extends ChangeNotifier {
     String? apkCertSha256Override,
   }) {
     if (payload.uid != uid) return false;
+    if (payload.licenseEpoch < _minAcceptedLicenseEpoch) return false;
+    if (AppIntegrityService.instance.isTampered) return false;
     if (payload.deviceId.isNotEmpty &&
         deviceId.isNotEmpty &&
         payload.deviceId != deviceId) {
@@ -703,9 +792,11 @@ class InutixLicenseTicketService extends ChangeNotifier {
     _rawTicket = null;
     _verifiedPayload = null;
     _lastRefreshAttempt = null;
+    _minAcceptedLicenseEpoch = 0;
     _lastServerRejectionCode = '';
     _lastServerRejectionMessage = '';
     await _deleteSecure(_storageTicketKey);
+    await _deleteSecure(_storageMinEpochKey);
     notifyListeners();
   }
 
@@ -713,6 +804,7 @@ class InutixLicenseTicketService extends ChangeNotifier {
   Future<void> resetForTest() async {
     _cachedIntegrity = null;
     _lastSeenServerNowMs = 0;
+    _minAcceptedLicenseEpoch = 0;
     await clear();
     await _deleteSecure(_storageLastServerNowKey);
   }

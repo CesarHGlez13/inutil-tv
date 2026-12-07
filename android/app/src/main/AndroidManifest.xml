@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Cámara opcional en móvil para escanear el QR de Smart TV (nunca requerida en TV). -->
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- Permiso opcional de Android TV / Google TV para publicar "Seguir viendo" (Watch Next). -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA"/>
 
     <!-- Compatibilidad oficial con Android TV / Google TV / TV Box (Leanback). -->
     <uses-feature android:name="android.software.leanback" android:required="false"/>
@@ -27,6 +29,8 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -79,6 +83,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:mimeType="video/*"/>
         </intent>
     </queries>
 </manifest>
