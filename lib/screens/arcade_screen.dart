@@ -1,22 +1,26 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../services/arcade_catalog_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
-import '../widgets/fast_artwork.dart';
+import '../theme/inutil_icons.dart';
+import '../widgets/arcade_detail_modal.dart';
+import '../widgets/arcade_poster_card.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_emulator_screen.dart';
 
-/// Inutix Arcade — Catálogo cinematográfico de videojuegos retro para emulación.
-///
-/// - 7 consolas clásicas (SNES, GBA, N64, NES, Genesis, GBC, GB) con más de
-///   17,500 ROMs reales descargables con 1 toque desde Archive.org.
-/// - Carátulas oficiales HD (Libretro Thumbnails) y tarjetas editoriales de
-///   respaldo cuando una ROM rara no tiene boxart.
-/// - Descarga con progreso real, juego offline, «Seguir jugando» y Save States.
-/// - Diseño 100% integrado al tema activo de Inutix TV (móvil y Smart TV).
+/// Inutix Arcade — Catálogo cinematográfico de videojuegos retro alineado 1:1
+/// con la estética editorial de Inicio, Películas, Series y Anime:
+/// - Hero Carousel deslizable full-bleed con capturas reales, Ken Burns y botones
+///   píldora (`▶ Jugar` blanco puro + `ⓘ Detalles`).
+/// - Riel «Seguir jugando» panorámico estilo «Seguir viendo».
+/// - Riel «Top 10 hoy en Arcade» con números editoriales gigantes.
+/// - Rieles curados por consola estilo `ContentRail` con «Ver todo >».
+/// - Cuadrícula editorial 2:3 (`childAspectRatio: 0.56`) y ficha full-screen
+///   estilo `VodDetailModal` con «Títulos Similares».
 class ArcadeScreen extends StatefulWidget {
   const ArcadeScreen({super.key});
 
@@ -27,6 +31,11 @@ class ArcadeScreen extends StatefulWidget {
 class _ArcadeScreenState extends State<ArcadeScreen> {
   final _service = ArcadeCatalogService.instance;
   final _searchCtrl = TextEditingController();
+  late final FocusNode _searchFocus = TvFocusable.createTextFieldFocusNode(
+    controller: _searchCtrl,
+    tvKeyboardTitle: 'Buscar juegos en Inutix Arcade',
+    onChanged: _onSearchChanged,
+  );
   final _scrollCtrl = ScrollController();
 
   static const _genres = [
@@ -44,12 +53,36 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   String _selectedConsole = 'all';
   String _selectedGenre = 'Todos';
   String _searchQuery = '';
-  int _heroIndex = 0;
   int _visibleLimit = 60;
-  Timer? _heroTimer;
 
-  List<ArcadeGame> get _heroGames =>
-      ArcadeCatalogService.featuredClassics.take(7).toList();
+  List<ArcadeGame> get _heroGames {
+    // Selección variada de consolas para el Hero deslizable
+    final all = ArcadeCatalogService.featuredClassics;
+    final picked = <ArcadeGame>[];
+    final preferred = [
+      'Super Mario World',
+      'The Legend of Zelda - Ocarina of Time',
+      'Super Metroid',
+      'Pokemon - Emerald Version',
+      'Chrono Trigger',
+      'Super Mario 64',
+      'Sonic the Hedgehog 2',
+    ];
+    for (final title in preferred) {
+      final match = all.where((g) => g.title == title).firstOrNull;
+      if (match != null) picked.add(match);
+    }
+    if (picked.length < 5) {
+      for (final g in all) {
+        if (!picked.any((p) => p.id == g.id)) picked.add(g);
+        if (picked.length >= 7) break;
+      }
+    }
+    return picked;
+  }
+
+  List<ArcadeGame> get _top10Games =>
+      ArcadeCatalogService.featuredClassics.take(10).toList();
 
   @override
   void initState() {
@@ -57,15 +90,10 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     _service.addListener(_onServiceChanged);
     _scrollCtrl.addListener(_onScroll);
     unawaited(_bootstrap());
-    _heroTimer = Timer.periodic(const Duration(seconds: 7), (_) {
-      if (!mounted) return;
-      setState(() => _heroIndex = (_heroIndex + 1) % _heroGames.length);
-    });
   }
 
   Future<void> _bootstrap() async {
     await _service.initialize();
-    // Precarga en segundo plano SNES y GBA para búsqueda instantánea.
     unawaited(_service.loadConsoleCatalog('snes'));
     unawaited(_service.loadConsoleCatalog('gba'));
   }
@@ -84,9 +112,9 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   @override
   void dispose() {
-    _heroTimer?.cancel();
     _service.removeListener(_onServiceChanged);
     _searchCtrl.dispose();
+    _searchFocus.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -100,6 +128,13 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     if (consoleId != 'all') {
       unawaited(_service.loadConsoleCatalog(consoleId));
     }
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   void _onSearchChanged(String raw) {
@@ -109,7 +144,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       _visibleLimit = 60;
     });
     if (q.length >= 2) {
-      // Asegura índices cargados para buscar sobre miles de ROMs reales.
       if (_selectedConsole != 'all') {
         unawaited(_service.loadConsoleCatalog(_selectedConsole));
       } else {
@@ -125,8 +159,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       return _service.downloadedGames.where(_matchesConsoleAndQuery).toList();
     }
 
-    // Construimos el pool combinando los clásicos destacados primero + el índice
-    // completo de la(s) consola(s) seleccionada(s) sin duplicar por título.
     final out = <ArcadeGame>[];
     final seenKeys = <String>{};
 
@@ -159,6 +191,26 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       }
     }
 
+    return out;
+  }
+
+  List<ArcadeGame> _railGamesForConsoles(List<String> consoleIds,
+      {int limit = 12}) {
+    final seen = <String>{};
+    final out = <ArcadeGame>[];
+    for (final g in ArcadeCatalogService.featuredClassics) {
+      if (!consoleIds.contains(g.consoleId)) continue;
+      final key = '${g.consoleId}|${g.title.toLowerCase()}';
+      if (seen.add(key)) out.add(g);
+      if (out.length >= limit) return out;
+    }
+    for (final cid in consoleIds) {
+      for (final g in _service.cachedGamesForConsole(cid)) {
+        final key = '${g.consoleId}|${g.title.toLowerCase()}';
+        if (seen.add(key)) out.add(g);
+        if (out.length >= limit) return out;
+      }
+    }
     return out;
   }
 
@@ -201,247 +253,13 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     );
   }
 
-  Future<void> _showGameDetails(ArcadeGame game) async {
-    final console = ArcadeCatalogService.consoleById(game.consoleId);
-    final hasSave = await _service.hasSaveState(game.id);
-    if (!mounted) return;
-
-    final accent = AppColors.accentFor(context);
-    final onAccent = AppColors.onAccentFor(context);
-    final heading = AppColors.contentHeadingFor(context);
-    final subtitle = AppColors.contentSubtitleFor(context);
-    final surface = AppColors.cardSurfaceFor(context);
-    final elevated = AppColors.elevatedSurfaceFor(context);
-    final border = AppColors.cardBorderFor(context);
-    final consoleColor = Color(console.accentHex);
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => ListenableBuilder(
-        listenable: _service,
-        builder: (_, __) {
-          final downloaded = _service.isDownloaded(game);
-          final dl = _service.downloadStateOf(game.id);
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: subtitle.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Carátula HD
-                      Container(
-                        width: 112,
-                        height: 112,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
-                          color: elevated,
-                          border: Border.all(color: border),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: _GameBoxart(
-                          game: game,
-                          consoleColor: consoleColor,
-                          consoleShort: console.shortName,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                _MiniBadge(
-                                  label: console.fullName,
-                                  bg: consoleColor.withValues(alpha: 0.18),
-                                  fg: consoleColor,
-                                ),
-                                if (game.year.isNotEmpty)
-                                  _MiniBadge(
-                                    label: game.year,
-                                    bg: elevated,
-                                    fg: subtitle,
-                                  ),
-                                if (game.sizeLabel.isNotEmpty)
-                                  _MiniBadge(
-                                    label: game.sizeLabel,
-                                    bg: elevated,
-                                    fg: subtitle,
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              game.title,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: heading,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w900,
-                                height: 1.2,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${game.genre} · Región ${game.region}'
-                              '${downloaded ? ' · ✓ Listo offline' : ''}'
-                              '${hasSave ? ' · Partida guardada' : ''}',
-                              style: TextStyle(
-                                color: subtitle,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (game.description.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      game.description,
-                      style: TextStyle(
-                        color: subtitle,
-                        fontSize: 13,
-                        height: 1.4,
-                      ),
-                    ),
-                  ],
-                  if (dl.isDownloading) ...[
-                    const SizedBox(height: 14),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: LinearProgressIndicator(
-                        value: dl.progress,
-                        minHeight: 6,
-                        backgroundColor: elevated,
-                        color: accent,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Descargando ROM ${(dl.progress * 100).round()}%…',
-                      style: TextStyle(
-                        color: accent,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                  if (dl.error != null) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      dl.error!,
-                      style: const TextStyle(
-                        color: AppColors.liveRed,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TvFocusable(
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: dl.isDownloading
-                              ? null
-                              : () {
-                                  Navigator.of(ctx).pop();
-                                  _playGame(game);
-                                },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            decoration: BoxDecoration(
-                              color: accent,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.play_arrow_rounded,
-                                  color: onAccent,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  downloaded
-                                      ? 'Jugar ahora'
-                                      : 'Descargar y jugar',
-                                  style: TextStyle(
-                                    color: onAccent,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      TvFocusable(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: dl.isDownloading
-                            ? null
-                            : () async {
-                                if (downloaded) {
-                                  await _service.deleteRom(game);
-                                } else {
-                                  await _service.downloadRom(game);
-                                }
-                              },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 15,
-                            vertical: 13,
-                          ),
-                          decoration: BoxDecoration(
-                            color: elevated,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: border),
-                          ),
-                          child: Icon(
-                            downloaded
-                                ? Icons.delete_outline_rounded
-                                : Icons.download_rounded,
-                            color: downloaded ? AppColors.liveRed : heading,
-                            size: 20,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+  void _showGameDetails(ArcadeGame game) {
+    unawaited(
+      ArcadeDetailModal.show(
+        context,
+        game: game,
+        onPlay: _playGame,
+        onSelectSimilar: _showGameDetails,
       ),
     );
   }
@@ -461,714 +279,1026 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final onAccent = AppColors.onAccentFor(context);
     final heading = AppColors.contentHeadingFor(context);
     final subtitle = AppColors.contentSubtitleFor(context);
+    final cardSurface = AppColors.cardSurfaceFor(context);
     final elevated = AppColors.elevatedSurfaceFor(context);
-    final inputSurface = AppColors.inputSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
-    final pillRadius = AppColors.pillRadiusFor(context);
 
     final games = _computeFilteredGames();
     final visibleGames = games.take(_visibleLimit).toList();
-    final hero = _heroGames[_heroIndex % _heroGames.length];
-    final showHeroAndRails = _searchQuery.isEmpty &&
+    final showEditorialDiscovery = _searchQuery.isEmpty &&
         _selectedConsole == 'all' &&
         _selectedGenre == 'Todos';
     final isConsoleLoading = _selectedConsole != 'all' &&
         _service.isConsoleLoading(_selectedConsole);
     final screenW = MediaQuery.of(context).size.width;
-    final cols = isTv ? 5 : (screenW >= 780 ? 4 : 3);
+    final cols = screenW > 900 ? 6 : (screenW > 600 ? 4 : 3);
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: SafeArea(
-        child: CustomScrollView(
-          controller: _scrollCtrl,
-          slivers: [
-            // ── Header Inutix Arcade ───────────────────────────────────────
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  appPagePaddingHorizontal - 4,
-                  8,
-                  appPagePaddingHorizontal,
-                  8,
-                ),
-                child: Row(
-                  children: [
-                    TvFocusable(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Icon(Icons.arrow_back_rounded,
-                            color: heading, size: 22),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Text(
-                            'Inutix',
-                            style: appTabTitleStyle(context).copyWith(
-                              fontSize: 21,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.7,
-                            ),
+        bottom: false,
+        child: RefreshIndicator(
+          color: accent,
+          backgroundColor: elevated,
+          onRefresh: () async {
+            if (_selectedConsole != 'all') {
+              await _service.loadConsoleCatalog(_selectedConsole);
+            } else {
+              await _service.loadConsoleCatalog('snes');
+              await _service.loadConsoleCatalog('gba');
+            }
+          },
+          child: CustomScrollView(
+            controller: _scrollCtrl,
+            cacheExtent: isTv ? 260 : 650,
+            slivers: [
+              // ── Header editorial sobrio (Inutix ARCADE) ──────────────────
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    appPagePaddingHorizontal - 6,
+                    8,
+                    appPagePaddingHorizontal,
+                    6,
+                  ),
+                  child: Row(
+                    children: [
+                      TvFocusable(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => Navigator.of(context).pop(),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.arrow_back_rounded,
+                            color: heading,
+                            size: 22,
                           ),
-                          const SizedBox(width: 6),
-                          Container(
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Text(
+                              'Inutix',
+                              style: appTabTitleStyle(context).copyWith(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.7,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: accent,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Text(
+                                'ARCADE',
+                                style: TextStyle(
+                                  color: onAccent,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_service.downloadedGames.isNotEmpty)
+                        TvFocusable(
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () => setState(() {
+                            _selectedGenre = _selectedGenre == 'Descargados'
+                                ? 'Todos'
+                                : 'Descargados';
+                          }),
+                          child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2.5,
+                              horizontal: 11,
+                              vertical: 6,
                             ),
                             decoration: BoxDecoration(
-                              color: accent,
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Text(
-                              'ARCADE',
-                              style: TextStyle(
-                                color: onAccent,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.6,
+                              color: _selectedGenre == 'Descargados'
+                                  ? accent
+                                  : cardSurface,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: _selectedGenre == 'Descargados'
+                                    ? accent
+                                    : border,
+                                width: 0.8,
                               ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.download_done_rounded,
+                                  size: 14,
+                                  color: _selectedGenre == 'Descargados'
+                                      ? onAccent
+                                      : accent,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${_service.downloadedGames.length} · ${_formatStorage(_service.totalDownloadedBytes)}',
+                                  style: TextStyle(
+                                    color: _selectedGenre == 'Descargados'
+                                        ? onAccent
+                                        : heading,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // ── Buscador sobrio idéntico a Películas / Series / Anime ────
+              if (!isTv)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      appPagePaddingHorizontal,
+                      4,
+                      appPagePaddingHorizontal,
+                      10,
+                    ),
+                    child: Container(
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: AppColors.inputSurfaceFor(context),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: border, width: 0.8),
+                      ),
+                      child: TextField(
+                        controller: _searchCtrl,
+                        focusNode: _searchFocus,
+                        onChanged: _onSearchChanged,
+                        textInputAction: TextInputAction.search,
+                        style: TextStyle(color: heading, fontSize: 13.5),
+                        decoration: InputDecoration(
+                          filled: false,
+                          hintText:
+                              'Buscar entre +17,500 juegos (Mario, Zelda, Pokémon…)',
+                          hintStyle: TextStyle(color: subtitle, fontSize: 13),
+                          prefixIcon: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: InutilIcon(
+                              InutilGlyph.search,
+                              size: 18,
+                              color: subtitle,
+                            ),
+                          ),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: Icon(
+                                    Icons.close_rounded,
+                                    color: subtitle,
+                                    size: 18,
+                                  ),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    _onSearchChanged('');
+                                  },
+                                )
+                              : null,
+                          border: InputBorder.none,
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 11),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // ── Chips limpios de Consolas (mismo estilo que Películas) ───
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 36,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: appPagePaddingHorizontal,
+                    ),
+                    children: [
+                      _editorialChip(
+                        context,
+                        label: 'Todo',
+                        selected: _selectedConsole == 'all',
+                        onTap: () => _selectConsole('all'),
+                      ),
+                      for (final c in ArcadeCatalogService.consoles)
+                        _editorialChip(
+                          context,
+                          label: c.shortName,
+                          selected: _selectedConsole == c.id,
+                          onTap: () => _selectConsole(c.id),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // ── Descubrimiento Cinematográfico (estilo Inicio + Cine) ────
+              if (showEditorialDiscovery) ...[
+                // 1) Hero Carousel Full-Bleed deslizable
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14, bottom: 4),
+                    child: _ArcadeHeroCarousel(
+                      games: _heroGames,
+                      service: _service,
+                      onPlay: _playGame,
+                      onDetails: _showGameDetails,
+                    ),
+                  ),
+                ),
+
+                // 2) Seguir jugando (estilo «Seguir viendo» con tarjetas 16:10)
+                if (_service.recentGames.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContinuePlayingRail(
+                      games: _service.recentGames,
+                      service: _service,
+                      onPlay: _playGame,
+                      onDetails: _showGameDetails,
+                    ),
+                  ),
+
+                // 3) Top 10 hoy en Arcade (estilo Netflix / Top 10 Inicio)
+                SliverToBoxAdapter(
+                  child: _ArcadeTop10Rail(
+                    games: _top10Games,
+                    onTap: _showGameDetails,
+                  ),
+                ),
+
+                // 4) Rieles curados por consola estilo ContentRail
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'Imprescindibles de Super Nintendo',
+                    games: _railGamesForConsoles(const ['snes']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('snes'),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'Clásicos de Nintendo 64',
+                    games: _railGamesForConsoles(const ['n64']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('n64'),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'Joyas de Game Boy Advance',
+                    games: _railGamesForConsoles(const ['gba']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('gba'),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'Sega Genesis, NES y Game Boy',
+                    games:
+                        _railGamesForConsoles(const ['md', 'nes', 'gbc', 'gb']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('md'),
+                  ),
+                ),
+
+                if (_service.downloadedGames.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Mis ROMs descargadas (Offline)',
+                      games: _service.downloadedGames,
+                      service: _service,
+                      onTap: _showGameDetails,
+                    ),
+                  ),
+              ],
+
+              // ── Chips de Género (estilo Películas) ───────────────────────
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 12, bottom: 8),
+                  child: SizedBox(
+                    height: 36,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: appPagePaddingHorizontal,
+                      ),
+                      children: [
+                        for (final g in _genres)
+                          _editorialChip(
+                            context,
+                            label: g,
+                            selected: _selectedGenre == g,
+                            onTap: () => setState(() {
+                              _selectedGenre = g;
+                              _visibleLimit = 60;
+                            }),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              // ── Encabezado de Cuadrícula (idéntico a MoviesScreen) ───────
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    appPagePaddingHorizontal,
+                    2,
+                    appPagePaddingHorizontal,
+                    8,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _searchQuery.isNotEmpty
+                              ? 'Resultados para «$_searchQuery»'
+                              : (_selectedConsole == 'all'
+                                  ? (_selectedGenre == 'Todos'
+                                      ? 'Explorar catálogo'
+                                      : _selectedGenre)
+                                  : '${ArcadeCatalogService.consoleById(_selectedConsole).fullName} · $_selectedGenre'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: appListCardTitleStyle(context),
+                        ),
+                      ),
+                      if (isConsoleLoading)
+                        SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: accent,
+                          ),
+                        )
+                      else
+                        Text(
+                          '${games.length} juegos',
+                          style: TextStyle(
+                            color: subtitle,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // ── Cuadrícula Editorial 2:3 (aspectRatio 0.56 como Cine) ────
+              if (visibleGames.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.sports_esports_outlined,
+                            size: 46,
+                            color: subtitle.withValues(alpha: 0.45),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            isConsoleLoading
+                                ? 'Indexando catálogo completo de la consola…'
+                                : 'No se encontraron juegos con este filtro.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: heading,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    if (_service.downloadedGames.isNotEmpty)
-                      TvFocusable(
-                        borderRadius: BorderRadius.circular(pillRadius),
-                        onTap: () => setState(() {
-                          _selectedGenre = _selectedGenre == 'Descargados'
-                              ? 'Todos'
-                              : 'Descargados';
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _selectedGenre == 'Descargados'
-                                ? accent
-                                : elevated,
-                            borderRadius: BorderRadius.circular(pillRadius),
-                            border: Border.all(
-                              color: _selectedGenre == 'Descargados'
-                                  ? accent
-                                  : border,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.download_done_rounded,
-                                size: 14,
-                                color: _selectedGenre == 'Descargados'
-                                    ? onAccent
-                                    : accent,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                '${_service.downloadedGames.length} · ${_formatStorage(_service.totalDownloadedBytes)}',
-                                style: TextStyle(
-                                  color: _selectedGenre == 'Descargados'
-                                      ? onAccent
-                                      : heading,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-
-            // ── Buscador global sobre las 7 consolas ───────────────────────
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  appPagePaddingHorizontal,
-                  2,
-                  appPagePaddingHorizontal,
-                  10,
-                ),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: _onSearchChanged,
-                  style: TextStyle(color: heading, fontSize: 14),
-                  textInputAction: TextInputAction.search,
-                  decoration: InputDecoration(
-                    hintText: 'Buscar entre +17,500 juegos (Mario, Zelda, Pokémon…)',
-                    hintStyle: TextStyle(color: subtitle, fontSize: 13),
-                    prefixIcon: Icon(Icons.search_rounded,
-                        color: subtitle, size: 20),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(Icons.close_rounded,
-                                color: subtitle, size: 19),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              _onSearchChanged('');
-                            },
-                          )
-                        : null,
-                    filled: true,
-                    fillColor: inputSurface,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 11,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(pillRadius),
-                      borderSide: BorderSide(color: border),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(pillRadius),
-                      borderSide: BorderSide(color: border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(pillRadius),
-                      borderSide: BorderSide(color: accent, width: 1.4),
-                    ),
                   ),
-                ),
-              ),
-            ),
-
-            // ── Selector de Consolas ───────────────────────────────────────
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: 40,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: appPagePaddingHorizontal,
-                  ),
-                  children: [
-                    _ConsolePill(
-                      label: 'Todas las consolas',
-                      selected: _selectedConsole == 'all',
-                      dotColor: accent,
-                      accent: accent,
-                      onAccent: onAccent,
-                      elevated: elevated,
-                      border: border,
-                      heading: heading,
-                      onTap: () => _selectConsole('all'),
-                    ),
-                    const SizedBox(width: 7),
-                    for (final c in ArcadeCatalogService.consoles) ...[
-                      _ConsolePill(
-                        label: c.shortName,
-                        selected: _selectedConsole == c.id,
-                        dotColor: Color(c.accentHex),
-                        accent: accent,
-                        onAccent: onAccent,
-                        elevated: elevated,
-                        border: border,
-                        heading: heading,
-                        onTap: () => _selectConsole(c.id),
-                      ),
-                      const SizedBox(width: 7),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-
-            // ── Hero Cinematográfico ───────────────────────────────────────
-            if (showHeroAndRails)
-              SliverToBoxAdapter(
-                child: Padding(
+                )
+              else
+                SliverPadding(
                   padding: const EdgeInsets.fromLTRB(
                     appPagePaddingHorizontal,
-                    14,
+                    4,
                     appPagePaddingHorizontal,
-                    6,
+                    72,
                   ),
-                  child: _ArcadeHeroCard(
-                    game: hero,
-                    isDownloaded: _service.isDownloaded(hero),
-                    downloadState: _service.downloadStateOf(hero.id),
-                    accent: accent,
-                    onAccent: onAccent,
-                    onPlay: () => _playGame(hero),
-                    onDetails: () => _showGameDetails(hero),
-                  ),
-                ),
-              ),
-
-            // ── Rail «Seguir jugando» ──────────────────────────────────────
-            if (showHeroAndRails && _service.recentGames.isNotEmpty)
-              SliverToBoxAdapter(
-                child: _ArcadeHorizontalRail(
-                  title: 'Seguir jugando',
-                  games: _service.recentGames,
-                  service: _service,
-                  accent: accent,
-                  heading: heading,
-                  subtitle: subtitle,
-                  elevated: elevated,
-                  border: border,
-                  onTap: _showGameDetails,
-                ),
-              ),
-
-            // ── Rail «Mis ROMs offline» ────────────────────────────────────
-            if (showHeroAndRails && _service.downloadedGames.isNotEmpty)
-              SliverToBoxAdapter(
-                child: _ArcadeHorizontalRail(
-                  title: 'Mis ROMs descargadas (Offline)',
-                  games: _service.downloadedGames,
-                  service: _service,
-                  accent: accent,
-                  heading: heading,
-                  subtitle: subtitle,
-                  elevated: elevated,
-                  border: border,
-                  onTap: _showGameDetails,
-                ),
-              ),
-
-            // ── Chips de Género ────────────────────────────────────────────
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 6),
-                child: SizedBox(
-                  height: 34,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: appPagePaddingHorizontal,
+                  sliver: SliverGrid(
+                    delegate: SliverChildBuilderDelegate(
+                      (_, idx) {
+                        final g = visibleGames[idx];
+                        return ArcadePosterCard(
+                          key: ValueKey('grid-${g.id}'),
+                          game: g,
+                          downloaded: _service.isDownloaded(g),
+                          downloadState: _service.downloadStateOf(g.id),
+                          expandInGrid: true,
+                          onTap: () => _showGameDetails(g),
+                        );
+                      },
+                      childCount: visibleGames.length,
                     ),
-                    itemCount: _genres.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 7),
-                    itemBuilder: (_, i) {
-                      final g = _genres[i];
-                      final sel = _selectedGenre == g;
-                      return TvFocusable(
-                        borderRadius: BorderRadius.circular(pillRadius),
-                        onTap: () => setState(() {
-                          _selectedGenre = g;
-                          _visibleLimit = 60;
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: sel
-                                ? accent.withValues(alpha: 0.16)
-                                : elevated,
-                            borderRadius: BorderRadius.circular(pillRadius),
-                            border: Border.all(
-                              color: sel ? accent : border,
-                              width: 0.9,
-                            ),
-                          ),
-                          child: Center(
-                            child: Text(
-                              g,
-                              style: TextStyle(
-                                color: sel ? accent : heading,
-                                fontSize: 12,
-                                fontWeight:
-                                    sel ? FontWeight.w800 : FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-
-            // ── Encabezado de sección + conteo real ────────────────────────
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  appPagePaddingHorizontal,
-                  8,
-                  appPagePaddingHorizontal,
-                  8,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _searchQuery.isNotEmpty
-                            ? 'Resultados para «$_searchQuery»'
-                            : (_selectedConsole == 'all'
-                                ? 'Catálogo Arcade · $_selectedGenre'
-                                : '${ArcadeCatalogService.consoleById(_selectedConsole).fullName} · $_selectedGenre'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: appSectionTitleStyle(context)
-                            .copyWith(fontSize: 16),
-                      ),
-                    ),
-                    if (isConsoleLoading)
-                      SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: accent,
-                        ),
-                      )
-                    else
-                      Text(
-                        '${games.length} juegos',
-                        style: TextStyle(
-                          color: subtitle,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-
-            // ── Grid de Juegos con carátula HD + descarga directa ──────────
-            if (visibleGames.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(28),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.sports_esports_outlined,
-                          size: 46,
-                          color: subtitle.withValues(alpha: 0.45),
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          isConsoleLoading
-                              ? 'Indexando catálogo completo de la consola…'
-                              : 'No se encontraron juegos con este filtro.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: heading,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      childAspectRatio: 0.56,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 14,
                     ),
                   ),
                 ),
-              )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  appPagePaddingHorizontal,
-                  2,
-                  appPagePaddingHorizontal,
-                  36,
-                ),
-                sliver: SliverGrid(
-                  delegate: SliverChildBuilderDelegate(
-                    (_, idx) {
-                      final g = visibleGames[idx];
-                      return _ArcadeGameTile(
-                        game: g,
-                        downloaded: _service.isDownloaded(g),
-                        downloadState: _service.downloadStateOf(g.id),
-                        accent: accent,
-                        heading: heading,
-                        subtitle: subtitle,
-                        elevated: elevated,
-                        border: border,
-                        onTap: () => _showGameDetails(g),
-                      );
-                    },
-                    childCount: visibleGames.length,
-                  ),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: cols,
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 10,
-                    childAspectRatio: 0.72,
-                  ),
-                ),
-              ),
-          ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _editorialChip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
+    final surface = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final subColor = AppColors.contentSubtitleFor(context);
+
+    return TvFocusable(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(18),
+      margin: const EdgeInsets.only(right: 8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? accent : surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected ? accent : border,
+            width: 0.8,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? onAccent : subColor,
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+          ),
         ),
       ),
     );
   }
 }
 
-class _ArcadeHeroCard extends StatelessWidget {
-  final ArcadeGame game;
-  final bool isDownloaded;
-  final ArcadeDownloadState downloadState;
-  final Color accent;
-  final Color onAccent;
-  final VoidCallback onPlay;
-  final VoidCallback onDetails;
+/// Hero Carousel Full-Bleed cinematográfico para Inutix Arcade —
+/// hermano gemelo de `HeroCarousel` en Inicio (mismo layout, degradado,
+/// botones píldora `▶ Jugar` blanco puro + `ⓘ Detalles` e indicadores).
+class _ArcadeHeroCarousel extends StatefulWidget {
+  final List<ArcadeGame> games;
+  final ArcadeCatalogService service;
+  final Future<void> Function(ArcadeGame) onPlay;
+  final void Function(ArcadeGame) onDetails;
 
-  const _ArcadeHeroCard({
-    required this.game,
-    required this.isDownloaded,
-    required this.downloadState,
-    required this.accent,
-    required this.onAccent,
+  const _ArcadeHeroCarousel({
+    required this.games,
+    required this.service,
+    required this.onPlay,
+    required this.onDetails,
+  });
+
+  @override
+  State<_ArcadeHeroCarousel> createState() => _ArcadeHeroCarouselState();
+}
+
+class _ArcadeHeroCarouselState extends State<_ArcadeHeroCarousel>
+    with SingleTickerProviderStateMixin {
+  static const _autoMs = 8000;
+  late final PageController _pageCtrl;
+  late final AnimationController _kenBurns;
+  Timer? _autoTimer;
+  int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageCtrl = PageController();
+    _kenBurns = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: _autoMs),
+    );
+    _startAutoAdvance();
+  }
+
+  void _startAutoAdvance() {
+    _autoTimer?.cancel();
+    if (widget.games.length <= 1) return;
+    _kenBurns.forward(from: 0);
+    _autoTimer = Timer.periodic(const Duration(milliseconds: _autoMs), (_) {
+      if (!mounted || !_pageCtrl.hasClients) return;
+      final next = (_index + 1) % widget.games.length;
+      _pageCtrl.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 480),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoTimer?.cancel();
+    _kenBurns.dispose();
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.games.isEmpty) return const SizedBox.shrink();
+    final isTv = TvModeService.of(context);
+    final accent = AppColors.accentFor(context);
+    final subColor = AppColors.contentSubtitleFor(context);
+    final heroH = isTv ? 348.0 : 284.0;
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: appPagePaddingHorizontal,
+          ),
+          child: Container(
+            height: heroH,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.12),
+                width: 0.8,
+              ),
+              boxShadow: isTv
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.42),
+                        blurRadius: 20,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                PageView.builder(
+                  controller: _pageCtrl,
+                  itemCount: widget.games.length,
+                  onPageChanged: (i) {
+                    setState(() => _index = i);
+                    _kenBurns.forward(from: 0);
+                  },
+                  itemBuilder: (context, i) {
+                    final game = widget.games[i];
+                    final console =
+                        ArcadeCatalogService.consoleById(game.consoleId);
+                    final consoleColor = Color(console.accentHex);
+                    final dl = widget.service.downloadStateOf(game.id);
+                    final downloaded = widget.service.isDownloaded(game);
+
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        // Fondo cinematográfico a sangre completa con Ken Burns suave
+                        AnimatedBuilder(
+                          animation: _kenBurns,
+                          builder: (_, child) => Transform.scale(
+                            scale: 1.0 + (_kenBurns.value * 0.06),
+                            child: child,
+                          ),
+                          child: ArcadeBoxartCanvas(
+                            game: game,
+                            consoleColor: consoleColor,
+                            consoleShort: console.shortName,
+                            preferBackdrop: true,
+                          ),
+                        ),
+
+                        // Doble viñeta Carbon cinematográfica (igual a HeroCarousel)
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color(0x38000000),
+                                Color(0x18000000),
+                                Color(0xC807080C),
+                                Color(0xF507080C),
+                              ],
+                              stops: [0.0, 0.28, 0.68, 1.0],
+                            ),
+                          ),
+                        ),
+
+                        // Contenido editorial sobre el degradado inferior
+                        Positioned(
+                          left: 18,
+                          right: 18,
+                          bottom: 18,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.2),
+                                        width: 0.7,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      console.fullName.toUpperCase(),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.7,
+                                      ),
+                                    ),
+                                  ),
+                                  if (game.year.isNotEmpty) ...[
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      '${game.year} · ${game.genre}',
+                                      style: TextStyle(
+                                        color:
+                                            Colors.white.withValues(alpha: 0.76),
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                game.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 23,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.6,
+                                  height: 1.12,
+                                ),
+                              ),
+                              if (game.description.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  game.description,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.74),
+                                    fontSize: 12.5,
+                                    height: 1.32,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 14),
+                              Row(
+                                children: [
+                                  // Botón blanco puro idéntico a "▶ Reproducir" en Inicio
+                                  TvFocusable(
+                                    borderRadius: BorderRadius.circular(24),
+                                    onTap: dl.isDownloading
+                                        ? null
+                                        : () => widget.onPlay(game),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 18,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            AppColors.playbackPrimaryBackground,
+                                        borderRadius: BorderRadius.circular(24),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(
+                                            Icons.play_arrow_rounded,
+                                            color: AppColors
+                                                .playbackPrimaryForeground,
+                                            size: 20,
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            dl.isDownloading
+                                                ? '${(dl.progress * 100).round()}%'
+                                                : 'Jugar',
+                                            style: const TextStyle(
+                                              color: AppColors
+                                                  .playbackPrimaryForeground,
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  // Botón Detalles en vidrio oscuro translúcido
+                                  TvFocusable(
+                                    borderRadius: BorderRadius.circular(24),
+                                    onTap: () => widget.onDetails(game),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(24),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.2),
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            downloaded
+                                                ? Icons.download_done_rounded
+                                                : Icons.info_outline_rounded,
+                                            color: Colors.white,
+                                            size: 16,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            downloaded
+                                                ? 'Offline'
+                                                : 'Detalles',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+
+                // Barra de progreso fina al pie (idéntica a HeroCarousel)
+                if (widget.games.length > 1)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 2,
+                    child: ColoredBox(
+                      color: Colors.white.withValues(alpha: 0.08),
+                      child: AnimatedBuilder(
+                        animation: _kenBurns,
+                        builder: (_, __) => Align(
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            widthFactor: _kenBurns.value,
+                            child: ColoredBox(
+                              color: accent.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+
+        // Indicadores de diapositiva animados debajo del Hero (— • • • •)
+        if (widget.games.length > 1) ...[
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(widget.games.length, (i) {
+              final active = i == _index;
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                width: active ? 20 : 6,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: active
+                      ? AppColors.contentHeadingFor(context)
+                      : subColor.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              );
+            }),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Riel «Seguir jugando» panorámico (222×136) idéntico a `ContinueWatchingRail`
+/// en Inicio: captura panorámica del juego + botón Play circular blanco al centro.
+class _ArcadeContinuePlayingRail extends StatelessWidget {
+  final List<ArcadeGame> games;
+  final ArcadeCatalogService service;
+  final Future<void> Function(ArcadeGame) onPlay;
+  final void Function(ArcadeGame) onDetails;
+
+  const _ArcadeContinuePlayingRail({
+    required this.games,
+    required this.service,
     required this.onPlay,
     required this.onDetails,
   });
 
   @override
   Widget build(BuildContext context) {
-    final console = ArcadeCatalogService.consoleById(game.consoleId);
-    final consoleColor = Color(console.accentHex);
-    final radius = AppColors.cardRadiusFor(context) + 4;
+    final border = AppColors.cardBorderFor(context);
+    final elevated = AppColors.elevatedSurfaceFor(context);
 
-    return Container(
-      height: 224,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            consoleColor.withValues(alpha: 0.28),
-            AppColors.cardSurfaceFor(context),
-            AppColors.carbonScaffold,
-          ],
-        ),
-        border: Border.all(
-          color: consoleColor.withValues(alpha: 0.35),
-          width: 1,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Row(
-                          children: [
-                            _MiniBadge(
-                              label: console.shortName,
-                              bg: consoleColor,
-                              fg: Colors.white,
-                            ),
-                            const SizedBox(width: 6),
-                            _MiniBadge(
-                              label: game.genre,
-                              bg: Colors.white.withValues(alpha: 0.1),
-                              fg: Colors.white,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          game.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 19,
-                            fontWeight: FontWeight.w900,
-                            height: 1.15,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          game.description.isNotEmpty
-                              ? game.description
-                              : '${console.fullName} · ${game.sizeLabel}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xFFB5BBC6),
-                            fontSize: 12,
-                            height: 1.3,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            TvFocusable(
-                              borderRadius: BorderRadius.circular(24),
-                              onTap:
-                                  downloadState.isDownloading ? null : onPlay,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 15,
-                                  vertical: 9,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  borderRadius: BorderRadius.circular(24),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.play_arrow_rounded,
-                                        size: 18, color: onAccent),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      downloadState.isDownloading
-                                          ? '${(downloadState.progress * 100).round()}%'
-                                          : 'Jugar',
-                                      style: TextStyle(
-                                        color: onAccent,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w900,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            TvFocusable(
-                              borderRadius: BorderRadius.circular(24),
-                              onTap: onDetails,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 9,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(24),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.18),
-                                  ),
-                                ),
-                                child: Text(
-                                  isDownloaded ? '✓ Offline' : 'Detalles',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Container(
-                    width: 112,
-                    height: 148,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.45),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: _GameBoxart(
-                      game: game,
-                      consoleColor: consoleColor,
-                      consoleShort: console.shortName,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ArcadeHorizontalRail extends StatelessWidget {
-  final String title;
-  final List<ArcadeGame> games;
-  final ArcadeCatalogService service;
-  final Color accent;
-  final Color heading;
-  final Color subtitle;
-  final Color elevated;
-  final Color border;
-  final void Function(ArcadeGame) onTap;
-
-  const _ArcadeHorizontalRail({
-    required this.title,
-    required this.games,
-    required this.service,
-    required this.accent,
-    required this.heading,
-    required this.subtitle,
-    required this.elevated,
-    required this.border,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(
             appPagePaddingHorizontal,
-            14,
+            12,
             appPagePaddingHorizontal,
-            8,
+            appSectionTitleGap,
           ),
-          child: Text(title, style: appSectionTitleStyle(context)),
+          child: Text('Seguir jugando', style: appSectionTitleStyle(context)),
         ),
         SizedBox(
-          height: 176,
+          height: 152,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(
               horizontal: appPagePaddingHorizontal,
+              vertical: 6,
             ),
             itemCount: games.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 10),
+            separatorBuilder: (_, __) => const SizedBox(width: 14),
             itemBuilder: (_, i) {
               final g = games[i];
-              return SizedBox(
-                width: 122,
-                child: _ArcadeGameTile(
-                  game: g,
-                  downloaded: service.isDownloaded(g),
-                  downloadState: service.downloadStateOf(g.id),
-                  accent: accent,
-                  heading: heading,
-                  subtitle: subtitle,
-                  elevated: elevated,
-                  border: border,
-                  onTap: () => onTap(g),
+              final console = ArcadeCatalogService.consoleById(g.consoleId);
+              final consoleColor = Color(console.accentHex);
+              final downloaded = service.isDownloaded(g);
+
+              return TvFocusable(
+                onTap: () => onPlay(g),
+                onLongPress: () => onDetails(g),
+                borderRadius: BorderRadius.circular(14),
+                focusScale: 1.04,
+                child: Container(
+                  width: 222,
+                  decoration: BoxDecoration(
+                    color: elevated,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: border, width: 0.8),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ArcadeBoxartCanvas(
+                        game: g,
+                        consoleColor: consoleColor,
+                        consoleShort: console.shortName,
+                        preferBackdrop: true,
+                      ),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Color(0x28000000),
+                              Color(0x18000000),
+                              Color(0xD8000000),
+                            ],
+                          ),
+                        ),
+                      ),
+                      // Botón circular Play blanco idéntico a ContinueWatchingRail
+                      Center(
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.92),
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                blurRadius: 12,
+                              ),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
+                            color: Colors.black,
+                            size: 26,
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: 11,
+                        right: 11,
+                        bottom: 10,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${console.shortName}${downloaded ? ' · Listo offline' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.78),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              g.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               );
             },
@@ -1179,298 +1309,232 @@ class _ArcadeHorizontalRail extends StatelessWidget {
   }
 }
 
-class _ArcadeGameTile extends StatelessWidget {
-  final ArcadeGame game;
-  final bool downloaded;
-  final ArcadeDownloadState downloadState;
-  final Color accent;
-  final Color heading;
-  final Color subtitle;
-  final Color elevated;
-  final Color border;
-  final VoidCallback onTap;
+/// Riel «Top 10 hoy en Arcade» con números editoriales gigantes —
+/// idéntico al Top 10 de Inicio (`home_tab.dart`).
+class _ArcadeTop10Rail extends StatelessWidget {
+  final List<ArcadeGame> games;
+  final void Function(ArcadeGame) onTap;
 
-  const _ArcadeGameTile({
-    required this.game,
-    required this.downloaded,
-    required this.downloadState,
-    required this.accent,
-    required this.heading,
-    required this.subtitle,
-    required this.elevated,
-    required this.border,
+  const _ArcadeTop10Rail({
+    required this.games,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final console = ArcadeCatalogService.consoleById(game.consoleId);
-    final consoleColor = Color(console.accentHex);
-    final radius = AppColors.cardRadiusFor(context);
+    if (games.isEmpty) return const SizedBox.shrink();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final heading = AppColors.contentHeadingFor(context);
+    const cardW = 104.0;
+    const cardH = 152.0;
 
-    return TvFocusable(
-      borderRadius: BorderRadius.circular(radius),
-      onTap: onTap,
-      child: Container(
-        decoration: BoxDecoration(
-          color: elevated,
-          borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: border, width: 0.8),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            appPagePaddingHorizontal,
+            12,
+            appPagePaddingHorizontal,
+            8,
+          ),
+          child: Text(
+            'Top 10 hoy en Arcade',
+            style: appSectionTitleStyle(context),
+          ),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _GameBoxart(
-                    game: game,
-                    consoleColor: consoleColor,
-                    consoleShort: console.shortName,
-                  ),
-                  Positioned(
-                    top: 6,
-                    left: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: consoleColor.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Text(
-                        console.shortName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (downloaded)
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: Container(
-                        padding: const EdgeInsets.all(3.5),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          Icons.download_done_rounded,
-                          size: 12,
-                          color: accent,
-                        ),
-                      ),
-                    ),
-                  if (downloadState.isDownloading)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: LinearProgressIndicator(
-                        value: downloadState.progress,
-                        minHeight: 4,
-                        backgroundColor: Colors.black54,
-                        color: accent,
-                      ),
-                    ),
-                ],
-              ),
+        SizedBox(
+          height: cardH + 34,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(
+              horizontal: appPagePaddingHorizontal,
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 7, 8, 7),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    game.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: heading,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w800,
-                      height: 1.18,
-                    ),
+            itemCount: games.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (context, idx) {
+              final g = games[idx];
+              final rank = idx + 1;
+              final console = ArcadeCatalogService.consoleById(g.consoleId);
+              final consoleColor = Color(console.accentHex);
+
+              return TvFocusable(
+                key: ValueKey('arcade-top10-$rank'),
+                onTap: () => onTap(g),
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: cardW + 34,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      SizedBox(
+                        height: cardH,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Positioned(
+                              left: -4,
+                              bottom: -8,
+                              child: Text(
+                                '$rank',
+                                style: TextStyle(
+                                  fontSize: rank == 10 ? 64 : 74,
+                                  fontWeight: FontWeight.w900,
+                                  height: 0.9,
+                                  letterSpacing: -4,
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.16)
+                                      : Colors.black.withValues(alpha: 0.12),
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              right: 0,
+                              top: 0,
+                              bottom: 0,
+                              width: cardW,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: ArcadeBoxartCanvas(
+                                  game: g,
+                                  consoleColor: consoleColor,
+                                  consoleShort: console.shortName,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      SizedBox(
+                        width: cardW,
+                        child: Text(
+                          g.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: heading,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    game.sizeLabel.isNotEmpty
-                        ? '${game.genre} · ${game.sizeLabel}'
-                        : game.genre,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: subtitle,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+                ),
+              );
+            },
+          ),
         ),
-      ),
+      ],
     );
   }
 }
 
-class _GameBoxart extends StatelessWidget {
-  final ArcadeGame game;
-  final Color consoleColor;
-  final String consoleShort;
+/// Riel horizontal editorial de juegos estilo `ContentRail` (pósters 128×188 +
+/// encabezado limpio y botón opcional «Ver todo >»).
+class _ArcadeContentRail extends StatelessWidget {
+  final String title;
+  final List<ArcadeGame> games;
+  final ArcadeCatalogService service;
+  final void Function(ArcadeGame) onTap;
+  final VoidCallback? onMore;
 
-  const _GameBoxart({
-    required this.game,
-    required this.consoleColor,
-    required this.consoleShort,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final fallback = Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            consoleColor.withValues(alpha: 0.42),
-            const Color(0xFF14151D),
-          ],
-        ),
-      ),
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.sports_esports_rounded,
-            size: 28,
-            color: Colors.white.withValues(alpha: 0.72),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            game.title,
-            maxLines: 2,
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
-
-    if (game.boxartUrl.isEmpty) return fallback;
-    return FastArtwork(
-      url: game.boxartUrl,
-      fit: BoxFit.cover,
-      placeholder: fallback,
-    );
-  }
-}
-
-class _ConsolePill extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final Color dotColor;
-  final Color accent;
-  final Color onAccent;
-  final Color elevated;
-  final Color border;
-  final Color heading;
-  final VoidCallback onTap;
-
-  const _ConsolePill({
-    required this.label,
-    required this.selected,
-    required this.dotColor,
-    required this.accent,
-    required this.onAccent,
-    required this.elevated,
-    required this.border,
-    required this.heading,
+  const _ArcadeContentRail({
+    required this.title,
+    required this.games,
+    required this.service,
     required this.onTap,
+    this.onMore,
   });
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(AppColors.pillRadiusFor(context));
-    return TvFocusable(
-      borderRadius: radius,
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? accent : elevated,
-          borderRadius: radius,
-          border: Border.all(color: selected ? accent : border, width: 0.9),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: selected ? onAccent : dotColor,
-                shape: BoxShape.circle,
+    if (games.isEmpty) return const SizedBox.shrink();
+    final subColor = AppColors.contentSubtitleFor(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            appPagePaddingHorizontal,
+            10,
+            10,
+            appSectionTitleGap,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: appSectionTitleStyle(context),
+                ),
               ),
-            ),
-            const SizedBox(width: 7),
-            Text(
-              label,
-              style: TextStyle(
-                color: selected ? onAccent : heading,
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
-              ),
-            ),
-          ],
+              if (onMore != null)
+                TextButton(
+                  onPressed: onMore,
+                  style: TextButton.styleFrom(
+                    foregroundColor: subColor,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Ver todo',
+                        style: TextStyle(
+                          color: subColor,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 17,
+                        color: subColor,
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ),
-      ),
-    );
-  }
-}
-
-class _MiniBadge extends StatelessWidget {
-  final String label;
-  final Color bg;
-  final Color fg;
-
-  const _MiniBadge({
-    required this.label,
-    required this.bg,
-    required this.fg,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: fg,
-          fontSize: 10,
-          fontWeight: FontWeight.w800,
+        SizedBox(
+          height: 252,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            cacheExtent: TvModeService.instance.isTv ? 360 : 640,
+            addAutomaticKeepAlives: false,
+            padding: const EdgeInsets.symmetric(
+              horizontal: appPagePaddingHorizontal,
+              vertical: 8,
+            ),
+            itemCount: games.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 14),
+            itemBuilder: (_, i) {
+              final g = games[i];
+              return ArcadePosterCard(
+                key: ValueKey('rail-$title-${g.id}'),
+                game: g,
+                downloaded: service.isDownloaded(g),
+                downloadState: service.downloadStateOf(g.id),
+                width: 128,
+                height: 188,
+                onTap: () => onTap(g),
+              );
+            },
+          ),
         ),
-      ),
+      ],
     );
   }
 }

@@ -1,0 +1,643 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../services/arcade_catalog_service.dart';
+import '../services/tv_mode_service.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_ui.dart';
+import 'arcade_poster_card.dart';
+import 'tv_focusable.dart';
+
+/// Ficha editorial a pantalla completa de un juego de Inutix Arcade —
+/// diseñada con la misma estética cinematográfica que `VodDetailModal`
+/// (Películas, Series y Anime):
+/// - Lienzo superior inmersivo (~42% del alto) con captura real del juego +
+///   carátula oficial nítida y viñeta hacia el fondo del tema activo.
+/// - Botón primario píldora blanca pura (`▶ Jugar ahora`) + botón secundario
+///   de descarga offline / eliminar ROM.
+/// - Metadatos claros, capacidades del emulador y riel «Títulos similares».
+class ArcadeDetailModal extends StatefulWidget {
+  final ArcadeGame game;
+  final Future<void> Function(ArcadeGame game) onPlay;
+  final void Function(ArcadeGame game) onSelectSimilar;
+
+  const ArcadeDetailModal({
+    super.key,
+    required this.game,
+    required this.onPlay,
+    required this.onSelectSimilar,
+  });
+
+  static Future<void> show(
+    BuildContext context, {
+    required ArcadeGame game,
+    required Future<void> Function(ArcadeGame game) onPlay,
+    required void Function(ArcadeGame game) onSelectSimilar,
+  }) {
+    final isTv = TvModeService.of(context);
+    return Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        fullscreenDialog: true,
+        opaque: true,
+        pageBuilder: (_, __, ___) => ArcadeDetailModal(
+          game: game,
+          onPlay: onPlay,
+          onSelectSimilar: onSelectSimilar,
+        ),
+        transitionsBuilder: (_, animation, __, child) {
+          if (isTv) {
+            return FadeTransition(
+              opacity: CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              ),
+              child: child,
+            );
+          }
+          final tween = Tween(
+            begin: const Offset(0, 1),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: Curves.easeOutCubic));
+          return SlideTransition(position: animation.drive(tween), child: child);
+        },
+      ),
+    );
+  }
+
+  @override
+  State<ArcadeDetailModal> createState() => _ArcadeDetailModalState();
+}
+
+class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
+  final _service = ArcadeCatalogService.instance;
+  bool _hasSave = false;
+  late List<ArcadeGame> _similar;
+
+  @override
+  void initState() {
+    super.initState();
+    _similar = _service.findSimilarGames(widget.game, limit: 10);
+    unawaited(_checkSaveState());
+  }
+
+  Future<void> _checkSaveState() async {
+    final exists = await _service.hasSaveState(widget.game.id);
+    if (mounted) setState(() => _hasSave = exists);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final game = widget.game;
+    final console = ArcadeCatalogService.consoleById(game.consoleId);
+    final consoleColor = Color(console.accentHex);
+    final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
+    final heading = AppColors.contentHeadingFor(context);
+    final subtitle = AppColors.contentSubtitleFor(context);
+    final surface = AppColors.cardSurfaceFor(context);
+    final elevated = AppColors.elevatedSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final accent = AppColors.accentFor(context);
+    final screenH = MediaQuery.of(context).size.height;
+    final heroH = (screenH * 0.42).clamp(250.0, 390.0);
+
+    return Scaffold(
+      backgroundColor: scaffoldBg,
+      body: ListenableBuilder(
+        listenable: _service,
+        builder: (context, _) {
+          final downloaded = _service.isDownloaded(game);
+          final dl = _service.downloadStateOf(game.id);
+
+          return Stack(
+            children: [
+              CustomScrollView(
+                slivers: [
+                  // ── Lienzo Hero Cinematográfico (captura + degradado + carátula) ──
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: heroH,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ArcadeBoxartCanvas(
+                            game: game,
+                            consoleColor: consoleColor,
+                            consoleShort: console.shortName,
+                            preferBackdrop: true,
+                          ),
+                          // Viñeta cinematográfica hacia el color del scaffold
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.48),
+                                  Colors.black.withValues(alpha: 0.16),
+                                  scaffoldBg.withValues(alpha: 0.84),
+                                  scaffoldBg,
+                                ],
+                                stops: const [0.0, 0.35, 0.78, 1.0],
+                              ),
+                            ),
+                          ),
+                          // Carátula oficial flotante + título centrado (igual que VodDetailModal)
+                          Positioned(
+                            left: appPagePaddingHorizontal,
+                            right: appPagePaddingHorizontal,
+                            bottom: 12,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: game.hasLandscapeBoxart ? 168 : 114,
+                                  height: game.hasLandscapeBoxart ? 118 : 148,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(alpha: 0.2),
+                                      width: 1,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color:
+                                            Colors.black.withValues(alpha: 0.65),
+                                        blurRadius: 24,
+                                        offset: const Offset(0, 10),
+                                      ),
+                                    ],
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: ArcadeBoxartCanvas(
+                                    game: game,
+                                    consoleColor: consoleColor,
+                                    consoleShort: console.shortName,
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                Text(
+                                  game.title,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: heading,
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: -0.6,
+                                    height: 1.12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  // ── Metadatos + Chips editoriales ────────────────────────────
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        appPagePaddingHorizontal,
+                        4,
+                        appPagePaddingHorizontal,
+                        0,
+                      ),
+                      child: Column(
+                        children: [
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              _MetaPill(
+                                label: console.fullName,
+                                bg: consoleColor.withValues(alpha: 0.18),
+                                fg: consoleColor,
+                                border: consoleColor.withValues(alpha: 0.35),
+                              ),
+                              if (game.year.isNotEmpty)
+                                _MetaPill(
+                                  label: game.year,
+                                  bg: elevated,
+                                  fg: subtitle,
+                                  border: border,
+                                ),
+                              _MetaPill(
+                                label: game.genre,
+                                bg: elevated,
+                                fg: subtitle,
+                                border: border,
+                              ),
+                              if (game.sizeLabel.isNotEmpty)
+                                _MetaPill(
+                                  label: game.sizeLabel,
+                                  bg: elevated,
+                                  fg: subtitle,
+                                  border: border,
+                                ),
+                              if (downloaded)
+                                const _MetaPill(
+                                  label: '✓ Listo offline',
+                                  bg: Color(0x2810B981),
+                                  fg: Color(0xFF34D399),
+                                  border: Color(0x6610B981),
+                                ),
+                              if (_hasSave)
+                                _MetaPill(
+                                  label: 'Partida guardada',
+                                  bg: accent.withValues(alpha: 0.16),
+                                  fg: accent,
+                                  border: accent.withValues(alpha: 0.35),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 18),
+
+                          // Progreso de descarga en tiempo real si está bajando
+                          if (dl.isDownloading) ...[
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: LinearProgressIndicator(
+                                value: dl.progress > 0 ? dl.progress : null,
+                                minHeight: 5,
+                                backgroundColor: elevated,
+                                color: accent,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Descargando ROM… ${(dl.progress * 100).round()}%',
+                              style: TextStyle(
+                                color: subtitle,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+
+                          // Sinopsis editorial
+                          if (game.description.isNotEmpty)
+                            Text(
+                              game.description,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: subtitle,
+                                fontSize: 13.5,
+                                height: 1.48,
+                              ),
+                            )
+                          else
+                            Text(
+                              'Clásico oficial de ${console.fullName} (región ${game.region}). Descarga la ROM una sola vez para jugar sin conexión con controles táctiles Pro o mando Bluetooth/USB.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: subtitle,
+                                fontSize: 13.5,
+                                height: 1.48,
+                              ),
+                            ),
+
+                          const SizedBox(height: 20),
+
+                          // Tarjeta sobria de compatibilidad del emulador
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: surface,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: border, width: 0.8),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: _FeatureBadge(
+                                    icon: Icons.touch_app_rounded,
+                                    label: 'Táctil Pro',
+                                    color: heading,
+                                    sub: subtitle,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _FeatureBadge(
+                                    icon: Icons.sports_esports_rounded,
+                                    label: 'Mando BT',
+                                    color: heading,
+                                    sub: subtitle,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _FeatureBadge(
+                                    icon: Icons.save_rounded,
+                                    label: 'Guardado',
+                                    color: heading,
+                                    sub: subtitle,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _FeatureBadge(
+                                    icon: Icons.wifi_off_rounded,
+                                    label: 'Offline',
+                                    color: heading,
+                                    sub: subtitle,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  // ── Carrusel «Títulos similares» (igual que VodDetailModal) ──
+                  if (_similar.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: appPagePaddingHorizontal,
+                              ),
+                              child: Text(
+                                'Títulos Similares',
+                                style: appSectionTitleStyle(context),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              height: 246,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: appPagePaddingHorizontal,
+                                  vertical: 6,
+                                ),
+                                itemCount: _similar.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(width: 14),
+                                itemBuilder: (_, i) {
+                                  final s = _similar[i];
+                                  return ArcadePosterCard(
+                                    key: ValueKey('sim-${s.id}'),
+                                    game: s,
+                                    downloaded: _service.isDownloaded(s),
+                                    downloadState:
+                                        _service.downloadStateOf(s.id),
+                                    width: 124,
+                                    height: 184,
+                                    onTap: () {
+                                      Navigator.of(context).pop();
+                                      widget.onSelectSimilar(s);
+                                    },
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                  const SliverToBoxAdapter(child: SizedBox(height: 112)),
+                ],
+              ),
+
+              // ── Botón cerrar superior izquierda (idéntico a VodDetailModal) ──
+              Positioned(
+                top: 8,
+                left: 12,
+                child: SafeArea(
+                  child: TvFocusable(
+                    borderRadius: BorderRadius.circular(22),
+                    onTap: () => Navigator.of(context).pop(),
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.56),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.16),
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+              // ── Barra CTA inferior fija (píldora blanca Jugar + Descargar/Borrar) ──
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        scaffoldBg.withValues(alpha: 0.0),
+                        scaffoldBg.withValues(alpha: 0.94),
+                        scaffoldBg,
+                      ],
+                    ),
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        appPagePaddingHorizontal,
+                        14,
+                        appPagePaddingHorizontal,
+                        14,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TvFocusable(
+                              borderRadius: BorderRadius.circular(28),
+                              onTap: dl.isDownloading
+                                  ? null
+                                  : () async {
+                                      Navigator.of(context).pop();
+                                      await widget.onPlay(game);
+                                    },
+                              child: Container(
+                                height: 50,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 14),
+                                decoration: BoxDecoration(
+                                  color: AppColors.playbackPrimaryBackground,
+                                  borderRadius: BorderRadius.circular(28),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      dl.isDownloading
+                                          ? Icons.downloading_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 22,
+                                      color:
+                                          AppColors.playbackPrimaryForeground,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        dl.isDownloading
+                                            ? 'Descargando ${(dl.progress * 100).round()}%'
+                                            : (_hasSave
+                                                ? 'Continuar partida'
+                                                : (downloaded
+                                                    ? 'Jugar ahora'
+                                                    : 'Descargar y jugar')),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: AppColors
+                                              .playbackPrimaryForeground,
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: -0.2,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          TvFocusable(
+                            borderRadius: BorderRadius.circular(25),
+                            onTap: dl.isDownloading
+                                ? null
+                                : () async {
+                                    HapticFeedback.selectionClick();
+                                    if (downloaded) {
+                                      await _service.deleteRom(game);
+                                    } else {
+                                      await _service.downloadRom(game);
+                                    }
+                                  },
+                            child: Container(
+                              width: 50,
+                              height: 50,
+                              decoration: BoxDecoration(
+                                color: elevated,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: downloaded
+                                      ? AppColors.liveRed.withValues(alpha: 0.45)
+                                      : border,
+                                ),
+                              ),
+                              child: Icon(
+                                downloaded
+                                    ? Icons.delete_outline_rounded
+                                    : Icons.download_rounded,
+                                color:
+                                    downloaded ? AppColors.liveRed : heading,
+                                size: 22,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _MetaPill extends StatelessWidget {
+  final String label;
+  final Color bg;
+  final Color fg;
+  final Color border;
+
+  const _MetaPill({
+    required this.label,
+    required this.bg,
+    required this.fg,
+    required this.border,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: border, width: 0.8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: fg,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+class _FeatureBadge extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final Color sub;
+
+  const _FeatureBadge({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.sub,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 19, color: color),
+        const SizedBox(height: 5),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: sub,
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+}

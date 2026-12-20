@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tubotv/services/arcade_catalog_service.dart';
+import 'package:tubotv/widgets/arcade_detail_modal.dart';
+import 'package:tubotv/widgets/arcade_poster_card.dart';
 import 'package:tubotv/widgets/arcade_touch_gamepad.dart';
 
 void main() {
@@ -122,6 +125,53 @@ void main() {
       expect(find.text('R'), findsOneWidget);
       expect(find.text('START'), findsOneWidget);
       expect(find.text('2×'), findsOneWidget);
+    });
+
+    testWidgets(
+        'ArcadePosterCard y ArcadeDetailModal renderizan estilo cinematográfico sin overflow en 360dp',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final game = ArcadeCatalogService.featuredClassics.first;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 128,
+              child: ArcadePosterCard(
+                game: game,
+                downloaded: true,
+                downloadState: const ArcadeDownloadState(),
+                width: 128,
+                height: 188,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(game.title), findsAtLeastNWidgets(1));
+      expect(find.text('OFFLINE'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: ArcadeDetailModal(
+            game: game,
+            onPlay: (_) async {},
+            onSelectSimilar: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(game.title), findsAtLeastNWidgets(1));
+      expect(find.text('Títulos Similares'), findsOneWidget);
     });
   });
 }

@@ -64,6 +64,20 @@ class ArcadeGame {
   String get downloadUrl =>
       'https://archive.org/download/$archiveId/${Uri.encodeComponent(fileName)}';
 
+  /// Captura panorámica real del gameplay en Libretro (`Named_Snaps`) con
+  /// respaldo automático a la carátula si no aplica.
+  String get backdropUrl => boxartUrl.contains('/Named_Boxarts/')
+      ? boxartUrl.replaceFirst('/Named_Boxarts/', '/Named_Snaps/')
+      : boxartUrl;
+
+  /// Pantalla de título oficial del juego en Libretro (`Named_Titles`).
+  String get titleScreenUrl => boxartUrl.contains('/Named_Boxarts/')
+      ? boxartUrl.replaceFirst('/Named_Boxarts/', '/Named_Titles/')
+      : boxartUrl;
+
+  /// Las cajas de SNES y N64 son apaisadas (4:3); el resto son cuadradas/verticales.
+  bool get hasLandscapeBoxart => consoleId == 'snes' || consoleId == 'n64';
+
   String get sizeLabel {
     if (sizeBytes <= 0) return '';
     if (sizeBytes >= 1024 * 1024) {
@@ -1112,6 +1126,64 @@ class ArcadeCatalogService extends ChangeNotifier {
       );
     } catch (_) {}
     notifyListeners();
+  }
+
+  /// Devuelve juegos relacionados (primero misma saga/franquicia, luego misma
+  /// consola y género) para el carrusel «Títulos similares» de la ficha Arcade.
+  List<ArcadeGame> findSimilarGames(ArcadeGame game, {int limit = 10}) {
+    final pool = <ArcadeGame>[
+      ...featuredClassics,
+      ...cachedGamesForConsole(game.consoleId),
+    ];
+    final stopWords = <String>{
+      'the',
+      'super',
+      'new',
+      'and',
+      'of',
+      'in',
+      'to',
+      'for',
+      'edition',
+      'version',
+      'advance',
+      'color',
+      '64',
+      'ii',
+      'iii',
+      'iv',
+      'dx',
+    };
+    final tokens = game.title
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length >= 3 && !stopWords.contains(w))
+        .toSet();
+
+    final seen = <String>{'${game.consoleId}|${game.title.toLowerCase()}'};
+    final scored = <MapEntry<ArcadeGame, int>>[];
+
+    for (final c in pool) {
+      final key = '${c.consoleId}|${c.title.toLowerCase()}';
+      if (seen.contains(key)) continue;
+      seen.add(key);
+
+      var score = 0;
+      final lower = c.title.toLowerCase();
+      for (final t in tokens) {
+        if (lower.contains(t)) score += 30;
+      }
+      if (c.consoleId == game.consoleId) score += 12;
+      if (c.genre == game.genre) score += 10;
+      if (c.isFeatured) score += 8;
+      if (score > 0) {
+        scored.add(MapEntry(c, score));
+      }
+    }
+
+    scored.sort((a, b) => b.value.compareTo(a.value));
+    return scored.take(limit).map((e) => e.key).toList();
   }
 
   Future<void> _persistDownloadedMeta() async {

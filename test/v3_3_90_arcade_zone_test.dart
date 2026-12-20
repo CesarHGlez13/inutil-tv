@@ -63,7 +63,21 @@ void main() {
       for (final g in ArcadeCatalogService.featuredClassics) {
         expect(g.downloadUrl, startsWith('https://archive.org/download/'));
         expect(g.boxartUrl, startsWith('https://raw.githubusercontent.com/'));
+        expect(g.backdropUrl, contains('/Named_Snaps/'));
       }
+    });
+
+    test('findSimilarGames prioriza misma saga y consola sin duplicar el juego',
+        () {
+      final mario = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.title.contains('Super Mario World'));
+      final similar = ArcadeCatalogService.instance.findSimilarGames(mario);
+      expect(similar, isNotEmpty);
+      expect(similar.any((g) => g.id == mario.id), isFalse);
+      expect(
+        similar.take(4).any((g) => g.title.toLowerCase().contains('mario')),
+        isTrue,
+      );
     });
   });
 
