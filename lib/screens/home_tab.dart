@@ -34,6 +34,7 @@ import '../widgets/fast_artwork.dart';
 import '../widgets/hero_carousel.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/vod_detail_modal.dart';
+import 'arcade_screen.dart';
 import 'downloads_screen.dart';
 import 'player_screen.dart';
 import 'search_screen.dart';
@@ -90,6 +91,7 @@ class _HomeTabState extends State<HomeTab> {
     'Cine',
     'Series',
     'Anime',
+    'Arcade',
     'Mi Lista',
     'Descargas',
   ];
@@ -466,7 +468,17 @@ class _HomeTabState extends State<HomeTab> {
                           final selected = f == _quickFilter;
                           return TvFocusable(
                             key: ValueKey('home-filter-$f'),
-                            onTap: () => setState(() => _quickFilter = f),
+                            onTap: () {
+                              if (f == 'Arcade') {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => const ArcadeScreen(),
+                                  ),
+                                );
+                                return;
+                              }
+                              setState(() => _quickFilter = f);
+                            },
                             borderRadius: BorderRadius.circular(18),
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 160),
@@ -1146,10 +1158,86 @@ class _HomeTabState extends State<HomeTab> {
             padding: const EdgeInsets.symmetric(
               horizontal: appPagePaddingHorizontal,
             ),
-            itemCount: hubs.length,
+            itemCount: hubs.length + 1,
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, idx) {
-              final hub = hubs[idx];
+              if (idx == 0) {
+                const base = Color(0xFF6D28D9);
+                return TvFocusable(
+                  key: const ValueKey('home-hub-arcade'),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ArcadeScreen(),
+                      ),
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    width: 168,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          base.withValues(alpha: 0.92),
+                          Color.lerp(base, Colors.black, 0.58)!,
+                        ],
+                      ),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.22),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.sports_esports_rounded,
+                              color: Colors.white,
+                              size: 15,
+                            ),
+                            SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                'Inutix Arcade',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '7 consolas · +17,500 ROMs',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.85),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+              final hub = hubs[idx - 1];
               final base = Color(hub.accentColorValue);
               return TvFocusable(
                 key: ValueKey('home-hub-${hub.id}'),

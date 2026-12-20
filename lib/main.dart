@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart' hide Playable;
 
 import 'models/models.dart';
 import 'screens/anime_screen.dart';
+import 'screens/arcade_screen.dart';
 import 'screens/downloads_screen.dart';
 import 'screens/home_tab.dart';
 import 'screens/movies_screen.dart';
@@ -910,6 +911,21 @@ class _MainScaffoldState extends State<MainScaffold> {
                           ),
                           const SizedBox(height: 2),
                         ],
+                        _tvRailItem(
+                          context,
+                          label: 'Arcade',
+                          glyph: InutilGlyph.sparkles,
+                          selected: false,
+                          expanded: showLabels,
+                          accent: accent,
+                          headingColor: headingColor,
+                          subColor: subColor,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const ArcadeScreen(),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),

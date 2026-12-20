@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.89';
+  static const String appVersion = '3.3.90';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,7 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Nuevo Inutix Arcade (Juegos Retro): catálogo con más de 17,500 clásicos de SNES, GBA, N64, NES, Sega Genesis, Game Boy Color y Game Boy con carátulas HD, descarga directa de ROMs para jugar offline, controles táctiles y mandos Bluetooth/USB y guardado de partidas al instante',
     'Películas y continuidad de la saga: en la ficha de series y anime ahora ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada y acceso directo a la serie principal desde cualquier película',
     'Vista previa en miniatura al adelantar: al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando sin reinicios al soltar',
     'Idioma original con subtítulos en español y nuevo panel de Audio: cambia al instante entre Español Latino e idioma original sin perder tu minuto, ahora con nombres claros de idioma, calidad de audio y búsqueda directa de subtítulos',

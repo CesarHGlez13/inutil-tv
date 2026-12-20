@@ -1,5 +1,12 @@
 # Changelog — Inutix TV
 
+## 3.3.90 — 2026-12-20
+- **Nuevo Inutix Arcade (Juegos Retro):** explora y juega más de 17,500 clásicos de Super Nintendo, Game Boy Advance, Nintendo 64, NES, Sega Genesis, Game Boy Color y Game Boy desde Inicio o Smart TV, con carátulas oficiales HD, búsqueda instantánea, descarga de ROMs en un toque para jugar sin conexión, controles táctiles o mando Bluetooth/USB y guardado/carga de partidas en cualquier momento.
+- **Películas y continuidad de la saga:** en la ficha de series y anime ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada, marca automática ✓ Vista y acceso directo a la serie principal desde cualquier película.
+- **Vista previa en miniatura al adelantar:** al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando al segundo preciso sin reinicios al soltar.
+- **Idioma original con subtítulos en español y nuevo panel de Audio:** cambia al instante entre Español Latino e idioma original sin perder tu minuto, ahora con nombres claros de idioma, calidad de audio y búsqueda directa de subtítulos.
+- **Perfil Niños más seguro y fluido:** aislamiento reforzado en perfiles, navegación rápida sin tirones y acceso seguro a Inutix Arcade.
+
 ## 3.3.89 — 2026-12-20
 - **Películas y continuidad de la saga:** en la ficha de series y anime ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada, marca automática ✓ Vista y acceso directo a la serie principal desde cualquier película.
 - **Vista previa en miniatura al adelantar:** al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando al segundo preciso sin reinicios al soltar.
