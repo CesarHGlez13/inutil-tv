@@ -266,9 +266,8 @@ class TvDailyUsageService {
     ];
 
     final configuredAudio = AppSettingsService.instance.preferredAudioLang;
-    final preferredAudio = configuredAudio != 'auto'
-        ? configuredAudio
-        : taste.preferredAudio;
+    final preferredAudio =
+        configuredAudio != 'auto' ? configuredAudio : taste.preferredAudio;
 
     return <String, dynamic>{
       'schemaVersion': 1,

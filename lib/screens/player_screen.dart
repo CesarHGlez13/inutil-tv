@@ -21,8 +21,11 @@ import '../services/inutil_wrapped_service.dart';
 import '../services/next_episode_preloader.dart';
 import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';
+import '../services/playback_quality_and_timing.dart';
+import '../services/scrub_thumbnail_engine.dart';
 import '../services/sleep_timer_service.dart';
 import '../services/smart_skip_service.dart';
+import '../services/spatial_audio_service.dart';
 import '../services/stream_validator.dart';
 import '../services/tv_daily_usage_service.dart';
 import '../services/tv_mode_service.dart';
@@ -32,6 +35,7 @@ import '../services/vod_catalog_service.dart';
 import '../services/vod_playback_warmup_service.dart';
 import '../services/watch_history.dart';
 import '../services/watch_party_service.dart';
+import '../services/youtube_direct_resolver.dart';
 import '../theme/app_colors.dart';
 import '../theme/inutil_icons.dart';
 import '../widgets/fast_artwork.dart';
@@ -74,11 +78,17 @@ class PlayerScreen extends StatefulWidget {
   final String posterUrl;
   final bool isVod;
   final bool isAnime;
+
+  /// Modo tráiler: desactiva el failover/cambio de servidor a mitad de
+  /// reproducción (`_canAutoRecoverMidPlayback`), que en clips cortos solo
+  /// interrumpe la reproducción sin beneficio.
+  final bool isTrailer;
   final String? animeId;
   final VodItem? vodItem;
   final List<VodEpisode>? episodeList;
   final int initialEpisodeIndex;
   final Duration? initialPosition;
+  final String? initialAudioLang;
   final List<Channel>? channelList;
   final int initialChannelIndex;
 
@@ -90,11 +100,13 @@ class PlayerScreen extends StatefulWidget {
     this.posterUrl = '',
     this.isVod = false,
     this.isAnime = false,
+    this.isTrailer = false,
     this.animeId,
     this.vodItem,
     this.episodeList,
     this.initialEpisodeIndex = 0,
     this.initialPosition,
+    this.initialAudioLang,
     this.channelList,
     this.initialChannelIndex = 0,
   });
@@ -107,6 +119,37 @@ class PlayerScreen extends StatefulWidget {
       r'\.(mp4|mkv|webm|m4v|mov|avi|ts|m2ts|flv)$',
     ).firstMatch(path);
     return match?.group(1) ?? 'mp4';
+  }
+
+  /// Errores auxiliares de libmpv (subtítulos externos `timedtext`/`.vtt`/`.srt`,
+  /// propiedades opcionales, caché de archivo, metadatos) que NUNCA deben
+  /// tumbar la reproducción del video principal ni disparar failover.
+  static bool isBenignPlaybackError(String msg) {
+    final l = msg.toLowerCase();
+    // No tragar errores fatales de red/códec/demuxer que contengan palabras
+    // genéricas como "unknown error" o "unsupported codec".
+    if (l.contains('failed to open') &&
+        !l.contains('timedtext') &&
+        !l.contains('.vtt') &&
+        !l.contains('.srt') &&
+        !l.contains('.ass') &&
+        !l.contains('subtitle')) {
+      return false;
+    }
+    return l.contains('deprecated') ||
+        l.contains('subtitle') ||
+        l.contains('metadata') ||
+        l.contains('timedtext') ||
+        l.contains('fmt=vtt') ||
+        l.contains('.vtt') ||
+        l.contains('.srt') ||
+        l.contains('.ass') ||
+        l.contains('sub-add') ||
+        l.contains('failed to create file cache') ||
+        l.contains('property not found') ||
+        l.contains('option not found') ||
+        l.contains('unknown property') ||
+        l.contains('unsupported option');
   }
 
   /// Convierte cualquier etiqueta interna de fuente en un nombre limpio para el
@@ -174,14 +217,61 @@ class PlayerScreen extends StatefulWidget {
     return trimmed;
   }
 
+  /// Indica si `vo=mediacodec_embed` en Smart TV se colgó durante esta sesión
+  /// (p. ej. deadlock de `C2BqBuffer` en `c2.amlogic.avc.decoder`). Mientras
+  /// esté activo, las aperturas posteriores usan `vo=gpu` + `hwdec=no` para
+  /// garantizar reproducción inmediata sin reiniciar la app.
+  static bool _tvZeroCopyPoisoned = false;
+
+  @visibleForTesting
+  static bool get isTvZeroCopyPoisoned => _tvZeroCopyPoisoned;
+
+  /// Marca que `vo=mediacodec_embed` se bloqueó en este proceso (p. ej.
+  /// detectado también desde `TvScreen` en TV en Vivo) para que las aperturas
+  /// futuras usen `vo=gpu` + `hwdec=no` sin colgarse.
+  static void markTvZeroCopyPoisoned() {
+    _tvZeroCopyPoisoned = true;
+  }
+
+  @visibleForTesting
+  static void resetTvCodecHealthForTest() {
+    _tvZeroCopyPoisoned = false;
+  }
+
+  /// Devuelve la configuración `(vo, hwdec, enableHardwareAcceleration)` para
+  /// `VideoControllerConfiguration` respetando modo TV y recuperación automática.
+  static ({String vo, String hwdec, bool enableHardwareAcceleration})
+      resolveVideoControllerConfig({
+    required bool isTv,
+    required bool hwAcceleration,
+    required bool forceSoftwareFallback,
+    bool? tvZeroCopyPoisonedOverride,
+  }) {
+    final poisoned = tvZeroCopyPoisonedOverride ?? _tvZeroCopyPoisoned;
+    if (forceSoftwareFallback || (isTv && poisoned)) {
+      return (vo: 'gpu', hwdec: 'no', enableHardwareAcceleration: false);
+    }
+    final useZeroCopyTv = isTv && hwAcceleration;
+    return (
+      vo: useZeroCopyTv ? 'mediacodec_embed' : 'gpu',
+      hwdec:
+          useZeroCopyTv ? 'mediacodec' : (hwAcceleration ? 'auto-safe' : 'no'),
+      enableHardwareAcceleration: hwAcceleration,
+    );
+  }
+
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
 class _PlayerScreenState extends State<PlayerScreen>
     with SingleTickerProviderStateMixin {
-  late final Player _player;
-  late final VideoController _controller;
+  late Player _player;
+  late VideoController _controller;
+  bool _usingZeroCopyTv = false;
+  int _playGeneration = 0;
+  int _autoSubSearchGen = -1;
+  bool _didCodecFallbackForCurrent = false;
   final _focusNode = FocusNode();
   final _playPauseFocusNode = FocusNode();
   final _scrubberFocusNode = FocusNode();
@@ -213,6 +303,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   String? _error;
   String _detectedQuality = '';
 
+  final Stopwatch _switchTotalSw = Stopwatch();
+  final Stopwatch _loadSw = Stopwatch();
+  int _lastResolveMs = 0;
+  String _activeTimingSrc = '';
+  bool _timingLoggedForCurrent = false;
+  final CellularDeferredTask _smartSkipDeferred = CellularDeferredTask();
+  final CellularDeferredTask _subtitleDeferred = CellularDeferredTask();
+
   String? _hudToast;
   Timer? _hudToastTimer;
   Timer? _hideTimer;
@@ -226,10 +324,22 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _triedCrossProviderFallback = false;
   bool _switchingMidPlayback = false;
 
-  // Ripple doble toque ±10s
+  /// Momento del último seek iniciado por el usuario (o resume). Durante una
+  /// ventana corta de gracia el buffer del seek NO se cuenta como stall del
+  /// servidor: se da chance al servidor estable de recuperarse en la nueva
+  /// posición en vez de cambiar de servidor.
+  DateTime? _lastSeekAt;
+  static const Duration _seekGraceWindow = Duration(seconds: 10);
+
+  // Ripple doble toque ±10s + coalescencia de seek rápido en TV (evita
+  // vaciar MediaCodec en cada pulsación de D-Pad Right/Left).
   int _seekRippleDir = 0;
   int _seekRippleAccum = 0;
   Timer? _seekRippleTimer;
+  Timer? _tvSeekCommitTimer;
+  Duration? _tvPendingSeekTarget;
+  int _tvSeekBurstCount = 0;
+  DateTime? _tvLastSeekStepAt;
 
   // Gestos brillo / volumen + arrastre suave de barra de progreso
   bool _draggingBrightness = false;
@@ -237,6 +347,30 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _brightnessVal = 0.6;
   double _volumeVal = 1.0;
   double? _scrubbingMs;
+  double? _scrubOriginMs;
+
+  // Motor independiente de miniaturas al arrastrar (scrubbing preview):
+  // extrae fotogramas 280px en un decoder software aislado SIN tocar ni
+  // vaciar jamás el buffer del reproductor principal.
+  late final ScrubThumbnailEngine _scrubThumbEngine = ScrubThumbnailEngine(
+    enabled: !TvModeService.instance.isTv,
+  );
+  Uint8List? _scrubThumbBytes;
+  double? _scrubThumbMs;
+  int? _scrubThumbAtMs;
+  int _scrubSessionGen = 0;
+  // El video queda EN PAUSA durante todo el arrastre del scrubber y se reanuda
+  // al soltar (solo si estaba reproduciendo antes de tocar la barra).
+  bool _wasPlayingBeforeScrub = false;
+  int _initialSeekAttempts = 0;
+  // Control universal anti-reinicio-a-0 al adelantar/soltar en series y cine:
+  // serializa `seek -> play`, conserva el destino real si ocurre failover o
+  // reconexión FFmpeg a byte 0, y evita rebotes visuales de la barra.
+  int _seekOpGen = 0;
+  Duration? _lastRequestedSeekTarget;
+  DateTime? _lastRequestedSeekAt;
+  Duration? _pendingVisualSeekTarget;
+  DateTime? _pendingVisualSeekUntil;
 
   // Subtítulos Pro: desfase (s), tamaño y color aplicados en tiempo real
   double _subDelaySec = 0.0;
@@ -271,6 +405,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool get _hasChannels =>
       widget.channelList != null && widget.channelList!.isNotEmpty;
 
+  bool _playerReady = false;
+  bool _lastAudioNormalize = false;
+  bool _lastSpatialAudio = false;
+
   bool get _isLiveChannelMode =>
       _hasChannels && !widget.isVod && widget.vodItem == null && !_hasEpisodes;
 
@@ -279,7 +417,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       (widget.isVod ||
           widget.vodItem != null ||
           _hasEpisodes ||
-          _player.state.duration > Duration.zero);
+          (_playerReady && _player.state.duration > Duration.zero));
 
   /// Solo mostramos controles centrales cuando el video realmente está activo
   /// y NO hay error ni resolución en curso (cero colisión de overlays).
@@ -293,7 +431,287 @@ class _PlayerScreenState extends State<PlayerScreen>
   String get _desiredSessionAudioLang =>
       AudioLanguagePriority.resolveDesiredAudioLang(
         activeSessionLang: _activeAudioLang,
+        preferActiveSession: _activeAudioLang.isNotEmpty,
       );
+
+  /// Idioma efectivo actual (servidor activo -> sesión -> preferencia).
+  String get _effectiveCurrentAudioLang {
+    if (_current >= 0 && _current < _activePlayables.length) {
+      final norm = AudioLanguagePriority.normalizeLanguage(
+        _activePlayables[_current].label,
+      );
+      if (norm.isNotEmpty) return norm;
+    }
+    return _desiredSessionAudioLang;
+  }
+
+  /// Busca y activa automáticamente subtítulos en español (embebidos primero y
+  /// OpenSubtitles v3 en línea como respaldo) cuando se reproduce en idioma
+  /// original y no hay subtítulos activos todavía.
+  Future<void> _autoEnableSpanishSubtitlesIfNeeded(
+    int gen, {
+    bool forceSearch = false,
+  }) async {
+    if (!mounted || gen != _playGeneration) return;
+    final activeSubId = _player.state.track.subtitle.id;
+    if (activeSubId != 'no' && activeSubId != 'auto' && !forceSearch) {
+      return;
+    }
+
+    // 1. Pista de subtítulos embebida en español (instantáneo).
+    final embeddedSubs = _player.state.tracks.subtitle
+        .where((s) => s.id != 'no' && s.id != 'auto')
+        .toList();
+    for (final s in embeddedSubs) {
+      if (AudioLanguagePriority.isSpanishTrack(
+        title: s.title,
+        language: s.language,
+      )) {
+        try {
+          await _player.setSubtitleTrack(s);
+          return;
+        } catch (_) {}
+      }
+    }
+
+    // 2. Respaldo automático con subtítulos en línea (Español).
+    final item = widget.vodItem;
+    if (item == null || widget.isTrailer) return;
+    if (!forceSearch && _autoSubSearchGen == gen) return;
+    _autoSubSearchGen = gen;
+
+    final ep = (_hasEpisodes &&
+            _episodeIndex >= 0 &&
+            _episodeIndex < widget.episodeList!.length)
+        ? widget.episodeList![_episodeIndex]
+        : null;
+    try {
+      final results = await ExternalSubtitleService.instance.search(
+        title: item.title,
+        year: item.year,
+        isSeries: item.isSeries,
+        seasonNumber: ep?.seasonNumber ?? 1,
+        episodeNumber: ep?.episodeNumber ?? 1,
+        language: 'es',
+      );
+      if (!mounted || gen != _playGeneration || results.isEmpty) return;
+      final curSub = _player.state.track.subtitle.id;
+      if (curSub != 'no' && curSub != 'auto') return;
+
+      final best = results.firstWhere(
+        (e) =>
+            AudioLanguagePriority.normalizeLanguage(e.language) == 'latino' ||
+            AudioLanguagePriority.normalizeLanguage(e.language) == 'espanol' ||
+            e.language.toLowerCase().contains('español') ||
+            e.language.toLowerCase().contains('espanol') ||
+            e.language.toLowerCase() == 'es',
+        orElse: () => results.first,
+      );
+      final path =
+          await ExternalSubtitleService.instance.downloadToTempFile(best);
+      if (!mounted || gen != _playGeneration || path == null) return;
+      await _player.setSubtitleTrack(
+        SubtitleTrack.uri(
+          path,
+          title: best.label.isNotEmpty ? best.label : 'Español',
+          language: best.language.isNotEmpty ? best.language : 'es',
+        ),
+      );
+      _showHudToast('Subtítulos en español activados');
+    } catch (_) {}
+  }
+
+  /// Cambia entre Español Latino, Español e Idioma Original (Subtitulado)
+  /// conservando el segundo exacto de reproducción. Primero verifica pistas de
+  /// audio embebidas en el archivo actual (cambio instantáneo 0 ms con
+  /// subtítulos automáticos en español); si no hay pista embebida, busca en los
+  /// servidores cargados o resuelve al vuelo en fuentes alternas.
+  Future<void> _switchAudioLanguage(String targetLang) async {
+    final normTarget = AudioLanguagePriority.normalizeLanguage(targetLang);
+    if (normTarget.isEmpty) return;
+    final labelHuman = switch (normTarget) {
+      'latino' => 'Español Latino',
+      'espanol' => 'Español',
+      'sub' => 'Original (Subtitulado)',
+      _ => targetLang,
+    };
+
+    final reqEp = _episodeIndex;
+    final prevPos = _effectiveResumePosition();
+    final prevLang = _activeAudioLang;
+    _activeAudioLang = normTarget;
+    if (_hasNextEpisode) {
+      NextEpisodePreloader.instance.cancel();
+      _preloadTriggerTimer?.cancel();
+      _preloadScheduledForCurrent = false;
+    }
+    unawaited(
+      TvTasteProfileService.instance.recordAudioChoice(
+        labelHuman,
+        item: widget.vodItem,
+      ),
+    );
+
+    // 0. Revisar si el video actual YA incluye una pista de audio embebida del
+    //    idioma pedido (p. ej. multi-audio Latino + Inglés/Japonés).
+    if (_hasVideo) {
+      final embeddedAudios = _player.state.tracks.audio
+          .where((a) => a.id != 'no' && a.id != 'auto')
+          .toList();
+      if (embeddedAudios.length > 1) {
+        AudioTrack? embeddedMatch;
+        if (normTarget == 'sub') {
+          for (final a in embeddedAudios) {
+            if (AudioLanguagePriority.isOriginalNonSpanishTrack(
+              title: a.title,
+              language: a.language,
+            )) {
+              embeddedMatch = a;
+              break;
+            }
+          }
+        } else {
+          for (final a in embeddedAudios) {
+            final meta = '${a.title ?? ''} ${a.language ?? ''}';
+            if (AudioLanguagePriority.normalizeLanguage(meta) == normTarget) {
+              embeddedMatch = a;
+              break;
+            }
+          }
+          if (embeddedMatch == null && normTarget == 'latino') {
+            for (final a in embeddedAudios) {
+              if (AudioLanguagePriority.isSpanishTrack(
+                title: a.title,
+                language: a.language,
+              )) {
+                embeddedMatch = a;
+                break;
+              }
+            }
+          }
+        }
+        if (embeddedMatch != null) {
+          await _player.setAudioTrack(embeddedMatch);
+          if (!mounted) return;
+          if (normTarget == 'sub') {
+            _showHudToast('Audio original con subtítulos en español');
+            unawaited(
+              _autoEnableSpanishSubtitlesIfNeeded(
+                _playGeneration,
+                forceSearch: true,
+              ),
+            );
+          } else {
+            await _player.setSubtitleTrack(SubtitleTrack.no());
+            _showHudToast('Audio: $labelHuman');
+          }
+          return;
+        }
+      }
+    }
+
+    // 1. Buscar primero en los servidores ya resueltos para este título/episodio
+    //    (omitiendo servidores que ya fallaron/expiraron en DeadStreamRegistry).
+    final matchIdx = _activePlayables.indexWhere(
+      (p) =>
+          AudioLanguagePriority.normalizeLanguage(p.label) == normTarget &&
+          !DeadStreamRegistry.instance.isDead(p.url),
+    );
+    if (matchIdx >= 0) {
+      if (matchIdx == _current && _hasVideo) {
+        if (normTarget == 'sub') {
+          unawaited(_autoEnableSpanishSubtitlesIfNeeded(_playGeneration));
+        }
+        _showHudToast('Audio: $labelHuman');
+        return;
+      }
+      if (prevPos > const Duration(seconds: 2)) {
+        _resumePositionOverride = prevPos;
+        _initialSeekDone = false;
+        _initialSeekAttempts = 0;
+      }
+      _tried.clear();
+      _triedCrossProviderFallback = false;
+      _showHudToast('Cambiando audio a $labelHuman...');
+      await _play(matchIdx);
+      return;
+    }
+
+    // 2. Resolución cruzada entre fuentes (p. ej. Latino <-> Original/Sub).
+    final item = widget.vodItem;
+    if (item == null) {
+      _activeAudioLang = prevLang;
+      _showHudToast('$labelHuman no disponible aquí');
+      return;
+    }
+    final ep = (_hasEpisodes &&
+            _episodeIndex >= 0 &&
+            _episodeIndex < widget.episodeList!.length)
+        ? widget.episodeList![_episodeIndex]
+        : null;
+    _showHudToast('Buscando $labelHuman...');
+    var fresh = await VodCatalogService()
+        .resolveAllPlaybackSources(
+          item,
+          ep,
+          null,
+          normTarget,
+        )
+        .timeout(const Duration(seconds: 15), onTimeout: () => const []);
+    if (!mounted || _episodeIndex != reqEp) return;
+    var hasDesired = AudioLanguagePriority.hasDesiredLanguage(
+      fresh,
+      desiredLang: normTarget,
+    );
+    if (fresh.isEmpty || !hasDesired) {
+      final alt = await VodCatalogService()
+          .resolveAlternativeProviderSources(
+            item,
+            ep,
+            null,
+            normTarget,
+          )
+          .timeout(const Duration(seconds: 12), onTimeout: () => const []);
+      if (!mounted || _episodeIndex != reqEp) return;
+      if (alt.isNotEmpty) {
+        final existing = fresh.map((s) => s.url).toSet();
+        fresh = [
+          ...alt,
+          ...fresh.where((s) => existing.contains(s.url)),
+        ];
+        hasDesired = AudioLanguagePriority.hasDesiredLanguage(
+          fresh,
+          desiredLang: normTarget,
+        );
+      }
+    }
+    if (fresh.isEmpty || !hasDesired) {
+      _activeAudioLang = prevLang;
+      _showHudToast(
+        ep != null
+            ? '$labelHuman no disponible para este capítulo'
+            : '$labelHuman no disponible para este título',
+      );
+      return;
+    }
+    if (prevPos > const Duration(seconds: 2)) {
+      _resumePositionOverride = prevPos;
+      _initialSeekDone = false;
+      _initialSeekAttempts = 0;
+    }
+    _tried.clear();
+    _triedCrossProviderFallback = false;
+    _activePlayables = _prioritizePlayablesByAudio([
+      for (final s in fresh)
+        Playable(
+          s.quality.isEmpty ? 'Servidor HD' : s.quality,
+          s.url,
+          headers: s.headers,
+          subtitles: s.subtitles,
+        ),
+    ]);
+    await _play(0);
+  }
 
   List<Playable> _prioritizePlayablesByAudio(List<Playable> raw) {
     if (raw.length <= 1) return List<Playable>.of(raw);
@@ -314,6 +732,82 @@ class _PlayerScreenState extends State<PlayerScreen>
       return a.$1.compareTo(b.$1);
     });
     return [for (final e in indexed) e.$3];
+  }
+
+  int _audioRankOf(Playable p) => AudioLanguagePriority.rankForLabel(
+        p.label,
+        desiredLang: _desiredSessionAudioLang,
+      );
+
+  static Map<String, String> _probeHeadersOf(Playable p) {
+    if (p.headers.isEmpty) return const {};
+    return Map<String, String>.of(p.headers)
+      ..remove(YoutubeDirectResolver.kExternalAudioHeader);
+  }
+
+  /// Carrera previa: deja en el índice 0 el servidor MÁS RÁPIDO del idioma
+  /// preferido antes de abrir `libmpv`, para no arrancar en uno lento y
+  /// tener que cambiar a mitad de la reproducción. Usa mediciones cacheadas
+  /// de la resolución (0 ms) y sólo sondea lo que no se midió.
+  Future<void> _preselectFastestServer() async {
+    if (widget.isTrailer || !_isVodMode || _activePlayables.length < 2) return;
+    final before = _activePlayables;
+    final topRank = _audioRankOf(before.first);
+    final sameLang = before.where((p) => _audioRankOf(p) == topRank).length;
+    if (sameLang < 2) return;
+    final needsNetwork = before
+        .where((p) => _audioRankOf(p) == topRank)
+        .take(4)
+        .any((p) =>
+            ServerRace.isRaceable(p.url) && ServerRace.cached(p.url) == null);
+    if (needsNetwork && mounted) {
+      setState(() => _statusMessage = 'Eligiendo el servidor más rápido...');
+    }
+    final sw = Stopwatch()..start();
+    final ordered = await ServerRace.reorderTopGroup<Playable>(
+      before,
+      urlOf: (p) => p.url,
+      headersOf: _probeHeadersOf,
+      rankOf: _audioRankOf,
+      timeout: NetworkConfigService.instance.isCellular
+          ? const Duration(milliseconds: 3500)
+          : const Duration(milliseconds: 2800),
+    );
+    if (!mounted || !identical(before, _activePlayables)) return;
+    _activePlayables = ordered;
+    debugPrint(
+      '[ServerRace] ${sw.elapsedMilliseconds}ms '
+      'primario=${PlaybackQualityAndTiming.hostLabelForUrl(ordered.first.url, fallback: '?')} '
+      'cambio=${ordered.first.url != before.first.url}',
+    );
+  }
+
+  /// Antes de cambiar de servidor por trabón, vuelve a medir los no probados
+  /// del mismo idioma para saltar directo al más rápido (no en cadena).
+  Future<void> _refreshUntriedRace() async {
+    if (_activePlayables.length < 2) return;
+    final curRank = (_current >= 0 && _current < _activePlayables.length)
+        ? _audioRankOf(_activePlayables[_current])
+        : null;
+    final idx = <int>[
+      for (var i = 0; i < _activePlayables.length; i++)
+        if (!_tried.contains(i) &&
+            (curRank == null || _audioRankOf(_activePlayables[i]) == curRank))
+          i,
+    ];
+    if (idx.isEmpty) return;
+    await ServerRace.rankIndices(
+      [
+        for (final i in idx)
+          (
+            url: _activePlayables[i].url,
+            headers: _probeHeadersOf(_activePlayables[i]),
+            server: '',
+          ),
+      ],
+      maxCandidates: 4,
+      timeout: const Duration(milliseconds: 2200),
+    );
   }
 
   void _flushTasteSession({bool completed = false}) {
@@ -345,6 +839,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.initState();
     _activeTitle = widget.title;
     _activeSubtitle = widget.subtitle;
+    if (widget.initialAudioLang != null &&
+        widget.initialAudioLang!.trim().isNotEmpty) {
+      final norm =
+          AudioLanguagePriority.normalizeLanguage(widget.initialAudioLang!);
+      if (norm.isNotEmpty) _activeAudioLang = norm;
+    }
     _activePlayables = _prioritizePlayablesByAudio(widget.playables);
     _episodeIndex = widget.initialEpisodeIndex;
     // AVISA a TV en Vivo para que destruya su reproductor: en las TV Box de
@@ -352,6 +852,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     // la película cae a decodificación por software (se ve trabada).
     FullscreenPlaybackCoordinator.instance.begin();
     _channelIndex = widget.initialChannelIndex;
+
+    final settings = AppSettingsService.instance;
+    _createPlayerInstance(settings, forceSoftwareFallback: false);
     if (_isVodMode) {
       WatchPartyService.instance.addListener(_onWatchPartyChanged);
       _watchPartyKeepaliveTimer = Timer.periodic(
@@ -366,46 +869,19 @@ class _PlayerScreenState extends State<PlayerScreen>
         },
       );
     }
-
-    final settings = AppSettingsService.instance;
-    final isTv = TvModeService.instance.isTv;
-    final useZeroCopyTv = isTv && settings.hwAcceleration;
-    _player = Player(
-      configuration: PlayerConfiguration(
-        logLevel: MPVLogLevel.warn,
-        // En TV Box de 2 GB RAM (ej. Onn 4K) mantiene memoria estable sin swap.
-        bufferSize: isTv ? 16 * 1024 * 1024 : settings.bufferSizeBytes,
-        protocolWhitelist: const [
-          'file',
-          'tcp',
-          'tls',
-          'http',
-          'https',
-          'crypto',
-          'data',
-          'hls',
-          'applehttp',
-        ],
-      ),
+    _lastAudioNormalize = settings.audioNormalize;
+    _lastSpatialAudio = settings.spatialAudio;
+    settings.addListener(_onAudioSettingsChanged);
+    unawaited(
+      SpatialAudioService.instance.refresh().then((_) {
+        if (mounted && AppSettingsService.instance.spatialAudio) {
+          _configureSmoothMpv(AppSettingsService.instance);
+        }
+      }),
     );
-    _controller = VideoController(
-      _player,
-      configuration: VideoControllerConfiguration(
-        // En Smart TV / TV Box usa decodificación y renderizado directo en
-        // hardware (`vo=mediacodec_embed` + `hwdec=mediacodec`, zero-copy sobre
-        // SurfaceTexture OpenGLES en MainActivity) para mantener 1080p/4K a
-        // ~5% CPU sin los bloqueos de ImageReader/Vulkan ni el cuello de CPU
-        // de `mediacodec-copy` (~91% CPU en ARMv7).
-        // En celular mantiene `vo=gpu` + `hwdec=auto-safe`.
-        vo: useZeroCopyTv ? 'mediacodec_embed' : 'gpu',
-        hwdec: useZeroCopyTv
-            ? 'mediacodec'
-            : (settings.hwAcceleration ? 'auto-safe' : 'no'),
-        enableHardwareAcceleration: settings.hwAcceleration,
-        androidAttachSurfaceAfterVideoParameters: false,
-      ),
+    NetworkConfigService.instance.addTransportHandoffListener(
+      _onNetworkTransportHandoff,
     );
-    _configureSmoothMpv(settings);
 
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     SystemChrome.setPreferredOrientations([
@@ -421,8 +897,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     DeviceControlService.getBrightness().then((b) {
       if (mounted) _brightnessVal = b;
     });
-
-    _bindPlayerStreams();
 
     if (TvModeService.instance.isTv) {
       // En Smart TV arrancamos en pantalla completa limpia (sin iconos encima)
@@ -472,11 +946,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ? 'Anime'
                   : (item.isSeries ? 'Series' : 'Películas'))
               : 'TV en Vivo';
+          final safeChannelId = (_hasChannels &&
+                  _channelIndex >= 0 &&
+                  _channelIndex < widget.channelList!.length)
+              ? widget.channelList![_channelIndex].id
+              : _activeTitle;
           InutilTvWrappedService.instance.recordWatchDelta(
-            id: item?.id ??
-                (_hasChannels
-                    ? widget.channelList![_channelIndex].id
-                    : _activeTitle),
+            id: item?.id ?? safeChannelId,
             title: _activeTitle,
             category: cat,
             posterUrl: widget.posterUrl,
@@ -504,47 +980,174 @@ class _PlayerScreenState extends State<PlayerScreen>
     _resetHideTimer();
   }
 
+  void _createPlayerInstance(
+    AppSettingsService settings, {
+    required bool forceSoftwareFallback,
+  }) {
+    final isTv = TvModeService.instance.isTv;
+    final cfg = PlayerScreen.resolveVideoControllerConfig(
+      isTv: isTv,
+      hwAcceleration: settings.hwAcceleration,
+      forceSoftwareFallback: forceSoftwareFallback,
+    );
+    _usingZeroCopyTv = isTv && cfg.vo == 'mediacodec_embed';
+    _mpvProxyApplied = null;
+    _player = Player(
+      configuration: PlayerConfiguration(
+        logLevel: MPVLogLevel.warn,
+        // En TV Box de 2 GB RAM (ej. Onn 4K) mantiene memoria estable sin swap.
+        bufferSize: isTv ? 16 * 1024 * 1024 : settings.bufferSizeBytes,
+        protocolWhitelist: const [
+          'file',
+          'tcp',
+          'tls',
+          'http',
+          'https',
+          'crypto',
+          'data',
+          'hls',
+          'applehttp',
+        ],
+      ),
+    );
+    _playerReady = true;
+    _controller = VideoController(
+      _player,
+      configuration: VideoControllerConfiguration(
+        // En Smart TV / TV Box usa decodificación y renderizado directo en
+        // hardware (`vo=mediacodec_embed` + `hwdec=mediacodec`, zero-copy sobre
+        // SurfaceTexture OpenGLES en MainActivity) para mantener 1080p/4K a
+        // ~5% CPU sin los bloqueos de ImageReader/Vulkan ni el cuello de CPU
+        // de `mediacodec-copy` (~91% CPU en ARMv7). Si el decodificador de
+        // hardware se cuelga, conmuta automáticamente a `vo=gpu` + `hwdec=no`.
+        vo: cfg.vo,
+        hwdec: cfg.hwdec,
+        enableHardwareAcceleration: cfg.enableHardwareAcceleration,
+        androidAttachSurfaceAfterVideoParameters: false,
+      ),
+    );
+    _configureSmoothMpv(settings);
+    _bindPlayerStreams();
+  }
+
+  Future<void> _disposePlayerSafely(
+    Player p, {
+    required bool wasZeroCopyTv,
+    required bool notifyCoordinatorEnd,
+  }) async {
+    try {
+      await p.stop().timeout(const Duration(seconds: 2));
+      await p.dispose().timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      if (wasZeroCopyTv) {
+        PlayerScreen._tvZeroCopyPoisoned = true;
+        debugPrint(
+          '[PlayerScreen] mediacodec_embed tardó >2s al liberar; '
+          'activando modo seguro (vo=gpu/sw) para próximas reproducciones',
+        );
+      }
+    } catch (_) {
+    } finally {
+      if (notifyCoordinatorEnd) {
+        FullscreenPlaybackCoordinator.instance.end();
+      }
+    }
+  }
+
+  /// Auto-recuperación en caliente si `vo=mediacodec_embed` (Amlogic MediaCodec)
+  /// se cuelga en `_player.open()` o no puede decodificar un flujo específico:
+  /// destruye la instancia colgada con timeout acotado y recrea el reproductor
+  /// en modo seguro (`vo=gpu` + `hwdec=no`) reintentando el mismo flujo.
+  ///
+  /// [poisonProcessWide] sólo debe ser `true` cuando el hardware MediaCodec se
+  /// bloqueó de verdad (timeout en `_player.open()` o `dispose()`), para no
+  /// degradar futuras reproducciones sanas por un solo servidor lento o raro.
+  void _recoverFromDeadlockedTvCodec(
+    int index, {
+    required bool poisonProcessWide,
+  }) {
+    if (!mounted) return;
+    if (poisonProcessWide) {
+      PlayerScreen._tvZeroCopyPoisoned = true;
+    }
+    _didCodecFallbackForCurrent = true;
+    _stallTimer?.cancel();
+    _rebufferTimer?.cancel();
+    _scrubThumbEngine.cancelPending();
+    _scrubSessionGen++;
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+
+    final oldPlayer = _player;
+    final wasZeroCopy = _usingZeroCopyTv;
+    unawaited(
+      _disposePlayerSafely(
+        oldPlayer,
+        wasZeroCopyTv: wasZeroCopy,
+        notifyCoordinatorEnd: false,
+      ),
+    );
+
+    _createPlayerInstance(
+      AppSettingsService.instance,
+      forceSoftwareFallback: true,
+    );
+    _tried.remove(index);
+    setState(() {
+      _buffering = true;
+      _hasVideo = false;
+      _error = null;
+      _statusMessage = 'Optimizando decodificador de TV...';
+    });
+    unawaited(_play(index));
+  }
+
   /// Configura libmpv para reproducción fluida sin tirones en red y offline.
+  void _onNetworkTransportHandoff(
+    NetworkTransport from,
+    NetworkTransport to,
+  ) {
+    if (!mounted) return;
+    // Ajusta al vuelo buffer/timeouts de libmpv al cambiar Wi-Fi ↔ Datos móviles
+    // sin cortar jamás la reproducción en curso.
+    _configureSmoothMpv(AppSettingsService.instance);
+    if (_hasVideo &&
+        _buffering &&
+        _isPlaying &&
+        !_resolving &&
+        _error == null) {
+      _armMidPlaybackRebufferWatchdog();
+    }
+  }
+
+  void _onAudioSettingsChanged() {
+    if (!mounted || !_playerReady) return;
+    final settings = AppSettingsService.instance;
+    if (settings.audioNormalize == _lastAudioNormalize &&
+        settings.spatialAudio == _lastSpatialAudio) {
+      return;
+    }
+    _lastAudioNormalize = settings.audioNormalize;
+    _lastSpatialAudio = settings.spatialAudio;
+    _configureSmoothMpv(settings);
+  }
+
   void _configureSmoothMpv(AppSettingsService settings) {
     if (_player.platform is! NativePlayer) return;
     final np = _player.platform as NativePlayer;
     final isVod = widget.isVod || widget.vodItem != null || _hasEpisodes;
     final isTv = TvModeService.instance.isTv;
-    final props = <String, String>{
-      'cache': 'yes',
-      'cache-pause': 'yes',
-      'cache-pause-initial': 'yes',
-      // Arranque ágil (0.6s VOD / 0.5s En Vivo) con proxy local adelantando segmentos
-      'cache-pause-wait': isVod ? '0.6' : '0.5',
-      'demuxer-max-bytes': isTv
-          ? (isVod ? '20MiB' : '10MiB')
-          : (settings.ultraBuffer ? '64MiB' : '32MiB'),
-      'demuxer-max-back-bytes': isTv ? '6MiB' : '16MiB',
-      'demuxer-readahead-secs':
-          isTv ? (isVod ? '32' : '8') : (isVod ? '60' : '12'),
-      // Sonda FFmpeg compacta: ahorra 1–2.5 s de espera antes del primer fotograma
-      'demuxer-lavf-probesize': '1048576',
-      'demuxer-lavf-analyzeduration': '1.0',
-      'network-timeout': '20',
-      'stream-lavf-o':
-          'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5,multiple_requests=1',
-      'framedrop': 'vo',
-      'video-sync': 'audio',
-      'hwdec-codecs': 'h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1',
-      'vd-lavc-threads': isTv ? '2' : '0',
-      'interpolation': 'no',
-      'deband': 'no',
-      'dither-depth': 'no',
-      'scale': 'bilinear',
-      'cscale': 'bilinear',
-      'dscale': 'bilinear',
-      'sws-scaler': 'fast-bilinear',
-      'audio-buffer': '0.4',
-      'hr-seek': isTv ? 'no' : 'yes',
-      'af': settings.audioNormalize
-          ? 'lavfi=[dynaudnorm=f=150:g=15:p=0.9]'
-          : '',
-    };
+    final props = PlaybackQualityAndTiming.buildMpvProps(
+      isCellular: NetworkConfigService.instance.isCellular,
+      isTv: isTv,
+      isVod: isVod,
+      ultraBuffer: settings.ultraBuffer,
+      audioNormalize: settings.audioNormalize,
+      spatialAudio: isVod && !isTv && settings.spatialAudio,
+      hardwareSpatialActive: SpatialAudioService.instance.status.active,
+    );
     // Redes con proxy obligatorio (empresas, hoteles, aeropuertos): libmpv no
     // usa el proxy del sistema, hay que decírselo explícitamente.
     final proxyUrl = NetworkConfigService.instance.mpvProxyUrl;
@@ -612,7 +1215,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       } else if (_hasVideo && _buffering && !_resolving && _error == null) {
         _armMidPlaybackRebufferWatchdog();
       }
-      if (_hasVideo && !_suppressWatchPartySync && WatchPartyService.instance.isHost) {
+      if (_hasVideo &&
+          !_suppressWatchPartySync &&
+          WatchPartyService.instance.isHost) {
         _publishWatchPartyState(force: true);
       }
       _syncNativeMediaSession(isPlaying: p);
@@ -626,15 +1231,35 @@ class _PlayerScreenState extends State<PlayerScreen>
       final h = vp.h ?? 0;
       if (w > 0 && h > 0) {
         final firstFrame = !_hasVideo;
-        final label = h >= 2000
-            ? '4K'
-            : h >= 1000
-                ? '1080p'
-                : h >= 680
-                    ? '720p'
-                    : h >= 440
-                        ? '480p'
-                        : '${h}p';
+        final videoBadge = PlaybackQualityAndTiming.formatDecodedVideoBadge(
+          width: w,
+          height: h,
+          colormatrix: vp.colormatrix,
+          gamma: vp.gamma,
+          primaries: vp.primaries,
+        );
+        final audioBadge = PlaybackQualityAndTiming.formatDecodedAudioBadge(
+          codec: _player.state.track.audio.codec,
+          channelCount: _player.state.audioParams.channelCount,
+        );
+        final label = audioBadge.isNotEmpty && videoBadge.isNotEmpty
+            ? '$videoBadge · $audioBadge'
+            : videoBadge;
+        if (!_timingLoggedForCurrent) {
+          _timingLoggedForCurrent = true;
+          final loadMs = _loadSw.isRunning ? _loadSw.elapsedMilliseconds : 0;
+          final totalMs = _switchTotalSw.isRunning
+              ? _switchTotalSw.elapsedMilliseconds
+              : (_lastResolveMs + loadMs);
+          _loadSw.stop();
+          _switchTotalSw.stop();
+          PlaybackQualityAndTiming.emitTimingLog(
+            resolveMs: _lastResolveMs,
+            loadMs: loadMs,
+            totalMs: totalMs,
+            src: _activeTimingSrc,
+          );
+        }
         setState(() {
           _hasVideo = true;
           _buffering = false;
@@ -656,6 +1281,21 @@ class _PlayerScreenState extends State<PlayerScreen>
     _subs.add(_player.stream.position.listen((pos) {
       if (!mounted) return;
       if (pos > const Duration(milliseconds: 600) && !_hasVideo) {
+        if (!_timingLoggedForCurrent) {
+          _timingLoggedForCurrent = true;
+          final loadMs = _loadSw.isRunning ? _loadSw.elapsedMilliseconds : 0;
+          final totalMs = _switchTotalSw.isRunning
+              ? _switchTotalSw.elapsedMilliseconds
+              : (_lastResolveMs + loadMs);
+          _loadSw.stop();
+          _switchTotalSw.stop();
+          PlaybackQualityAndTiming.emitTimingLog(
+            resolveMs: _lastResolveMs,
+            loadMs: loadMs,
+            totalMs: totalMs,
+            src: _activeTimingSrc,
+          );
+        }
         setState(() {
           _hasVideo = true;
           _buffering = false;
@@ -689,10 +1329,20 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     _subs.add(_player.stream.completed.listen((done) {
       if (!mounted || !done) return;
+      // Evita falsos completados cuando un servidor muere/cierra en 0 s sin
+      // metadata real de duración (nunca marcar visto ni borrar descarga offline).
+      final dur = _player.state.duration;
+      final genuineCompletion = _hasVideo &&
+          (dur > const Duration(seconds: 25) || _sessionWatchedSec >= 20);
+      if (!genuineCompletion) return;
       _saveCurrentProgress(forceCompleted: true);
       final item = widget.vodItem;
       if (item != null) {
-        final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+        final ep = (_hasEpisodes &&
+                _episodeIndex >= 0 &&
+                _episodeIndex < widget.episodeList!.length)
+            ? widget.episodeList![_episodeIndex]
+            : null;
         unawaited(
           OfflineVaultService.instance.onPlaybackCompleted(
             itemId: item.id,
@@ -735,11 +1385,80 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   bool get _canAutoRecoverMidPlayback {
+    // Tráilers: nunca hacer failover a mitad de reproducción. Un tráiler es
+    // corto (1–3 min) y cambiar de servidor en plena carga solo lo interrumpe;
+    // mejor dejar que libmpv termine de-bufferizar el stream actual.
+    if (widget.isTrailer) return false;
     if (_switchingMidPlayback || _resolving || _error != null) return false;
     if (_nextUntried() != null) return true;
-    return _isVodMode &&
-        widget.vodItem != null &&
-        !_triedCrossProviderFallback;
+    return _isVodMode && widget.vodItem != null && !_triedCrossProviderFallback;
+  }
+
+  /// Devuelve la posición real que el usuario espera conservar ante un cambio
+  /// de servidor o reconexión: si hubo un seek manual reciente (< 25 s) y
+  /// `libmpv` todavía reporta `< 8 s` (o aún no completó el salto), prevalece
+  /// el destino del seek para impedir que jamás reinicie desde 0:00.
+  Duration _effectiveResumePosition() {
+    final pos = _player.state.position;
+    final req = _lastRequestedSeekTarget;
+    final reqAt = _lastRequestedSeekAt;
+    if (req != null &&
+        reqAt != null &&
+        req > const Duration(seconds: 5) &&
+        DateTime.now().difference(reqAt) < const Duration(seconds: 25)) {
+      if (pos < const Duration(seconds: 8) ||
+          (pos - req).abs() > const Duration(seconds: 15)) {
+        return req;
+      }
+    }
+    return pos;
+  }
+
+  /// `true` mientras el buffer actual pueda atribuirse a un seek reciente y no
+  /// a una caída real del servidor.
+  bool get _inSeekGrace {
+    final at = _lastSeekAt;
+    if (at == null) return false;
+    return DateTime.now().difference(at) < _seekGraceWindow;
+  }
+
+  /// Marca el timestamp del seek y cancela cualquier watchdog de rebuffer
+  /// activo: el buffer que sigue es esperable tras un seek, no un stall.
+  void _markSeek() {
+    _lastSeekAt = DateTime.now();
+    _rebufferTimer?.cancel();
+    final now = DateTime.now();
+    _rebufferTimestamps
+        .removeWhere((t) => now.difference(t) > const Duration(seconds: 45));
+    // Si ya estábamos en buffering cuando se inició el seek, libmpv puede no
+    // re-emitir `buffering == true`: re-arma el watchdog para que un seek
+    // colgado igual haga failover (sin contar timestamp, es gracia de seek).
+    if (_buffering &&
+        _hasVideo &&
+        _isPlaying &&
+        !_resolving &&
+        _error == null &&
+        !widget.isTrailer &&
+        // Durante el arrastre del scrubber no se dispara failover: los seeks
+        // rápidos a keyframe de la vista previa generan buffering esperable.
+        _scrubbingMs == null) {
+      final graceRestanteMs =
+          (_seekGraceWindow - now.difference(_lastSeekAt!)).inMilliseconds;
+      int waitMs = 7000;
+      if (graceRestanteMs + 3000 > waitMs) {
+        waitMs = graceRestanteMs + 3000;
+      }
+      _rebufferTimer = Timer(Duration(milliseconds: waitMs), () {
+        if (!mounted ||
+            !_hasVideo ||
+            !_buffering ||
+            !_isPlaying ||
+            _resolving) {
+          return;
+        }
+        unawaited(_onMidPlaybackStall());
+      });
+    }
   }
 
   /// Guardián anti-trabado en plena reproducción:
@@ -748,19 +1467,39 @@ class _PlayerScreenState extends State<PlayerScreen>
   ///   a un servidor más rápido conservando el segundo exacto de reproducción.
   void _armMidPlaybackRebufferWatchdog() {
     if (!_isVodMode || !_canAutoRecoverMidPlayback) return;
+    // Durante el arrastre del scrubber el buffering es esperable (seeks de la
+    // vista previa): no lo contamos como stall del servidor para no cortar la
+    // reproducción ni cambiar de fuente en mitad del scrub.
+    if (_scrubbingMs != null) return;
     final now = DateTime.now();
     _rebufferTimestamps
         .removeWhere((t) => now.difference(t) > const Duration(seconds: 45));
-    _rebufferTimestamps.add(now);
 
-    if (_rebufferTimestamps.length >= 3) {
+    // En gracia de seek el buffer es esperable: no lo contamos como stall del
+    // servidor (evita que tres «+10s» disparen «≥3 en 45s»), pero sí armamos
+    // el timer con un tope amplio para que un seek muerto igual haga failover.
+    final inGrace = _inSeekGrace;
+    if (!inGrace) {
+      _rebufferTimestamps.add(now);
+    }
+
+    if (!inGrace && _rebufferTimestamps.length >= 3) {
       _rebufferTimer?.cancel();
       unawaited(_onMidPlaybackStall());
       return;
     }
 
+    int waitMs = 7000;
+    if (inGrace && _lastSeekAt != null) {
+      final graceRestanteMs =
+          (_seekGraceWindow - now.difference(_lastSeekAt!)).inMilliseconds;
+      if (graceRestanteMs + 3000 > waitMs) {
+        waitMs = graceRestanteMs + 3000;
+      }
+    }
+
     _rebufferTimer?.cancel();
-    _rebufferTimer = Timer(const Duration(seconds: 7), () {
+    _rebufferTimer = Timer(Duration(milliseconds: waitMs), () {
       if (!mounted || !_hasVideo || !_buffering || !_isPlaying || _resolving) {
         return;
       }
@@ -770,6 +1509,29 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _onMidPlaybackStall() async {
     if (!mounted || _switchingMidPlayback || _resolving) return;
+    // Si aún estamos en gracia de seek y el buffer sigue, puede ser del seek:
+    // no cambies de servidor todavía; reprograma y reevalúa al expirar.
+    if (_inSeekGrace && _buffering && _isPlaying) {
+      final now = DateTime.now();
+      final graceRestanteMs =
+          (_seekGraceWindow - now.difference(_lastSeekAt!)).inMilliseconds;
+      int waitMs = 7000;
+      if (graceRestanteMs + 3000 > waitMs) {
+        waitMs = graceRestanteMs + 3000;
+      }
+      _rebufferTimer?.cancel();
+      _rebufferTimer = Timer(Duration(milliseconds: waitMs), () {
+        if (!mounted ||
+            !_hasVideo ||
+            !_buffering ||
+            !_isPlaying ||
+            _resolving) {
+          return;
+        }
+        unawaited(_onMidPlaybackStall());
+      });
+      return;
+    }
     _switchingMidPlayback = true;
     _rebufferTimer?.cancel();
     try {
@@ -780,13 +1542,17 @@ class _PlayerScreenState extends State<PlayerScreen>
         DeadStreamRegistry.instance.recordDead(failedUrl);
       }
 
-      // Conservar el segundo exacto donde se pausó la película o episodio
-      final pos = _player.state.position;
+      // Conservar el segundo exacto donde se pausó (o el destino del último
+      // seek manual si libmpv aún estaba saltando o se reinició a 0:00).
+      final pos = _effectiveResumePosition();
       if (pos > const Duration(seconds: 5)) {
         _resumePositionOverride = pos;
         _initialSeekDone = false;
+        _initialSeekAttempts = 0;
       }
 
+      await _refreshUntriedRace();
+      if (!mounted) return;
       final next = _nextUntried();
       if (next != null) {
         _showHudToast('Cambiando a un servidor más rápido...');
@@ -808,16 +1574,28 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     _triedCrossProviderFallback = true;
     final item = widget.vodItem!;
-    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final ep = (_hasEpisodes &&
+            _episodeIndex >= 0 &&
+            _episodeIndex < widget.episodeList!.length)
+        ? widget.episodeList![_episodeIndex]
+        : null;
+    final startGen = _playGeneration;
+    final startEp = _episodeIndex;
     _showHudToast('Buscando un servidor más rápido...');
 
-    final altSources = await VodCatalogService().resolveAlternativeProviderSources(
+    final altSources =
+        await VodCatalogService().resolveAlternativeProviderSources(
       item,
       ep,
       null,
       _desiredSessionAudioLang,
     );
-    if (!mounted || altSources.isEmpty) return false;
+    if (!mounted ||
+        altSources.isEmpty ||
+        _episodeIndex != startEp ||
+        _playGeneration != startGen) {
+      return false;
+    }
 
     final existingUrls = _activePlayables.map((p) => p.url).toSet();
     final fresh = _prioritizePlayablesByAudio(<Playable>[
@@ -841,6 +1619,18 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _failoverOrShowError(String reason) {
     _stallTimer?.cancel();
     _rebufferTimer?.cancel();
+    _smartSkipDeferred.cancel();
+    _subtitleDeferred.cancel();
+    // Preservar el segundo exacto de reproducción (o el destino del último seek
+    // manual) antes de cambiar de servidor para no reiniciar jamás desde 0:00.
+    if (_isVodMode) {
+      final pos = _effectiveResumePosition();
+      if (pos > const Duration(seconds: 5)) {
+        _resumePositionOverride = pos;
+        _initialSeekDone = false;
+        _initialSeekAttempts = 0;
+      }
+    }
     if (_current >= 0 && _current < _activePlayables.length) {
       final failedUrl = _activePlayables[_current].url;
       StreamHostHealth.instance.recordStallOrTimeout(failedUrl);
@@ -879,38 +1669,76 @@ class _PlayerScreenState extends State<PlayerScreen>
     final overridePos = _resumePositionOverride;
     final target = overridePos ?? widget.initialPosition;
     if (target != null && target > const Duration(seconds: 5)) {
+      final gen = _playGeneration;
+      final dur = _player.state.duration;
+      // Si el demuxer aún no conoce la duración real (HLS/proxy recién abierto),
+      // diferimos el salto hasta 4 veces antes de ejecutarlo a ciegas, sin perder
+      // jamás la posición de reanudación.
+      if (dur == Duration.zero && _initialSeekAttempts < 4) {
+        _initialSeekAttempts++;
+        Future.delayed(const Duration(milliseconds: 350), () {
+          if (!mounted || gen != _playGeneration || _initialSeekDone) return;
+          _tryInitialSeek();
+        });
+        return;
+      }
       _initialSeekDone = true;
+      _initialSeekAttempts = 0;
       _resumePositionOverride = null;
-      Future.delayed(const Duration(milliseconds: 350), () {
-        if (!mounted) return;
-        final dur = _player.state.duration;
-        if (dur == Duration.zero ||
-            target < dur - const Duration(seconds: 10)) {
-          _player.seek(target);
+      Future.delayed(const Duration(milliseconds: 220), () {
+        if (!mounted || gen != _playGeneration) return;
+        final latestDur = _player.state.duration;
+        if (latestDur == Duration.zero ||
+            target < latestDur - const Duration(seconds: 10)) {
           _showHudToast(overridePos != null
               ? 'Continuando en ${_fmt(target)}'
               : 'Reanudando en ${_fmt(target)}');
+          unawaited(_commitSeekAndResume(target, resumePlayback: false));
         }
       });
     } else {
       _initialSeekDone = true;
+      _initialSeekAttempts = 0;
     }
   }
 
+  /// Verifica si el error `Failed to open <url>` corresponde únicamente a un
+  /// archivo de subtítulos externo (y no al stream de video/audio principal).
   bool _benignError(String msg) {
+    if (PlayerScreen.isBenignPlaybackError(msg)) return true;
     final l = msg.toLowerCase();
-    return l.contains('unsupported') ||
-        l.contains('deprecated') ||
-        l.contains('unknown') ||
-        l.contains('subtitle') ||
-        l.contains('metadata');
+    if (l.contains('can not open external file') &&
+        (l.contains('timedtext') ||
+            l.contains('.vtt') ||
+            l.contains('.srt') ||
+            l.contains('sub'))) {
+      return true;
+    }
+    return false;
   }
 
+  /// Siguiente servidor a intentar: el MÁS RÁPIDO medido (caché de la
+  /// carrera) del mismo idioma que el actual; si no hay mediciones, el
+  /// siguiente en orden (que ya viene priorizado por idioma).
   int? _nextUntried() {
+    int? firstUntried;
+    int? best;
+    var bestScore = double.negativeInfinity;
+    final curRank = (_current >= 0 && _current < _activePlayables.length)
+        ? _audioRankOf(_activePlayables[_current])
+        : null;
     for (var i = 0; i < _activePlayables.length; i++) {
-      if (!_tried.contains(i)) return i;
+      if (_tried.contains(i)) continue;
+      firstUntried ??= i;
+      final p = _activePlayables[i];
+      if (curRank != null && _audioRankOf(p) != curRank) continue;
+      final m = ServerRace.cached(p.url);
+      if (m != null && m.probe.isValid && m.score > bestScore) {
+        best = i;
+        bestScore = m.score;
+      }
     }
-    return null;
+    return best ?? firstUntried;
   }
 
   /// Programa la precarga silenciosa de los primeros ~2-3 min del siguiente
@@ -919,6 +1747,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_preloadScheduledForCurrent) return;
     if (!_hasNextEpisode || widget.vodItem == null) return;
     if (!AppSettingsService.instance.preloadNextEpisode) return;
+    // En datos móviles priorizamos 100% el stream activo: no precargamos N+1.
+    if (NetworkConfigService.instance.isCellular) return;
 
     _preloadScheduledForCurrent = true;
     _preloadTriggerTimer?.cancel();
@@ -950,6 +1780,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (await _tryOpenOfflineMovie(item, applyInitialSeek: true)) return;
     if (!mounted) return;
     if (_activePlayables.isNotEmpty) {
+      await _preselectFastestServer();
+      if (!mounted) return;
       await _play(0);
     } else {
       await _resolveAndPlayVodItem(item, applyInitialSeek: true);
@@ -969,6 +1801,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     if (!mounted) return;
     if (_activePlayables.isNotEmpty) {
+      await _preselectFastestServer();
+      if (!mounted) return;
       await _play(0);
     } else {
       await _playEpisode(_episodeIndex, applyInitialSeek: true);
@@ -1069,7 +1903,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     String? preloadedSessionId,
     String? preloadedLocalUrl,
   }) async {
-    if (index < 0 || index >= _activePlayables.length) return;
+    if (index < 0 || index >= _activePlayables.length) {
+      if (mounted) {
+        setState(() {
+          _buffering = false;
+          _hasVideo = false;
+          _error =
+              'No fue posible reproducir este título en este momento.\nIntenta reintentar o prueba otro episodio.';
+        });
+      }
+      return;
+    }
+    final gen = ++_playGeneration;
     final playable = _activePlayables[index];
     if (_activeAudioLang.isEmpty) {
       final detected = AudioLanguagePriority.normalizeLanguage(playable.label);
@@ -1081,8 +1926,28 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!_enforcePlaybackLicenseGuard(isOfflineLocal: isOfflineLocal)) return;
     _stallTimer?.cancel();
     _rebufferTimer?.cancel();
+    _smartSkipDeferred.cancel();
+    _subtitleDeferred.cancel();
     _rebufferTimestamps.clear();
+    _lastSeekAt = null;
+    _seekOpGen++;
+    _pendingVisualSeekTarget = null;
+    _pendingVisualSeekUntil = null;
     _tried.add(index);
+    if (!_switchTotalSw.isRunning) {
+      _switchTotalSw
+        ..reset()
+        ..start();
+      _lastResolveMs = 0;
+    }
+    _loadSw
+      ..reset()
+      ..start();
+    _timingLoggedForCurrent = false;
+    _activeTimingSrc = PlaybackQualityAndTiming.hostLabelForUrl(
+      playable.url,
+      fallback: publicLabel,
+    );
     setState(() {
       _current = index;
       _resolving = false;
@@ -1097,10 +1962,51 @@ class _PlayerScreenState extends State<PlayerScreen>
           : PlayerScreen._neutralLoadingStatus(publicLabel);
     });
 
+    // Guardián anti-pantalla-negra ARMADO ANTES de abrir proxy o `libmpv`:
+    // si `registerHlsSession` o `_player.open()` se bloquean (p. ej. MediaCodec
+    // colgado en Android TV), el temporizador dispara igual y jamás deja al
+    // usuario atrapado indefinidamente en "Conectando...".
+    final hasBackup = _nextUntried() != null ||
+        (_isVodMode && widget.vodItem != null && !_triedCrossProviderFallback);
+    final isCellular = NetworkConfigService.instance.isCellular;
+    final initialWaitSec = isCellular
+        ? (!_isVodMode ? 7 : (hasBackup ? 7 : 14))
+        : (!_isVodMode ? 12 : (hasBackup ? 11 : 18));
+    _stallTimer = Timer(Duration(seconds: initialWaitSec), () {
+      if (!mounted ||
+          gen != _playGeneration ||
+          _hasVideo ||
+          _error != null ||
+          _resolving) {
+        return;
+      }
+      // Si todavía hay servidores de respaldo, primero hacemos failover de
+      // servidor manteniendo hardware zero-copy (~5% CPU). Sólo caemos a
+      // software (`vo=gpu/sw`) como último recurso para este flujo si ya no
+      // quedan respaldos (p. ej. códec no soportado por hardware en TV).
+      if (!hasBackup && _usingZeroCopyTv && !_didCodecFallbackForCurrent) {
+        debugPrint(
+          '[PlayerScreen] Sin respaldos y sin fotogramas tras ${initialWaitSec}s '
+          'en mediacodec_embed; intentando decodificador seguro (vo=gpu/sw)',
+        );
+        _recoverFromDeadlockedTvCodec(index, poisonProcessWide: false);
+        return;
+      }
+      _failoverOrShowError('Tiempo de espera agotado');
+    });
+
     try {
       String urlToOpen = playable.url;
-      Map<String, String>? headersToOpen =
-          playable.headers.isEmpty ? null : playable.headers;
+      String? externalAudioUrl;
+      String? uaForExternalAudio;
+      Map<String, String>? headersToOpen;
+      if (playable.headers.isNotEmpty) {
+        final copy = Map<String, String>.of(playable.headers);
+        externalAudioUrl =
+            copy.remove(YoutubeDirectResolver.kExternalAudioHeader);
+        uaForExternalAudio = copy['User-Agent'];
+        headersToOpen = copy.isEmpty ? null : copy;
+      }
 
       // Liberar sesión de proxy anterior si es diferente a la nueva
       if (_activeProxySessionId != null &&
@@ -1124,20 +2030,48 @@ class _PlayerScreenState extends State<PlayerScreen>
         //   para que libmpv nunca dependa del DNS de la red (127.0.0.1 no
         //   requiere resolver nada).
         final isHls = StreamValidator.needsLocalHlsProxy(playable.url);
+        final fallbackMirrors = <HlsMirrorSource>[];
+        if (isHls) {
+          final currentLang =
+              AudioLanguagePriority.normalizeLanguage(playable.label);
+          for (var i = 0; i < _activePlayables.length; i++) {
+            if (i == index) continue;
+            final other = _activePlayables[i];
+            if (DeadStreamRegistry.instance.isDead(other.url)) continue;
+            if (!StreamValidator.needsLocalHlsProxy(other.url)) continue;
+            final otherLang =
+                AudioLanguagePriority.normalizeLanguage(other.label);
+            // Solo usar como espejo de segmentos servidores del mismo idioma
+            // para no mezclar doblajes en medio de una escena.
+            if (currentLang.isNotEmpty &&
+                otherLang.isNotEmpty &&
+                otherLang != currentLang) {
+              continue;
+            }
+            fallbackMirrors.add(
+              HlsMirrorSource(url: other.url, headers: other.headers),
+            );
+          }
+        }
         final reg = isHls
-            ? await HlsStreamProxy.instance.registerHlsSession(
-                upstreamUrl: playable.url,
-                headers: playable.headers,
-                tag: _activeTitle,
-                eagerWarmup: true,
-              )
-            : await HlsStreamProxy.instance.registerMp4Session(
-                upstreamUrl: playable.url,
-                headers: playable.headers,
-                tag: _activeTitle,
-                extension: PlayerScreen.directFileExtension(playable.url),
-              );
-        if (!mounted) {
+            ? await HlsStreamProxy.instance
+                .registerHlsSession(
+                  upstreamUrl: playable.url,
+                  headers: headersToOpen ?? const {},
+                  tag: _activeTitle,
+                  eagerWarmup: true,
+                  fallbackMirrors: fallbackMirrors,
+                )
+                .timeout(const Duration(seconds: 7))
+            : await HlsStreamProxy.instance
+                .registerMp4Session(
+                  upstreamUrl: playable.url,
+                  headers: headersToOpen ?? const {},
+                  tag: _activeTitle,
+                  extension: PlayerScreen.directFileExtension(playable.url),
+                )
+                .timeout(const Duration(seconds: 7));
+        if (!mounted || gen != _playGeneration) {
           HlsStreamProxy.instance.releaseSession(reg.sessionId);
           return;
         }
@@ -1147,45 +2081,98 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
 
       await _applyMpvProxyForUrl(urlToOpen);
+      if (!mounted || gen != _playGeneration) return;
 
-      await _player.open(
-        Media(urlToOpen, httpHeaders: headersToOpen),
-        play: true,
-      );
+      await _player
+          .open(
+            Media(urlToOpen, httpHeaders: headersToOpen),
+            play: true,
+          )
+          .timeout(const Duration(seconds: 8));
+      if (!mounted || gen != _playGeneration) return;
 
-      final activeAudioLang =
-          AudioLanguagePriority.normalizeLanguage(playable.label);
-      if (playable.subtitles.isNotEmpty &&
-          activeAudioLang != 'latino' &&
-          activeAudioLang != 'espanol') {
-        final firstSub = playable.subtitles.first;
-        Future.delayed(const Duration(milliseconds: 900), () {
-          if (!mounted) return;
-          try {
-            _player.setSubtitleTrack(
-              SubtitleTrack.uri(
-                firstSub.url,
-                title: firstSub.label.isNotEmpty ? firstSub.label : 'Español',
-                language: firstSub.language,
-              ),
-            );
-          } catch (_) {}
-        });
+      // Configura la misma fuente en el motor de miniaturas (lazy: solo abre el
+      // decoder secundario cuando el usuario realmente arrastra la barra).
+      if (_isVodMode && !widget.isTrailer) {
+        _scrubThumbEngine.configureSource(
+          urlToOpen,
+          headers: headersToOpen,
+        );
       }
 
-      // Guardián anti-pantalla-negra: si hay servidores de respaldo disponibles,
-      // cambiamos en 11s para no hacer esperar al usuario; en el último servidor
-      // damos 22s para tolerar redes lentas. En TV en Vivo 12s.
-      final hasBackup = _nextUntried() != null ||
-          (_isVodMode &&
-              widget.vodItem != null &&
-              !_triedCrossProviderFallback);
-      final initialWaitSec = !_isVodMode ? 12 : (hasBackup ? 11 : 22);
-      _stallTimer = Timer(Duration(seconds: initialWaitSec), () {
-        if (!mounted || _hasVideo || _error != null || _resolving) return;
-        _failoverOrShowError('Tiempo de espera agotado');
-      });
+      // Si el stream adaptativo trae pista de audio AAC externa (YouTube),
+      // aseguramos el mismo User-Agent en libmpv y cargamos vía AudioTrack.uri
+      // (comando nativo audio-add; nunca setProperty('audio-files') que parte por ':').
+      if (externalAudioUrl != null && externalAudioUrl.isNotEmpty) {
+        final uaForAudio = uaForExternalAudio ?? headersToOpen?['User-Agent'];
+        unawaited(() async {
+          try {
+            if (uaForAudio != null &&
+                uaForAudio.isNotEmpty &&
+                _player.platform is NativePlayer) {
+              await (_player.platform as NativePlayer)
+                  .setProperty('user-agent', uaForAudio);
+            }
+            await _player.setAudioTrack(AudioTrack.uri(externalAudioUrl!));
+          } catch (_) {}
+        }());
+      }
+
+      final playableLang =
+          AudioLanguagePriority.normalizeLanguage(playable.label);
+      final effectiveAudioLang =
+          playableLang.isNotEmpty ? playableLang : _activeAudioLang;
+      final isHardsubAnimeSource = widget.isAnime &&
+          (playable.url.contains('jkdesa') ||
+              playable.url.contains('jkanime') ||
+              playable.url.contains('playmudos') ||
+              playable.url.contains('yourupload'));
+      if (playable.subtitles.isNotEmpty &&
+          effectiveAudioLang != 'latino' &&
+          effectiveAudioLang != 'espanol') {
+        final firstSub = playable.subtitles.first;
+        final subDelay = NetworkConfigService.instance.isCellular
+            ? NetworkConfigService.instance.cellularBackgroundSettleDelay
+            : const Duration(milliseconds: 900);
+        _subtitleDeferred.schedule(
+          () {
+            if (!mounted || gen != _playGeneration) return;
+            try {
+              _player.setSubtitleTrack(
+                SubtitleTrack.uri(
+                  firstSub.url,
+                  title: firstSub.label.isNotEmpty ? firstSub.label : 'Español',
+                  language: firstSub.language,
+                ),
+              );
+            } catch (_) {}
+          },
+          overrideDelay: subDelay,
+        );
+      } else if (_isVodMode &&
+          !widget.isTrailer &&
+          effectiveAudioLang == 'sub' &&
+          !isHardsubAnimeSource) {
+        // Fuente en idioma original sin subtítulos adjuntos: activar pista
+        // embebida en español o buscar subtítulos en español automáticamente.
+        _subtitleDeferred.schedule(
+          () => unawaited(_autoEnableSpanishSubtitlesIfNeeded(gen)),
+          overrideDelay: const Duration(milliseconds: 1400),
+        );
+      }
+    } on TimeoutException {
+      if (!mounted || gen != _playGeneration) return;
+      if (_usingZeroCopyTv && !_didCodecFallbackForCurrent) {
+        debugPrint(
+          '[PlayerScreen] _player.open() excedió 8s en mediacodec_embed; '
+          'recuperando en modo seguro (vo=gpu/sw)',
+        );
+        _recoverFromDeadlockedTvCodec(index, poisonProcessWide: true);
+        return;
+      }
+      _failoverOrShowError('Tiempo de espera al abrir flujo');
     } catch (_) {
+      if (!mounted || gen != _playGeneration) return;
       _failoverOrShowError('Error al abrir flujo');
     }
   }
@@ -1196,6 +2183,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   }) async {
     _stallTimer?.cancel();
     _rebufferTimer?.cancel();
+    _smartSkipDeferred.cancel();
+    _subtitleDeferred.cancel();
     _triedCrossProviderFallback = false;
     // 0. ¿Ya está descargada en la bóveda offline? 0 ms, 0 MB de datos móviles.
     if (await _tryOpenOfflineMovie(item, applyInitialSeek: applyInitialSeek)) {
@@ -1254,6 +2243,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       _statusMessage = 'Buscando servidores disponibles...';
     });
 
+    final resolveSw = Stopwatch()..start();
+    _switchTotalSw
+      ..reset()
+      ..start();
+    _lastResolveMs = 0;
+
     final sources = await VodCatalogService().resolveAllPlaybackSources(
       item,
       null,
@@ -1266,6 +2261,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       },
       _desiredSessionAudioLang,
     );
+    _lastResolveMs = resolveSw.elapsedMilliseconds;
 
     if (!mounted) return;
     if (sources.isEmpty) {
@@ -1288,6 +2284,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
     ]);
     if (!applyInitialSeek) _initialSeekDone = true;
+    await _preselectFastestServer();
+    if (!mounted) return;
     await _play(0);
   }
 
@@ -1295,15 +2293,31 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!_hasEpisodes || index < 0 || index >= widget.episodeList!.length) {
       return;
     }
+    if (_hasVideo) {
+      unawaited(_saveCurrentProgress(notifyListeners: false));
+    }
     _flushTasteSession(completed: false);
     _sessionWatchedSec = 0;
     _sessionTasteFlushed = false;
     _cancelNextEpisodeCountdown();
     _stallTimer?.cancel();
     _rebufferTimer?.cancel();
+    _smartSkipDeferred.cancel();
+    _subtitleDeferred.cancel();
     _triedCrossProviderFallback = false;
+    _didCodecFallbackForCurrent = false;
+    _resumePositionOverride = null;
+    _initialSeekDone = !applyInitialSeek;
+    _initialSeekAttempts = 0;
+    _lastRequestedSeekTarget = null;
     _preloadTriggerTimer?.cancel();
     _preloadScheduledForCurrent = false;
+    _wasPlayingBeforeScrub = false;
+    _scrubThumbBytes = null;
+    _scrubThumbMs = null;
+    _scrubThumbAtMs = null;
+    _scrubSessionGen++;
+    unawaited(_scrubThumbEngine.reset());
 
     final ep = widget.episodeList![index];
     final item = widget.vodItem;
@@ -1418,6 +2432,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }
 
+    if (!mounted) return;
     setState(() {
       _episodeIndex = index;
       _activeSubtitle =
@@ -1443,6 +2458,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           ),
       ]);
       if (!applyInitialSeek) _initialSeekDone = true;
+      await _preselectFastestServer();
+      if (!mounted) return;
       await _play(0);
       return;
     }
@@ -1456,6 +2473,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
 
+    final epResolveSw = Stopwatch()..start();
+    _switchTotalSw
+      ..reset()
+      ..start();
+    _lastResolveMs = 0;
+
     final sources = await VodCatalogService().resolveAllPlaybackSources(
       item,
       ep,
@@ -1468,6 +2491,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       },
       _desiredSessionAudioLang,
     );
+    _lastResolveMs = epResolveSw.elapsedMilliseconds;
 
     if (!mounted) return;
     if (sources.isEmpty) {
@@ -1490,11 +2514,17 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
     ]);
     if (!applyInitialSeek) _initialSeekDone = true;
+    await _preselectFastestServer();
+    if (!mounted) return;
     await _play(0);
   }
 
   Future<void> _playChannelAt(int index) async {
     if (!_hasChannels) return;
+    _switchTotalSw
+      ..reset()
+      ..start();
+    _lastResolveMs = 0;
     final safeIdx =
         ((index % widget.channelList!.length) + widget.channelList!.length) %
             widget.channelList!.length;
@@ -1561,14 +2591,23 @@ class _PlayerScreenState extends State<PlayerScreen>
     final dur = _player.state.duration.inSeconds.toDouble();
     if (!forceCompleted && pos < 5) return;
 
-    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final ep = (_hasEpisodes &&
+            _episodeIndex >= 0 &&
+            _episodeIndex < widget.episodeList!.length)
+        ? widget.episodeList![_episodeIndex]
+        : null;
+    final effectiveDur = forceCompleted
+        ? (dur > 0 ? dur : (pos > 0 ? pos : 100.0))
+        : (dur > 0 ? dur : (pos + 60));
+    final effectivePos = forceCompleted ? effectiveDur : pos;
     await WatchHistory().record(
       item,
       seasonNumber: ep?.seasonNumber ?? 1,
       episodeNumber: ep?.episodeNumber ?? 1,
       episodeTitle: ep?.title ?? '',
-      positionSec: forceCompleted && dur > 0 ? dur : pos,
-      durationSec: dur > 0 ? dur : (pos + 60),
+      positionSec: effectivePos,
+      durationSec: effectiveDur,
+      seriesCompleted: forceCompleted && item.isSeries && !_hasNextEpisode,
       notify: notifyListeners,
     );
     if (TvModeService.instance.isTv && !forceCompleted && pos >= 10) {
@@ -1663,8 +2702,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _applyState(VoidCallback fn) {
     if (mounted) setState(fn);
   }
+
   @override
   void dispose() {
+    _scrubSessionGen++;
+    unawaited(_scrubThumbEngine.dispose());
     _saveCurrentProgress();
     _flushTasteSession(completed: false);
     // Cierre de sesión (stop del último playback): momento de mandar el acumulado
@@ -1676,8 +2718,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     _tvLiveBannerTimer?.cancel();
     _stallTimer?.cancel();
     _rebufferTimer?.cancel();
+    _smartSkipDeferred.cancel();
+    _subtitleDeferred.cancel();
+    AppSettingsService.instance.removeListener(_onAudioSettingsChanged);
+    NetworkConfigService.instance.removeTransportHandoffListener(
+      _onNetworkTransportHandoff,
+    );
     _hudToastTimer?.cancel();
     _seekRippleTimer?.cancel();
+    _tvSeekCommitTimer?.cancel();
     _manualLearnTimer?.cancel();
     _watchPartyKeepaliveTimer?.cancel();
     WatchPartyService.instance.removeListener(_onWatchPartyChanged);
@@ -1713,14 +2762,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!TvModeService.instance.isTv) {
       SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     }
+    _playGeneration++;
     final p = _player;
+    final wasZeroCopy = _usingZeroCopyTv;
     Future.microtask(() async {
-      try {
-        await p.stop();
-        await p.dispose();
-      } catch (_) {}
-      // Ya liberó el decodificador: TV en Vivo puede crear el suyo.
-      FullscreenPlaybackCoordinator.instance.end();
+      await _disposePlayerSafely(
+        p,
+        wasZeroCopyTv: wasZeroCopy,
+        notifyCoordinatorEnd: true,
+      );
     });
     super.dispose();
   }
@@ -1885,6 +2935,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             if (key == LogicalKeyboardKey.select ||
                 key == LogicalKeyboardKey.enter ||
                 key == LogicalKeyboardKey.numpadEnter) {
+              if (_tvPendingSeekTarget != null) {
+                _commitPendingSeekNow();
+                return KeyEventResult.handled;
+              }
               if (_canShowCenterPlaybackControls) {
                 _player.playOrPause();
               }
@@ -1902,195 +2956,202 @@ class _PlayerScreenState extends State<PlayerScreen>
           child: ValueListenableBuilder<bool>(
             valueListenable: DeviceControlService.inPipMode,
             builder: (context, inPip, _) => Stack(
-            fit: StackFit.expand,
-            children: [
-              // 1. Lienzo de video real aislado en RepaintBoundary
-              RepaintBoundary(
-                child: Center(
-                  child: Video(
-                    controller: _controller,
-                    fit: _fit,
-                    controls: NoVideoControls,
-                    subtitleViewConfiguration: SubtitleViewConfiguration(
-                      style: TextStyle(
-                        color: _subColor,
-                        fontSize: (18 * _subScale).clamp(13.0, 28.0),
-                        fontWeight: FontWeight.w600,
-                        shadows: const [
-                          Shadow(
-                            color: Colors.black,
-                            blurRadius: 8,
-                            offset: Offset(0, 1),
-                          ),
-                        ],
-                      ),
-                      padding: EdgeInsets.fromLTRB(
-                        24,
-                        0,
-                        24,
-                        inPip ? 10 : 34,
+              fit: StackFit.expand,
+              children: [
+                // 1. Lienzo de video real aislado en RepaintBoundary
+                RepaintBoundary(
+                  child: Center(
+                    child: Video(
+                      key: ValueKey(_controller),
+                      controller: _controller,
+                      fit: _fit,
+                      controls: NoVideoControls,
+                      subtitleViewConfiguration: SubtitleViewConfiguration(
+                        style: TextStyle(
+                          color: _subColor,
+                          fontSize: (18 * _subScale).clamp(13.0, 28.0),
+                          fontWeight: FontWeight.w600,
+                          shadows: const [
+                            Shadow(
+                              color: Colors.black,
+                              blurRadius: 8,
+                              offset: Offset(0, 1),
+                            ),
+                          ],
+                        ),
+                        padding: EdgeInsets.fromLTRB(
+                          24,
+                          0,
+                          24,
+                          inPip ? 10 : 34,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
 
-              if (!inPip) ...[
-              // 2. Capa táctil de gestos (tap / doble tap ±10s / brillo & volumen)
-              if (_error == null) _buildGestureLayer(),
+                if (!inPip) ...[
+                  // 2. Capa táctil de gestos (tap / doble tap ±10s / brillo & volumen)
+                  if (_error == null) _buildGestureLayer(),
 
-              // 3. Ripple doble toque ±10s
-              if (_seekRippleDir != 0) _buildSeekRippleOverlay(),
+                  // 3. Ripple doble toque ±10s
+                  if (_seekRippleDir != 0) _buildSeekRippleOverlay(),
 
-              // 4. Indicador vertical brillo / volumen
-              if (_draggingBrightness || _draggingVolume)
-                _buildVerticalGaugeOverlay(accent),
+                  // 4. Indicador vertical brillo / volumen
+                  if (_draggingBrightness || _draggingVolume)
+                    _buildVerticalGaugeOverlay(accent),
 
-              // 5. Pantalla de carga cinematográfica limpia (póster difuminado + estado real)
-              if (_error == null && (_resolving || !_hasVideo))
-                _buildLoadingOverlay(accent),
+                  // 5. Pantalla de carga cinematográfica limpia (póster difuminado + estado real)
+                  if (_error == null && (_resolving || !_hasVideo))
+                    _buildLoadingOverlay(accent),
 
-              // 6. Spinner sutil de re-buffering mientras ya hay video
-              if (_error == null && _hasVideo && _buffering && !_resolving)
-                const Center(
-                  child: SizedBox(
-                    width: 38,
-                    height: 38,
-                    child: CircularProgressIndicator(
-                      color: Colors.white,
-                      strokeWidth: 2.6,
+                  // 6. Spinner sutil de re-buffering mientras ya hay video
+                  //    (oculto durante el scrub para no tapar el fotograma).
+                  if (_error == null &&
+                      _hasVideo &&
+                      _buffering &&
+                      !_resolving &&
+                      _scrubbingMs == null)
+                    const Center(
+                      child: SizedBox(
+                        width: 38,
+                        height: 38,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2.6,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
 
-              // 7. Tarjeta de error limpia (NUNCA cubierta por botones de Play)
-              if (_error != null) _buildErrorOverlay(accent),
+                  // 7. Tarjeta de error limpia (NUNCA cubierta por botones de Play)
+                  if (_error != null) _buildErrorOverlay(accent),
 
-              // 8. Controles flotantes minimalistas estilo Inútil Music
-              if (_showControls)
-                _isLocked
-                    ? _buildLockedOverlay()
-                    : _buildCinemaControls(accent),
+                  // 8. Controles flotantes minimalistas estilo Inútil Music
+                  if (_showControls)
+                    _isLocked
+                        ? _buildLockedOverlay()
+                        : _buildCinemaControls(accent),
 
-              // 8b. Barra minimalista de adelanto/retroceso en Smart TV (sin iconos)
-              if (isTv &&
-                  !_showControls &&
-                  _tvSeekBarVisible &&
-                  _isVodMode &&
-                  _error == null)
-                _buildMinimalTvSeekBar(accent),
+                  // 8b. Barra minimalista de adelanto/retroceso en Smart TV (sin iconos)
+                  if (isTv &&
+                      !_showControls &&
+                      _tvSeekBarVisible &&
+                      _isVodMode &&
+                      _error == null)
+                    _buildMinimalTvSeekBar(accent),
 
-              // 8c. Banner minimalista de cambio de canal en Smart TV (sin iconos)
-              if (isTv &&
-                  !_showControls &&
-                  !_tvChannelDrawerOpen &&
-                  _tvLiveBannerVisible &&
-                  _isLiveChannelMode &&
-                  _error == null)
-                _buildMinimalTvLiveBanner(),
+                  // 8c. Banner minimalista de cambio de canal en Smart TV (sin iconos)
+                  if (isTv &&
+                      !_showControls &&
+                      !_tvChannelDrawerOpen &&
+                      _tvLiveBannerVisible &&
+                      _isLiveChannelMode &&
+                      _error == null)
+                    _buildMinimalTvLiveBanner(),
 
-              // 8d. Mini-guía lateral de canales para Smart TV en PlayerScreen
-              if (isTv && _tvChannelDrawerOpen && _hasChannels)
-                _buildTvChannelsDrawer(),
+                  // 8d. Mini-guía lateral de canales para Smart TV en PlayerScreen
+                  if (isTv && _tvChannelDrawerOpen && _hasChannels)
+                    _buildTvChannelsDrawer(),
 
-              // 9. Botón flotante inteligente "Omitir intro / resumen / créditos"
-              // (Capítulos mpv + AniSkip Anime + Aprendizaje por serie + Heurística)
-              Positioned(
-                right: 22,
-                bottom: _showControls ? 96 : 28,
-                child: ValueListenableBuilder<SmartSkipSegment?>(
-                  valueListenable: _activeSkipSegmentNotifier,
-                  builder: (context, seg, _) {
-                    if (seg == null ||
-                        !_hasVideo ||
-                        _isLocked ||
-                        _error != null ||
-                        _nextOverlayVisible) {
-                      return const SizedBox.shrink();
-                    }
-                    final label =
-                        (seg.kind == SkipSegmentKind.ending && _hasNextEpisode)
+                  // 9. Botón flotante inteligente "Omitir intro / resumen / créditos"
+                  // (Capítulos mpv + AniSkip Anime + Aprendizaje por serie + Heurística)
+                  Positioned(
+                    right: 22,
+                    bottom: _showControls ? 96 : 28,
+                    child: ValueListenableBuilder<SmartSkipSegment?>(
+                      valueListenable: _activeSkipSegmentNotifier,
+                      builder: (context, seg, _) {
+                        if (seg == null ||
+                            !_hasVideo ||
+                            _isLocked ||
+                            _error != null ||
+                            _nextOverlayVisible) {
+                          return const SizedBox.shrink();
+                        }
+                        final label = (seg.kind == SkipSegmentKind.ending &&
+                                _hasNextEpisode)
                             ? 'Siguiente episodio'
                             : seg.label;
-                    return TvFocusable(
-                      onTap: () => _performSmartSkip(seg),
-                      borderRadius: BorderRadius.circular(24),
-                      focusScale: 1.05,
-                      child: _glassPillButton(
-                        icon: Icons.fast_forward_rounded,
-                        label: label,
-                        onTap: () => _performSmartSkip(seg),
-                      ),
-                    );
-                  },
-                ),
-              ),
+                        return TvFocusable(
+                          onTap: () => _performSmartSkip(seg),
+                          borderRadius: BorderRadius.circular(24),
+                          focusScale: 1.05,
+                          child: _glassPillButton(
+                            icon: Icons.fast_forward_rounded,
+                            label: label,
+                            onTap: () => _performSmartSkip(seg),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
 
-              // 9b. Burbujas flotantes de reacciones y mensajes de Sala de Cine
-              if (_isVodMode)
-                Positioned(
-                  left: 22,
-                  bottom: _showControls ? 96 : 28,
-                  child: const WatchPartyFloatingReactions(),
-                ),
+                  // 9b. Burbujas flotantes de reacciones y mensajes de Sala de Cine
+                  if (_isVodMode)
+                    Positioned(
+                      left: 22,
+                      bottom: _showControls ? 96 : 28,
+                      child: const WatchPartyFloatingReactions(),
+                    ),
 
-              // 10. Tarjeta "Siguiente episodio" en vidrio oscuro (cuenta regresiva 5s)
-              if (_nextOverlayVisible && _hasNextEpisode && _error == null)
-                Positioned(
-                  right: 22,
-                  bottom: _showControls ? 96 : 26,
-                  child: _buildNextEpisodeCard(),
-                ),
+                  // 10. Tarjeta "Siguiente episodio" en vidrio oscuro (cuenta regresiva 5s)
+                  if (_nextOverlayVisible && _hasNextEpisode && _error == null)
+                    Positioned(
+                      right: 22,
+                      bottom: _showControls ? 96 : 26,
+                      child: _buildNextEpisodeCard(),
+                    ),
 
-              // 11. Toast flotante superior minimalista (sin BackdropFilter en TV
-              // para evitar readback de GPU sobre SurfaceTexture de video).
-              if (_hudToast != null)
-                Positioned(
-                  top: 66,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: RepaintBoundary(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(20),
-                        child: _wrapPlayerGlassOverlay(
-                          sigmaMobile: 14,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF121318).withValues(
-                                alpha: TvModeService.instance.isTv ? 0.92 : 0.8,
-                              ),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.14),
-                                width: 0.8,
-                              ),
-                            ),
-                            child: Text(
-                              _hudToast!,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
+                  // 11. Toast flotante superior minimalista (sin BackdropFilter en TV
+                  // para evitar readback de GPU sobre SurfaceTexture de video).
+                  if (_hudToast != null)
+                    Positioned(
+                      top: 66,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: RepaintBoundary(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(20),
+                            child: _wrapPlayerGlassOverlay(
+                              sigmaMobile: 14,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF121318).withValues(
+                                    alpha: TvModeService.instance.isTv
+                                        ? 0.92
+                                        : 0.8,
+                                  ),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Text(
+                                  _hudToast!,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                ],
               ],
-            ],
-          ),
+            ),
           ),
         ),
       ),
     );
   }
-
 }

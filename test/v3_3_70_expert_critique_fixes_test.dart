@@ -322,10 +322,11 @@ void main() {
       expect(svc.isVodAllowed(kidsMovie), isTrue);
       expect(svc.isVodAllowed(horrorMovie), isFalse);
 
-      // SeriesHealthService filtra globalmente en Modo Niños
+      // SeriesHealthService filtra globalmente en Modo Niños (solo lo que la
+      // BD marca adulto explícitamente: kidsAllowed == false).
       final filtered = SeriesHealthService.instance.filterAndRankItems([
         kidsMovie,
-        horrorMovie,
+        horrorMovie.copyWith(kidsAllowed: false),
       ]);
       expect(filtered.map((e) => e.id), ['v1']);
 

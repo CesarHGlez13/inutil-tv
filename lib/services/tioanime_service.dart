@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+import 'shared_http_pool.dart';
 
 import '../models/models.dart';
 import 'remote_providers_config.dart';
@@ -35,7 +35,7 @@ class TioAnimeService {
       final url = (genre != null && genre.isNotEmpty)
           ? '$baseUrl/directorio?genero[]=$genre&p=$page'
           : '$baseUrl/directorio?p=$page';
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
           .timeout(const Duration(seconds: 9));
       if (res.statusCode != 200) return [];
@@ -52,7 +52,7 @@ class TioAnimeService {
     if (clean.isEmpty) return [];
     try {
       final q = Uri.encodeQueryComponent(clean);
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse('$baseUrl/directorio?q=$q'), headers: _headers)
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return [];
@@ -74,7 +74,7 @@ class TioAnimeService {
     if (_episodeCache.containsKey(cacheKey)) return _episodeCache[cacheKey]!;
 
     try {
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse('$baseUrl/anime/$slug'), headers: _headers)
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return [];
@@ -170,7 +170,7 @@ class TioAnimeService {
       if (slug == null) return [];
 
       final epUrl = '$baseUrl/ver/$slug-$episodeNumber';
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(epUrl), headers: _headers)
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return [];
@@ -221,7 +221,7 @@ class TioAnimeService {
         .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
         .replaceAll(RegExp(r'^-|-$'), '');
     try {
-      final check = await http
+      final check = await SharedHttpPool.scrapers.client
           .get(Uri.parse('$baseUrl/anime/$directSlug'), headers: _headers)
           .timeout(const Duration(seconds: 6));
       if (check.statusCode == 200 && check.body.contains('var anime_info')) {
@@ -232,7 +232,7 @@ class TioAnimeService {
     // 2. Buscar en el directorio de TioAnime
     try {
       final q = Uri.encodeQueryComponent(cleanQuery);
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse('$baseUrl/directorio?q=$q'), headers: _headers)
           .timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return null;
@@ -245,12 +245,10 @@ class TioAnimeService {
 
   Future<StreamSource?> _extractYourUpload(String embedUrl) async {
     try {
-      final res = await http
-          .get(
-            Uri.parse(embedUrl),
-            headers: {..._headers, 'Referer': '$baseUrl/'},
-          )
-          .timeout(const Duration(seconds: 8));
+      final res = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(embedUrl),
+        headers: {..._headers, 'Referer': '$baseUrl/'},
+      ).timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return null;
 
       final m = RegExp(r"""file\s*:\s*['"]([^'"]+)['"]""").firstMatch(res.body);
@@ -259,7 +257,7 @@ class TioAnimeService {
 
       return StreamSource(
         url: rawUrl,
-        quality: 'Servidor Alterno · HD',
+        quality: 'HD · Sub',
         server: 'tioanime',
         headers: const {
           'Referer': 'https://www.yourupload.com/',

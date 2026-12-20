@@ -122,13 +122,15 @@ enum AppAccent {
       };
 
   Color get darkColor => switch (this) {
-        AppAccent.white => const Color(0xFF8E9891),
+        // En Modo Claro, el equivalente editorial de Blanco Puro es tinta carbón
+        // (contraste 17.4:1 sobre blanco, en vez de gris apagado 2.9:1).
+        AppAccent.white => const Color(0xFF181B20),
         AppAccent.green => const Color(0xFF0B8F43),
         AppAccent.blue => const Color(0xFF1F58B5),
         AppAccent.purple => const Color(0xFF6C2FC7),
         AppAccent.orange => const Color(0xFFC86A16),
         AppAccent.red => const Color(0xFFC62828),
-        AppAccent.yellow => const Color(0xFFC49A00),
+        AppAccent.yellow => const Color(0xFF9A7400),
         AppAccent.pink => const Color(0xFFC52D65),
         AppAccent.teal => const Color(0xFF0F8F80),
         AppAccent.cyan => const Color(0xFF0E7490),

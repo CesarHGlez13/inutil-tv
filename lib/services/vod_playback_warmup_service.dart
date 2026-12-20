@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'hls_stream_proxy.dart';
+import 'network_config_service.dart';
 import 'offline_vault_service.dart';
 import 'stream_validator.dart';
 import 'vod_catalog_service.dart';
@@ -30,7 +31,8 @@ class WarmedPlaybackBundle {
     required this.createdAt,
   });
 
-  bool get isFresh => DateTime.now().difference(createdAt) < const Duration(minutes: 4);
+  bool get isFresh =>
+      DateTime.now().difference(createdAt) < const Duration(minutes: 4);
 }
 
 /// Precargador especulativo de inicio instantáneo (estilo Netflix / Apple TV).
@@ -46,7 +48,12 @@ class WarmedPlaybackBundle {
 /// - Si todavía está en curso: `PlayerScreen` se engancha al mismo `Future` en
 ///   vuelo en lugar de repetir el raspado desde cero.
 class VodPlaybackWarmupService {
-  VodPlaybackWarmupService._();
+  VodPlaybackWarmupService._() {
+    NetworkConfigService.instance.registerIpCacheInvalidator(
+      'vod_playback_warmup',
+      cancel,
+    );
+  }
   static final VodPlaybackWarmupService instance = VodPlaybackWarmupService._();
 
   /// Activo por defecto en producción; desactivado automáticamente en `flutter test`
@@ -73,6 +80,9 @@ class VodPlaybackWarmupService {
     VodEpisode? episode,
   }) {
     if (!enabled) return;
+    // En datos móviles priorizamos el stream activo y evitamos descargas
+    // especulativas de 3-5 MB al abrir la ficha (0 ms para hits ya cacheados).
+    if (NetworkConfigService.instance.isCellular) return;
     final key = keyFor(item.id, episode);
 
     if (_ready != null && _ready!.key == key && _ready!.isFresh) return;
@@ -131,80 +141,119 @@ class VodPlaybackWarmupService {
                 );
       if (cancelled() || rawSources.isEmpty) return null;
 
-      final sources = AudioLanguagePriority.prioritizeSources(
+      final prioritized = AudioLanguagePriority.prioritizeSources(
         rawSources,
         desiredLang: desired,
       );
+      // Adelantarse al usuario: mientras lee la ficha medimos los servidores
+      // y precalentamos el MÁS RÁPIDO del idioma preferido (no el primero).
+      final sources = await ServerRace.reorderTopGroup<StreamSource>(
+        prioritized,
+        urlOf: (s) => s.url,
+        headersOf: (s) =>
+            Map<String, String>.of(s.headers)..remove('X-Inutix-Audio-Url'),
+        rankOf: (s) =>
+            AudioLanguagePriority.rankForLabel(s.quality, desiredLang: desired),
+        serverOf: (s) => s.server,
+      );
+      if (cancelled()) return null;
       final primary = sources.first;
       final lowerUrl = primary.url.toLowerCase();
+      // YouTube HLS/DASH (googlevideo.com) ya queda cacheado 45 min en
+      // YoutubeDirectResolver y libmpv lo reproduce directo con soporte nativo
+      // #EXT-X-MEDIA multi-audio; no registrar como sesión MP4 en proxy local.
+      if (lowerUrl.contains('.googlevideo.com/')) {
+        return null;
+      }
       final isHls = StreamValidator.needsLocalHlsProxy(primary.url) ||
           lowerUrl.contains('.m3u8') ||
           lowerUrl.contains('master.txt');
-      final reg = isHls
-          ? await HlsStreamProxy.instance.registerHlsSession(
-              upstreamUrl: primary.url,
-              headers: primary.headers,
-              tag: 'warm_$key',
-            )
-          : await HlsStreamProxy.instance.registerMp4Session(
-              upstreamUrl: primary.url,
-              headers: primary.headers,
-              tag: 'warm_$key',
+      String? registeredSessionId;
+      try {
+        final fallbackMirrors = <HlsMirrorSource>[];
+        if (isHls && sources.length > 1) {
+          final primaryLang =
+              AudioLanguagePriority.normalizeLanguage(primary.quality);
+          for (var i = 1; i < sources.length; i++) {
+            final other = sources[i];
+            if (!StreamValidator.needsLocalHlsProxy(other.url)) continue;
+            final otherLang =
+                AudioLanguagePriority.normalizeLanguage(other.quality);
+            if (primaryLang.isNotEmpty &&
+                otherLang.isNotEmpty &&
+                otherLang != primaryLang) {
+              continue;
+            }
+            fallbackMirrors.add(
+              HlsMirrorSource(url: other.url, headers: other.headers),
             );
-
-      if (cancelled()) {
-        HlsStreamProxy.instance.releaseSession(reg.sessionId);
-        return null;
-      }
-
-      // Publicar inmediatamente el bundle con el proxy abierto para que si el
-      // usuario pulsa Reproducir mientras aún bajan los 3 segmentos, arranque ya.
-      final partial = WarmedPlaybackBundle(
-        key: key,
-        sessionId: reg.sessionId,
-        localProxyUrl: reg.localUrl,
-        sources: sources,
-        segmentsCached: 0,
-        bytesCached: 0,
-        createdAt: DateTime.now(),
-      );
-      _ready = partial;
-
-      final stats = isHls
-          ? await HlsStreamProxy.instance.preloadHlsSession(
-              reg.sessionId,
-              maxSegments: 3,
-              maxBytes: 5 * 1024 * 1024,
-              isCancelled: cancelled,
-            )
-          : await HlsStreamProxy.instance.preloadMp4Session(
-              reg.sessionId,
-              maxBytes: 3 * 1024 * 1024,
-              isCancelled: cancelled,
-            );
-
-      if (cancelled()) {
-        // Si ya fue consumido por PlayerScreen, no liberamos su sesión.
-        if (_ready?.sessionId == reg.sessionId) {
-          HlsStreamProxy.instance.releaseSession(reg.sessionId);
-          _ready = null;
+          }
         }
-        return null;
-      }
+        final cleanHeaders = Map<String, String>.of(primary.headers)
+          ..remove('X-Inutix-Audio-Url');
+        final reg = isHls
+            ? await HlsStreamProxy.instance.registerHlsSession(
+                upstreamUrl: primary.url,
+                headers: cleanHeaders,
+                tag: 'warm_$key',
+                fallbackMirrors: fallbackMirrors,
+              )
+            : await HlsStreamProxy.instance.registerMp4Session(
+                upstreamUrl: primary.url,
+                headers: cleanHeaders,
+                tag: 'warm_$key',
+              );
+        registeredSessionId = reg.sessionId;
 
-      final bundle = WarmedPlaybackBundle(
-        key: key,
-        sessionId: reg.sessionId,
-        localProxyUrl: reg.localUrl,
-        sources: sources,
-        segmentsCached: stats.segmentsCached,
-        bytesCached: stats.bytesCached,
-        createdAt: DateTime.now(),
-      );
-      if (_ready?.sessionId == reg.sessionId) {
+        if (cancelled()) {
+          HlsStreamProxy.instance.releaseSession(reg.sessionId);
+          return null;
+        }
+
+        // Validamos el upstream bajando los primeros segmentos/bytes ANTES de
+        // publicar el bundle: si el servidor primario devuelve 403/timeout, no
+        // exponemos una sesión muerta al reproductor.
+        final stats = isHls
+            ? await HlsStreamProxy.instance.preloadHlsSession(
+                reg.sessionId,
+                maxSegments: 3,
+                maxBytes: 5 * 1024 * 1024,
+                isCancelled: cancelled,
+              )
+            : await HlsStreamProxy.instance.preloadMp4Session(
+                reg.sessionId,
+                maxBytes: 3 * 1024 * 1024,
+                isCancelled: cancelled,
+              );
+
+        if (cancelled()) {
+          HlsStreamProxy.instance.releaseSession(reg.sessionId);
+          return null;
+        }
+
+        if (stats.segmentsCached <= 0 && stats.bytesCached <= 0) {
+          HlsStreamProxy.instance.releaseSession(reg.sessionId);
+          return null;
+        }
+
+        final bundle = WarmedPlaybackBundle(
+          key: key,
+          sessionId: reg.sessionId,
+          localProxyUrl: reg.localUrl,
+          sources: sources,
+          segmentsCached: stats.segmentsCached,
+          bytesCached: stats.bytesCached,
+          createdAt: DateTime.now(),
+        );
         _ready = bundle;
+        return bundle;
+      } catch (e) {
+        if (registeredSessionId != null &&
+            _ready?.sessionId != registeredSessionId) {
+          HlsStreamProxy.instance.releaseSession(registeredSessionId);
+        }
+        rethrow;
       }
-      return bundle;
     } catch (e) {
       debugPrint('[VodWarmup] err: $e');
       return null;
@@ -217,7 +266,7 @@ class VodPlaybackWarmupService {
   Future<WarmedPlaybackBundle?> consumeOrAttach(
     String itemId, {
     VodEpisode? episode,
-    Duration waitIfInFlight = const Duration(seconds: 5),
+    Duration waitIfInFlight = const Duration(milliseconds: 900),
   }) async {
     final key = keyFor(itemId, episode);
 
@@ -229,6 +278,11 @@ class VodPlaybackWarmupService {
       // Incrementamos generación sin liberar la sesión: el reproductor pasa a ser dueño
       _generation++;
       return ready;
+    }
+    // Si había una sesión precalentada para OTRO título (o vencida), liberarla ya
+    // para no dejar sesiones huérfanas en 127.0.0.1 al navegar rápido entre fichas.
+    if (ready != null && ready.key != key) {
+      cancel();
     }
 
     // 2. Todavía resolviendo fuentes para este mismo título -> engancharse
@@ -244,6 +298,8 @@ class VodPlaybackWarmupService {
         _generation++;
         return nowReady;
       }
+    } else if (_activeKey.isNotEmpty && _activeKey != key) {
+      cancel();
     }
 
     return null;

@@ -126,12 +126,12 @@ void main() {
           reason: 'así el usuario ve que el play irá a la TV');
     });
 
-    test('modal y hero usan la misma etiqueta de destino TV', () {
+    test('modal y hero usan la misma compuerta de destino TV', () {
       final modal =
           File('lib/widgets/vod_detail_modal.dart').readAsStringSync();
 
-      expect(modal.contains("'Reproducir en TV'"), isTrue,
-          reason: 'misma redacción en los dos accesos principales');
+      expect(modal.contains('TvRemoteService.instance.playOnTv'), isTrue,
+          reason: 'el modal respeta la compuerta de envío a Smart TV');
     });
 
     test('descargas siguen locales (la TV no ve el almacenamiento del celular)',

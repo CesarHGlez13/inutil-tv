@@ -282,8 +282,8 @@ class AppIntegrityService extends ChangeNotifier {
     }
 
     try {
-      final result = await _playIntegrityLoader(cleanNonce)
-          .timeout(_playIntegrityTimeout);
+      final result =
+          await _playIntegrityLoader(cleanNonce).timeout(_playIntegrityTimeout);
       _playIntegrity = PlayIntegritySnapshot(
         status: result.status,
         token: result.token,

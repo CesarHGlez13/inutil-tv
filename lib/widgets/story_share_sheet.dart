@@ -77,7 +77,8 @@ class _StoryShareSheetState extends State<StoryShareSheet> {
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('No se pudo abrir la hoja para compartir en este equipo.'),
+            content:
+                Text('No se pudo abrir la hoja para compartir en este equipo.'),
           ),
         );
       }
@@ -179,7 +180,8 @@ class _StoryShareSheetState extends State<StoryShareSheet> {
                                 colors: [
                                   Colors.black.withValues(alpha: 0.25),
                                   Colors.black.withValues(alpha: 0.55),
-                                  const Color(0xFF07080C).withValues(alpha: 0.96),
+                                  const Color(0xFF07080C)
+                                      .withValues(alpha: 0.96),
                                 ],
                               ),
                             ),
@@ -197,14 +199,17 @@ class _StoryShareSheetState extends State<StoryShareSheet> {
                                     color: Colors.white.withValues(alpha: 0.12),
                                     borderRadius: BorderRadius.circular(12),
                                     border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.18),
+                                      color:
+                                          Colors.white.withValues(alpha: 0.18),
                                       width: 0.6,
                                     ),
                                   ),
                                   child: Text(
                                     item.isAnime
                                         ? 'ANIME'
-                                        : (item.isSeries ? 'SERIE' : 'PELÍCULA'),
+                                        : (item.isSeries
+                                            ? 'SERIE'
+                                            : 'PELÍCULA'),
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 9,
@@ -221,12 +226,14 @@ class _StoryShareSheetState extends State<StoryShareSheet> {
                                       decoration: BoxDecoration(
                                         borderRadius: BorderRadius.circular(14),
                                         border: Border.all(
-                                          color: Colors.white.withValues(alpha: 0.22),
+                                          color: Colors.white
+                                              .withValues(alpha: 0.22),
                                           width: 1,
                                         ),
                                         boxShadow: [
                                           BoxShadow(
-                                            color: Colors.black.withValues(alpha: 0.55),
+                                            color: Colors.black
+                                                .withValues(alpha: 0.55),
                                             blurRadius: 16,
                                             offset: const Offset(0, 8),
                                           ),

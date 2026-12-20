@@ -42,11 +42,9 @@ class InutilTvLegacyDataCleanup {
     if (_running) return null;
     _running = true;
     try {
-      final targetUid = (uid ??
-              _uid ??
-              InutilAuthService.instance.currentUser?.uid ??
-              '')
-          .trim();
+      final targetUid =
+          (uid ?? _uid ?? InutilAuthService.instance.currentUser?.uid ?? '')
+              .trim();
       if (targetUid.isEmpty) return null;
 
       final prefs = await SharedPreferences.getInstance();

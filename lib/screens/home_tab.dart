@@ -6,16 +6,22 @@ import 'package:flutter/services.dart';
 
 import '../constants/app_info.dart';
 import '../models/models.dart';
+import '../services/adult_content_filter.dart';
 import '../services/app_settings_service.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/my_list_service.dart';
+import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/play_target.dart';
+import '../services/profile_service.dart';
 import '../services/remote_catalog_service.dart';
+import '../services/tmdb_enrichment_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../services/tv_taste_profile_service.dart';
+import '../services/vod_catalog_service.dart';
+import '../services/vod_playback_warmup_service.dart';
 import '../services/watch_history.dart';
 import '../services/xuper_service.dart';
 import '../theme/app_colors.dart';
@@ -30,6 +36,7 @@ import '../widgets/tv_focusable.dart';
 import '../widgets/vod_detail_modal.dart';
 import 'downloads_screen.dart';
 import 'player_screen.dart';
+import 'search_screen.dart';
 
 /// Pestaña Inicio de InútilTV v3.0 — estilo editorial Inútil Music:
 /// - Hero HD con estrenos reales de TMDB.
@@ -74,6 +81,8 @@ class _HomeTabState extends State<HomeTab> {
   List<Channel> _sportsChannels = [];
   List<Channel> _mexicoChannels = [];
   String _quickFilter = 'Todo';
+  Timer? _idleWarmupTimer;
+  String _lastIdleWarmupKey = '';
 
   static const List<String> _quickFilters = [
     'Todo',
@@ -128,10 +137,48 @@ class _HomeTabState extends State<HomeTab> {
 
   @override
   void dispose() {
+    _idleWarmupTimer?.cancel();
     _homeScrollController.removeListener(_onHomeScroll);
     _homeScrollController.dispose();
     _heroPlayFocusNode.dispose();
     super.dispose();
+  }
+
+  /// Precalienta silenciosamente en Wi-Fi (1.5 s después de cargar Inicio) la
+  /// película #1 de Seguir viendo o el Hero #1, para que pulsar Reproducir
+  /// arranque en <1 s desde RAM/proxy local (0 MB en datos móviles).
+  void _scheduleIdleHomeWarmup() {
+    if (NetworkConfigService.instance.isCellular) return;
+    if (!VodPlaybackWarmupService.instance.enabled) return;
+    _idleWarmupTimer?.cancel();
+    _idleWarmupTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted || NetworkConfigService.instance.isCellular) return;
+      final profileSvc = ProfileService.instance;
+      final isKids = profileSvc.isKidsMode;
+
+      VodItem? candidate;
+      for (final p in _history.continueWatchingItems) {
+        final v = p.toVodItem();
+        if (!v.isSeries && (!isKids || !ProfileService.isExplicitAdult(v))) {
+          candidate = v;
+          break;
+        }
+      }
+      if (candidate == null) {
+        final featured = _service.getFeaturedVod(seed: _featuredSeed);
+        for (final v in featured) {
+          if (!v.isSeries && (!isKids || !ProfileService.isExplicitAdult(v))) {
+            candidate = v;
+            break;
+          }
+        }
+      }
+      if (candidate == null) return;
+      final key = VodPlaybackWarmupService.keyFor(candidate.id, null);
+      if (_lastIdleWarmupKey == key) return;
+      _lastIdleWarmupKey = key;
+      VodPlaybackWarmupService.instance.warmUp(item: candidate);
+    });
   }
 
   Future<void> _loadData() => _refreshHomeData(shuffle: false);
@@ -170,6 +217,7 @@ class _HomeTabState extends State<HomeTab> {
       }
       _loading = false;
     });
+    _scheduleIdleHomeWarmup();
   }
 
   @override
@@ -183,38 +231,69 @@ class _HomeTabState extends State<HomeTab> {
         _history,
         _myList,
         _vault,
+        ProfileService.instance,
+        AdultContentFilter.instance,
         TvTasteProfileService.instance,
         AppSettingsService.instance,
       ]),
       builder: (context, _) {
-        final liveMovies = _service.getLiveMovies();
-        final series = _service.getSeries();
-        final anime = _service.getAnime();
-        final rails = _service.getVodCategories();
-        final resume = _history.items;
-        final myListItems = _myList.items;
-        final isTv = TvModeService.of(context);
-        final visibleQuickFilters = _quickFilters
-            .where((f) => !(f == 'Descargas' && isTv && _vault.items.isEmpty))
+        final profileSvc = ProfileService.instance;
+        final tasteSvc = TvTasteProfileService.instance;
+        final isKids = profileSvc.isKidsMode;
+        // Modo Niños: filtra contenido adulto (BD JKAnime + TMDB + géneros + regex)
+        // en O(1) sin red en el render.
+        List<VodItem> filterVod(List<VodItem> src) => src
+            .where(
+              (v) =>
+                  !tasteSvc.isDisliked(v.id) &&
+                  (!isKids || !ProfileService.isExplicitAdult(v)),
+            )
             .toList();
-        if (!visibleQuickFilters.contains(_quickFilter)) {
-          _quickFilter = 'Todo';
+        List<Channel> filterCh(List<Channel> src) =>
+            isKids ? src.where(profileSvc.isChannelAllowed).toList() : src;
+
+        final liveMovies = filterVod(_service.getLiveMovies());
+        final series = filterVod(_service.getSeries());
+        final anime = filterVod(_service.getAnime());
+        final rawRails = _service.getVodCategories();
+        final rails = <String, List<VodItem>>{};
+        for (final entry in rawRails.entries) {
+          final filtered = filterVod(entry.value);
+          if (filtered.isNotEmpty) rails[entry.key] = filtered;
         }
-        final liveNow = _service.channels;
+        final resume = _history.continueWatchingItems
+            .where(
+              (p) => !isKids || !ProfileService.isExplicitAdult(p.toVodItem()),
+            )
+            .toList();
+        final myListItems = filterVod(_myList.items);
+        final isTv = TvModeService.of(context);
+        final visibleQuickFilters = _quickFilters.where((f) {
+          if (f == 'Descargas' && isTv && _vault.items.isEmpty) return false;
+          return true;
+        }).toList();
+        final effectiveFilter =
+            visibleQuickFilters.contains(_quickFilter) ? _quickFilter : 'Todo';
+        if (effectiveFilter != _quickFilter) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _quickFilter != effectiveFilter) {
+              setState(() => _quickFilter = effectiveFilter);
+            }
+          });
+        }
+        final liveNow = filterCh(_service.channels);
         final sportsNow = liveNow.isNotEmpty
             ? liveNow
                 .where((c) => c.group.toLowerCase().contains('deport'))
                 .take(12)
                 .toList()
-            : _sportsChannels;
+            : filterCh(_sportsChannels);
         final mexNow = liveNow.isNotEmpty
-            ? liveNow
-                .where((c) => c.group == 'México')
-                .take(12)
-                .toList()
-            : _mexicoChannels;
+            ? liveNow.where((c) => c.group == 'México').take(12).toList()
+            : filterCh(_mexicoChannels);
 
-        final poolFeatured = _service.getFeaturedVod(seed: _featuredSeed);
+        final poolFeatured =
+            filterVod(_service.getFeaturedVod(seed: _featuredSeed));
         final featured = poolFeatured.isNotEmpty
             ? poolFeatured
             : <VodItem>[
@@ -222,15 +301,32 @@ class _HomeTabState extends State<HomeTab> {
                 ...series.take(2),
                 ...anime.take(1),
               ]
-                  .where((v) => v.backdrop.isNotEmpty || v.poster.isNotEmpty)
-                  .take(6)
-                  .toList();
+                .where((v) => v.backdrop.isNotEmpty || v.poster.isNotEmpty)
+                .take(6)
+                .toList();
 
-        final showHero = _quickFilter == 'Todo';
-        final showLive = _quickFilter == 'Todo' || _quickFilter == 'En Vivo';
+        final showHero = effectiveFilter == 'Todo';
+        final showLive =
+            effectiveFilter == 'Todo' || effectiveFilter == 'En Vivo';
         final showMyList =
-            (_quickFilter == 'Todo' || _quickFilter == 'Mi Lista') &&
+            (effectiveFilter == 'Todo' || effectiveFilter == 'Mi Lista') &&
                 myListItems.isNotEmpty;
+
+        // Top 10 Hoy en Inutix: selección editorial combinada sin duplicados
+        final top10Items = <VodItem>[];
+        if (showHero) {
+          final seenTop = <String>{};
+          final buckets = <List<VodItem>>[liveMovies, series, anime];
+          for (var round = 0; round < 5 && top10Items.length < 10; round++) {
+            for (final b in buckets) {
+              if (round < b.length &&
+                  seenTop.add(b[round].id) &&
+                  top10Items.length < 10) {
+                top10Items.add(b[round]);
+              }
+            }
+          }
+        }
 
         final filteredRails = <MapEntry<String, List<VodItem>>>[];
         for (final rail in rails.entries) {
@@ -239,9 +335,9 @@ class _HomeTabState extends State<HomeTab> {
               k.contains('especialmente') ||
               k.contains('porque viste') ||
               k.contains('descubrimientos');
-          if (_quickFilter == 'Todo') {
+          if (effectiveFilter == 'Todo') {
             filteredRails.add(rail);
-          } else if (_quickFilter == 'Cine') {
+          } else if (effectiveFilter == 'Cine') {
             if (isPersonalized) {
               final onlyMovies =
                   rail.value.where((v) => !v.isSeries && !v.isAnime).toList();
@@ -251,7 +347,7 @@ class _HomeTabState extends State<HomeTab> {
             } else if (!k.contains('serie') && !k.contains('anime')) {
               filteredRails.add(rail);
             }
-          } else if (_quickFilter == 'Series') {
+          } else if (effectiveFilter == 'Series') {
             if (isPersonalized) {
               final onlySeries =
                   rail.value.where((v) => v.isSeries && !v.isAnime).toList();
@@ -261,7 +357,7 @@ class _HomeTabState extends State<HomeTab> {
             } else if (k.contains('serie')) {
               filteredRails.add(rail);
             }
-          } else if (_quickFilter == 'Anime') {
+          } else if (effectiveFilter == 'Anime') {
             if (isPersonalized) {
               final onlyAnime = rail.value.where((v) => v.isAnime).toList();
               if (onlyAnime.isNotEmpty) {
@@ -284,345 +380,362 @@ class _HomeTabState extends State<HomeTab> {
               backgroundColor: AppColors.elevatedSurfaceFor(context),
               onRefresh: () => _refreshHomeData(shuffle: true),
               child: ListView(
-            controller: _homeScrollController,
-            cacheExtent: TvModeService.instance.isTv ? 320 : 700,
-            padding: const EdgeInsets.only(top: 10, bottom: 112),
-            children: [
-              // 0. Saludo contextual + píldoras rápidas (estilo Inútil Music v2.2+)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: appPagePaddingHorizontal,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _greetingText(),
-                        key: const ValueKey('home-contextual-greeting'),
-                        style: appSectionTitleStyle(context).copyWith(
-                          fontSize: 21,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                    ),
-                    TvFocusable(
-                      key: const ValueKey('home-refresh-recommendations-btn'),
-                      onTap: () async {
-                        await _refreshHomeData(shuffle: true);
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Recomendaciones y catálogo actualizados al instante',
-                            ),
-                            duration: Duration(seconds: 2),
-                          ),
-                        );
-                      },
-                      borderRadius: BorderRadius.circular(20),
-                      child: Tooltip(
-                        message: 'Actualizar recomendaciones',
-                        child: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: AppColors.elevatedSurfaceFor(context),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: AppColors.cardBorderFor(context),
-                              width: 0.8,
-                            ),
-                          ),
-                          child: Icon(
-                            Icons.refresh_rounded,
-                            size: 18,
-                            color: AppColors.contentSubtitleFor(context),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              Focus(
-                onKeyEvent: (node, event) {
-                  if (showHero &&
-                      event is KeyDownEvent &&
-                      event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                    _heroPlayFocusNode.requestFocus();
-                    return KeyEventResult.handled;
-                  }
-                  return KeyEventResult.ignored;
-                },
-                child: SizedBox(
-                  height: 36,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
+                controller: _homeScrollController,
+                cacheExtent: TvModeService.instance.isTv ? 320 : 700,
+                padding: const EdgeInsets.only(top: 10, bottom: 112),
+                children: [
+                  // 0. Saludo contextual + píldoras rápidas (estilo Inútil Music v2.2+)
+                  Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: appPagePaddingHorizontal,
                     ),
-                    itemCount: visibleQuickFilters.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (context, idx) {
-                      final f = visibleQuickFilters[idx];
-                      final selected = f == _quickFilter;
-                      return TvFocusable(
-                        key: ValueKey('home-filter-$f'),
-                        onTap: () => setState(() => _quickFilter = f),
-                        borderRadius: BorderRadius.circular(18),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? accent
-                                : AppColors.elevatedSurfaceFor(context),
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: selected
-                                  ? accent
-                                  : AppColors.cardBorderFor(context),
-                              width: 0.8,
-                            ),
-                          ),
+                    child: Row(
+                      children: [
+                        Expanded(
                           child: Text(
-                            f,
-                            style: TextStyle(
-                              color: selected
-                                  ? AppColors.onAccentFor(context)
-                                  : AppColors.contentSubtitleFor(context),
-                              fontSize: 12,
-                              fontWeight:
-                                  selected ? FontWeight.w800 : FontWeight.w600,
+                            _greetingText(),
+                            key: const ValueKey('home-contextual-greeting'),
+                            style: appSectionTitleStyle(context).copyWith(
+                              fontSize: 21,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.5,
                             ),
                           ),
                         ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // 1. Hero Carousel con Estrenos TMDB HD
-              if (showHero) ...[
-                HeroCarousel(
-                  featured: featured,
-                  active: widget.isTabActive && _heroInView,
-                  onPlay: _playVod,
-                  onDetails: _showDetails,
-                  playFocusNode: _heroPlayFocusNode,
-                  onHeroFocused: () {
-                    // Scroll al tope para que el hero se vea completo
-                    if (_homeScrollController.hasClients) {
-                      _homeScrollController.animateTo(
-                        0,
-                        duration: const Duration(milliseconds: 250),
-                        curve: Curves.easeOutCubic,
-                      );
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-              ],
-
-              // 2. Seguir viendo
-              if (showHero)
-                ContinueWatchingRail(
-                  history: resume,
-                  onResume: _resumeWatching,
-                  onRemove: (e) => _history.remove(e.id),
-                  onClear: () => _history.clear(),
-                  upFocusNode: _heroPlayFocusNode,
-                ),
-
-              // 3. Mi Lista
-              if (showMyList) ...[
-                ContentRail(
-                  title: 'Mi Lista',
-                  items: myListItems,
-                  onTap: _showDetails,
-                ),
-                const SizedBox(height: 6),
-              ] else if (_quickFilter == 'Mi Lista') ...[
-                Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(
-                    'Aún no tienes títulos en Mi Lista. Toca "Mi Lista" en cualquier película, serie o anime para guardarlo y respaldarlo en la nube.',
-                    textAlign: TextAlign.center,
-                    style: appListCardSubtitleStyle(context),
-                  ),
-                ),
-              ],
-
-              // 3.5 Bóveda de Descargas sin conexión (cuando el filtro es Descargas)
-              if (_quickFilter == 'Descargas')
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: appPagePaddingHorizontal,
-                    vertical: 8,
-                  ),
-                  child: Material(
-                    color: AppColors.cardSurfaceFor(context),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(appCardRadius),
-                      side: BorderSide(
-                        color: AppColors.cardBorderFor(context),
-                        width: 0.85,
-                      ),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(appCardRadius),
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const DownloadsScreen(),
-                          ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 48,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(14),
+                        TvFocusable(
+                          key: const ValueKey(
+                              'home-refresh-recommendations-btn'),
+                          onTap: () async {
+                            await _refreshHomeData(shuffle: true);
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Recomendaciones y catálogo actualizados al instante',
+                                ),
+                                duration: Duration(seconds: 2),
                               ),
-                              child: Center(
-                                child: InutilIcon(
-                                  InutilGlyph.download,
-                                  size: 22,
-                                  color: accent,
+                            );
+                          },
+                          borderRadius: BorderRadius.circular(20),
+                          child: Tooltip(
+                            message: 'Actualizar recomendaciones',
+                            child: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: AppColors.elevatedSurfaceFor(context),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AppColors.cardBorderFor(context),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.refresh_rounded,
+                                size: 18,
+                                color: AppColors.contentSubtitleFor(context),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Focus(
+                    onKeyEvent: (node, event) {
+                      if (showHero &&
+                          event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                        _heroPlayFocusNode.requestFocus();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: SizedBox(
+                      height: 36,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: appPagePaddingHorizontal,
+                        ),
+                        itemCount: visibleQuickFilters.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, idx) {
+                          final f = visibleQuickFilters[idx];
+                          final selected = f == _quickFilter;
+                          return TvFocusable(
+                            key: ValueKey('home-filter-$f'),
+                            onTap: () => setState(() => _quickFilter = f),
+                            borderRadius: BorderRadius.circular(18),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 14),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? accent
+                                    : AppColors.elevatedSurfaceFor(context),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: selected
+                                      ? accent
+                                      : AppColors.cardBorderFor(context),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                f,
+                                style: TextStyle(
+                                  color: selected
+                                      ? AppColors.onAccentFor(context)
+                                      : AppColors.contentSubtitleFor(context),
+                                  fontSize: 12,
+                                  fontWeight: selected
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Descargas sin conexión',
-                                    style: appListCardTitleStyle(context),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    _vault.items.isEmpty
-                                        ? 'Descarga películas, series o anime para verlos sin internet.'
-                                        : '${_vault.completedCount} disponibles · ${_vault.activeCount} en curso · ${OfflineVaultService.formatBytes(_vault.totalVaultBytes)}',
-                                    style: appListCardSubtitleStyle(context),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              color: AppColors.contentSubtitleFor(context),
-                            ),
-                          ],
-                        ),
+                          );
+                        },
                       ),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 12),
 
-              // 4. Deportes en Vivo
-              if (showLive && sportsNow.isNotEmpty) ...[
-                _sectionHeader(
-                  context,
-                  title: 'Deportes en Vivo',
-                  actionLabel: 'Ver guía',
-                  onAction: () {
-                    if (widget.onGoLiveCategory != null) {
-                      widget.onGoLiveCategory!('Deportes');
-                    } else {
-                      widget.onGoLiveTv?.call();
-                    }
-                  },
-                ),
-                SizedBox(
-                  height: 112,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: appPagePaddingHorizontal,
+                  // 1. Hero Carousel con Estrenos TMDB HD
+                  if (showHero) ...[
+                    HeroCarousel(
+                      featured: featured,
+                      active: widget.isTabActive && _heroInView,
+                      onPlay: _playVod,
+                      onDetails: _showDetails,
+                      playFocusNode: _heroPlayFocusNode,
+                      onHeroFocused: () {
+                        // Scroll al tope para que el hero se vea completo
+                        if (_homeScrollController.hasClients) {
+                          _homeScrollController.animateTo(
+                            0,
+                            duration: const Duration(milliseconds: 250),
+                            curve: Curves.easeOutCubic,
+                          );
+                        }
+                      },
                     ),
-                    itemCount: sportsNow.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 10),
-                    itemBuilder: (context, index) =>
-                        _buildLiveChannelCard(context, sportsNow[index]),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
+                    const SizedBox(height: 8),
+                  ],
 
-              // 5. Rieles editoriales VOD
-              for (final rail in filteredRails) ...[
-                ContentRail(
-                  title: rail.key,
-                  items: rail.value,
-                  onTap: _showDetails,
-                  onMore: rail.key.toLowerCase().contains('anime')
-                      ? widget.onGoAnime
-                      : rail.key.toLowerCase().contains('serie')
-                          ? widget.onGoSeries
-                          : widget.onGoMovies,
-                ),
-                const SizedBox(height: 8),
-              ],
-
-              // 6. Canales de México
-              if (showLive && mexNow.isNotEmpty) ...[
-                _sectionHeader(
-                  context,
-                  title: 'Canales de México',
-                  actionLabel: 'Ver todos',
-                  onAction: () {
-                    if (widget.onGoLiveCategory != null) {
-                      widget.onGoLiveCategory!('México');
-                    } else {
-                      widget.onGoLiveTv?.call();
-                    }
-                  },
-                ),
-                SizedBox(
-                  height: 112,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: appPagePaddingHorizontal,
+                  // 2. Seguir viendo
+                  if (showHero)
+                    ContinueWatchingRail(
+                      history: resume,
+                      onResume: _resumeWatching,
+                      onRemove: (e) => _history.remove(e.id),
+                      onClear: () => _history.clear(),
+                      upFocusNode: _heroPlayFocusNode,
                     ),
-                    itemCount: mexNow.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 10),
-                    itemBuilder: (context, index) =>
-                        _buildLiveChannelCard(context, mexNow[index]),
-                  ),
-                ),
-              ],
 
-              const SizedBox(height: 26),
+                  // 2.5 Hubs / Colecciones editoriales (estilo HBO Max / Disney+)
+                  if (showHero) ...[
+                    _buildEditorialHubsRail(context),
+                    const SizedBox(height: 10),
+                  ],
 
-              Center(
-                child: Text(
-                  '${AppInfo.appName} v${AppInfo.appVersion} · Familia Inutix',
-                  style: TextStyle(
-                    color: AppColors.contentSubtitleFor(context)
-                        .withValues(alpha: 0.55),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 0.2,
+                  // 2.7 Top 10 Hoy en Inutix (estilo Netflix con números editoriales)
+                  if (showHero && top10Items.length >= 3) ...[
+                    _buildTop10Rail(context, top10Items),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // 3. Mi Lista
+                  if (showMyList) ...[
+                    ContentRail(
+                      title: 'Mi Lista',
+                      items: myListItems,
+                      onTap: _showDetails,
+                    ),
+                    const SizedBox(height: 6),
+                  ] else if (effectiveFilter == 'Mi Lista') ...[
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        'Aún no tienes títulos en Mi Lista. Toca "Mi Lista" en cualquier película, serie o anime para guardarlo y respaldarlo en la nube.',
+                        textAlign: TextAlign.center,
+                        style: appListCardSubtitleStyle(context),
+                      ),
+                    ),
+                  ],
+
+                  // 3.5 Bóveda de Descargas sin conexión (cuando el filtro es Descargas)
+                  if (effectiveFilter == 'Descargas')
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: appPagePaddingHorizontal,
+                        vertical: 8,
+                      ),
+                      child: Material(
+                        color: AppColors.cardSurfaceFor(context),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(appCardRadius),
+                          side: BorderSide(
+                            color: AppColors.cardBorderFor(context),
+                            width: 0.85,
+                          ),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(appCardRadius),
+                          onTap: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const DownloadsScreen(),
+                              ),
+                            );
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(18),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: accent.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Center(
+                                    child: InutilIcon(
+                                      InutilGlyph.download,
+                                      size: 22,
+                                      color: accent,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Descargas sin conexión',
+                                        style: appListCardTitleStyle(context),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        _vault.items.isEmpty
+                                            ? 'Descarga películas, series o anime para verlos sin internet.'
+                                            : '${_vault.completedCount} disponibles · ${_vault.activeCount} en curso · ${OfflineVaultService.formatBytes(_vault.totalVaultBytes)}',
+                                        style:
+                                            appListCardSubtitleStyle(context),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: AppColors.contentSubtitleFor(context),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // 4. Deportes en Vivo
+                  if (showLive && sportsNow.isNotEmpty) ...[
+                    _sectionHeader(
+                      context,
+                      title: 'Deportes en Vivo',
+                      actionLabel: 'Ver guía',
+                      onAction: () {
+                        if (widget.onGoLiveCategory != null) {
+                          widget.onGoLiveCategory!('Deportes');
+                        } else {
+                          widget.onGoLiveTv?.call();
+                        }
+                      },
+                    ),
+                    SizedBox(
+                      height: 112,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: appPagePaddingHorizontal,
+                        ),
+                        itemCount: sportsNow.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 10),
+                        itemBuilder: (context, index) =>
+                            _buildLiveChannelCard(context, sportsNow[index]),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // 5. Rieles editoriales VOD
+                  for (final rail in filteredRails) ...[
+                    ContentRail(
+                      title: rail.key,
+                      items: rail.value,
+                      onTap: _showDetails,
+                      onMore: rail.key.toLowerCase().contains('anime')
+                          ? widget.onGoAnime
+                          : rail.key.toLowerCase().contains('serie')
+                              ? widget.onGoSeries
+                              : widget.onGoMovies,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+
+                  // 6. Canales de México
+                  if (showLive && mexNow.isNotEmpty) ...[
+                    _sectionHeader(
+                      context,
+                      title: 'Canales de México',
+                      actionLabel: 'Ver todos',
+                      onAction: () {
+                        if (widget.onGoLiveCategory != null) {
+                          widget.onGoLiveCategory!('México');
+                        } else {
+                          widget.onGoLiveTv?.call();
+                        }
+                      },
+                    ),
+                    SizedBox(
+                      height: 112,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: appPagePaddingHorizontal,
+                        ),
+                        itemCount: mexNow.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 10),
+                        itemBuilder: (context, index) =>
+                            _buildLiveChannelCard(context, mexNow[index]),
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 26),
+
+                  Center(
+                    child: Text(
+                      '${AppInfo.appName} v${AppInfo.appVersion} · Familia Inutix',
+                      style: TextStyle(
+                        color: AppColors.contentSubtitleFor(context)
+                            .withValues(alpha: 0.55),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
-        ),
+            ),
             if (activeSeasonalTheme != ActiveSeasonalTheme.none)
               Positioned(
                 top: 0,
@@ -856,18 +969,16 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   void _showDetails(VodItem item) {
-    final pool = [
+    final isKids = ProfileService.instance.isKidsMode;
+    final rawPool = [
       ..._service.getLiveMovies(),
       ..._service.getSeries(),
       ..._service.getAnime(),
     ];
-    final similar = pool
-        .where((m) =>
-            m.id != item.id &&
-            m.isSeries == item.isSeries &&
-            m.isAnime == item.isAnime)
-        .take(8)
-        .toList();
+    final pool = isKids
+        ? rawPool.where((v) => !ProfileService.isExplicitAdult(v)).toList()
+        : rawPool;
+    final similar = VodCatalogService.findSimilarItems(item, pool, limit: 8);
 
     VodDetailModal.show(
       context,
@@ -973,9 +1084,22 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   void _openLivePlayer(Channel ch) {
-    final list = _sportsChannels.any((c) => c.id == ch.id)
+    if (ProfileService.instance.isKidsMode &&
+        !ProfileService.instance.isChannelAllowed(ch)) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Este canal no está disponible en el Perfil Niños'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    final rawList = _sportsChannels.any((c) => c.id == ch.id)
         ? _sportsChannels
         : _mexicoChannels;
+    final list = ProfileService.instance.isKidsMode
+        ? rawList.where(ProfileService.instance.isChannelAllowed).toList()
+        : rawList;
     final idx = list.indexWhere((c) => c.id == ch.id);
 
     Navigator.of(context).push(
@@ -995,6 +1119,218 @@ class _HomeTabState extends State<HomeTab> {
           initialChannelIndex: idx >= 0 ? idx : 0,
         ),
       ),
+    );
+  }
+
+  Widget _buildEditorialHubsRail(BuildContext context) {
+    final hubs = TmdbEnrichmentService.hubs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            appPagePaddingHorizontal,
+            8,
+            appPagePaddingHorizontal,
+            8,
+          ),
+          child: Text(
+            'Colecciones y Estudios',
+            style: appSectionTitleStyle(context),
+          ),
+        ),
+        SizedBox(
+          height: 76,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(
+              horizontal: appPagePaddingHorizontal,
+            ),
+            itemCount: hubs.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 10),
+            itemBuilder: (context, idx) {
+              final hub = hubs[idx];
+              final base = Color(hub.accentColorValue);
+              return TvFocusable(
+                key: ValueKey('home-hub-${hub.id}'),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SearchScreen(
+                        initialQuery: hub.searchQuery,
+                        initialFilter: hub.isAnimeOnly ? 'Anime' : 'Todos',
+                      ),
+                    ),
+                  );
+                },
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  width: 158,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        base.withValues(alpha: 0.88),
+                        Color.lerp(base, Colors.black, 0.62)!,
+                      ],
+                    ),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        hub.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        hub.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.82),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTop10Rail(BuildContext context, List<VodItem> items) {
+    final isTv = TvModeService.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final headingColor = AppColors.contentHeadingFor(context);
+    final cardW = isTv ? 116.0 : 104.0;
+    final cardH = cardW * 1.48;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            appPagePaddingHorizontal,
+            8,
+            appPagePaddingHorizontal,
+            8,
+          ),
+          child: Text(
+            'Top 10 hoy en Inutix',
+            style: appSectionTitleStyle(context),
+          ),
+        ),
+        SizedBox(
+          height: cardH + 34,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(
+              horizontal: appPagePaddingHorizontal,
+            ),
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (context, idx) {
+              final item = items[idx];
+              final rank = idx + 1;
+              return TvFocusable(
+                key: ValueKey('home-top10-$rank'),
+                onTap: () => _showDetails(item),
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: cardW + 34,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      SizedBox(
+                        height: cardH,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Positioned(
+                              left: -4,
+                              bottom: -8,
+                              child: Text(
+                                '$rank',
+                                style: TextStyle(
+                                  fontSize: rank == 10 ? 64 : 74,
+                                  fontWeight: FontWeight.w900,
+                                  height: 0.9,
+                                  letterSpacing: -4,
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.16)
+                                      : Colors.black.withValues(alpha: 0.12),
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              right: 0,
+                              top: 0,
+                              bottom: 0,
+                              width: cardW,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: FastArtwork(
+                                  url: item.poster.isNotEmpty
+                                      ? item.poster
+                                      : item.backdrop,
+                                  tier: ArtworkTier.poster,
+                                  fit: BoxFit.cover,
+                                  errorWidget: ColoredBox(
+                                    color:
+                                        AppColors.elevatedSurfaceFor(context),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      SizedBox(
+                        width: cardW,
+                        child: Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: headingColor,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

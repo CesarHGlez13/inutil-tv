@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/app_info.dart';
 import '../services/app_settings_service.dart';
+import '../services/cloud_profile_avatar_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/inutil_cloud_backup_service.dart';
 import '../services/inutil_update_service.dart';
@@ -10,6 +11,7 @@ import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/profile_service.dart';
 import '../services/sleep_timer_service.dart';
+import '../services/spatial_audio_service.dart';
 import '../services/tunnel_vpn_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../services/watch_history.dart';
@@ -18,7 +20,9 @@ import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
+import '../widgets/appearance_live_preview.dart';
 import '../widgets/inutil_sleep_timer_sheet.dart';
+import '../widgets/inutix_account_avatar.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../widgets/inutil_update_gate.dart';
@@ -67,6 +71,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _settings.load();
     _network.load();
     OfflineVaultService.instance.initialize();
+    CloudProfileAvatarService.instance.loadForCurrentUser();
+    SpatialAudioService.instance.refresh();
     _loadHistory();
   }
 
@@ -252,8 +258,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
 
+    final valueToSave = controller.text;
+    controller.dispose();
     if (saved != true || !mounted) return;
-    final error = await _network.setProxy(controller.text);
+    final error = await _network.setProxy(valueToSave);
     if (!mounted || error == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(error), duration: const Duration(seconds: 3)),
@@ -278,8 +286,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           report.allOk
               ? 'Tu red deja ver Inutix TV'
               : (report.checks.any(
-                    (c) => !c.ok && c.detail.startsWith('HTTP 5'),
-                  )
+                  (c) => !c.ok && c.detail.startsWith('HTTP 5'),
+                )
                   ? 'El video no responde en esta red'
                   : 'Tu red está bloqueando algo'),
         ),
@@ -407,7 +415,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() => _syncing = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Estado de licencia sincronizado con tu cuenta Inutix.'),
+          content:
+              Text('Estado de licencia sincronizado con tu cuenta Inutix.'),
           duration: Duration(seconds: 2),
         ),
       );
@@ -505,8 +514,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content:
-                                  Text('Contraseña actualizada en tu cuenta Inutix.'),
+                              content: Text(
+                                  'Contraseña actualizada en tu cuenta Inutix.'),
                             ),
                           );
                         }
@@ -608,6 +617,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SleepTimerService.instance,
         OfflineVaultService.instance,
         ProfileService.instance,
+        CloudProfileAvatarService.instance,
+        SpatialAudioService.instance,
       ]),
       builder: (context, _) {
         final user = _auth.currentUser;
@@ -618,23 +629,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
             deviceId.length > 14 ? '${deviceId.substring(0, 14)}…' : deviceId;
 
         final showApariencia = _matchesSettings(
-          'apariencia color acento estilo fondo carbon original negro puro oled '
-          'forma tarjetas organico editorial estudio superficies barra flotante '
-          'liquid glass tema oscuro claro pantalla smart tv celular '
-          'decoraciones temporada festivos navidad efectos',
+          'apariencia interfaz vista previa miniaturas color acento estilo fondo '
+          'carbon original negro puro oled forma tarjetas organico editorial '
+          'estudio superficies barra flotante liquid glass tema oscuro claro '
+          'pantalla smart tv celular decoraciones temporada festivos navidad efectos',
         );
         final showCuenta = _matchesSettings(
-          'cuenta seguridad perfil perfiles niños parental pin respaldo nube '
-          'restaurar contraseña qr vincular smart tv control remoto sesion wrapped resumen',
+          'cuenta seguridad perfil avatar foto imagen music perfiles niños '
+          'parental pin respaldo nube restaurar contraseña qr vincular smart tv '
+          'control remoto sesion wrapped resumen',
         );
         final showReproduccion = _matchesSettings(
           'reproduccion video fluida aceleracion hardware nivelacion dialogos '
-          'modo noche audio volumen carga anticipada buffer precarga siguiente '
-          'episodio omitir intro idioma latino subtitulos temporizador dormir sleep',
+          'modo noche audio espacial dolby atmos spatializer audifonos volumen '
+          'carga anticipada buffer precarga siguiente episodio omitir intro '
+          'idioma latino subtitulos temporizador dormir sleep',
         );
         final showRed = _matchesSettings(
-          'red conexion vpn modo inutix dns seguro proxy corporativa wifi '
-          'escuela oficina hotel comprobar conexion',
+          'red conexion datos moviles lte 4g vpn modo inutix dns seguro proxy '
+          'corporativa wifi escuela oficina hotel comprobar conexion',
         );
         final showAplicacion = _matchesSettings(
           'aplicacion descargas sin conexion actualizaciones ota version '
@@ -682,7 +695,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: TextStyle(color: headingColor, fontSize: 13.5),
                   decoration: InputDecoration(
                     filled: false,
-                    hintText: 'Buscar en ajustes (ej. noche, intro, vpn, color)...',
+                    hintText:
+                        'Buscar en ajustes (ej. noche, intro, vpn, color)...',
                     hintStyle: TextStyle(color: subColor, fontSize: 12.5),
                     prefixIcon: Icon(
                       Icons.search_rounded,
@@ -724,275 +738,263 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               // 1. Tarjeta de Perfil Firebase (sobria, sin botones de admin en la app)
               if (_searchQuery.trim().isEmpty) ...[
-              _cardContainer(
-                context,
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Center(
-                            child: InutilIcon(
-                              InutilGlyph.profile,
-                              size: 24,
-                              color: accent,
-                              filled: true,
+                _cardContainer(
+                  context,
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          TvFocusable(
+                            onTap: () => _showCloudAvatarSheet(context),
+                            borderRadius: BorderRadius.circular(16),
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                const InutixAccountAvatar(
+                                  size: 52,
+                                  borderRadius: 15,
+                                ),
+                                Positioned(
+                                  right: -3,
+                                  bottom: -3,
+                                  child: Container(
+                                    width: 20,
+                                    height: 20,
+                                    decoration: BoxDecoration(
+                                      color: accent,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color:
+                                            AppColors.cardSurfaceFor(context),
+                                        width: 2,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.edit_rounded,
+                                      size: 11,
+                                      color:
+                                          ThemeData.estimateBrightnessForColor(
+                                                    accent,
+                                                  ) ==
+                                                  Brightness.light
+                                              ? AppColors
+                                                  .playbackPrimaryForeground
+                                              : Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                user?.displayName.isNotEmpty == true
-                                    ? user!.displayName
-                                    : (user?.email.split('@').first ??
-                                        'Usuario Inutix'),
-                                style: TextStyle(
-                                  color: headingColor,
-                                  fontSize: 16.5,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.2,
-                                ),
-                              ),
-                              if (user != null)
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
                                 Text(
-                                  user.email,
+                                  user?.displayName.isNotEmpty == true
+                                      ? user!.displayName
+                                      : (user?.email.split('@').first ??
+                                          'Usuario Inutix'),
                                   style: TextStyle(
-                                    color: subColor,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              const SizedBox(height: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: accent.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(7),
-                                ),
-                                child: Text(
-                                  isPermanent
-                                      ? 'LICENCIA PERMANENTE'
-                                      : 'ACTIVA · $days días restantes',
-                                  style: TextStyle(
-                                    color: accent,
-                                    fontSize: 10,
+                                    color: headingColor,
+                                    fontSize: 16.5,
                                     fontWeight: FontWeight.w800,
-                                    letterSpacing: 0.5,
+                                    letterSpacing: -0.2,
                                   ),
                                 ),
-                              ),
-                            ],
+                                if (user != null)
+                                  Text(
+                                    user.email,
+                                    style: TextStyle(
+                                      color: subColor,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                const SizedBox(height: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: accent.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    isPermanent
+                                        ? 'LICENCIA PERMANENTE'
+                                        : 'ACTIVA · $days días restantes',
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    const SizedBox(height: 12),
-                    _metaRow(
-                      context,
-                      'Ecosistema',
-                      'Familia Inutix (TV + Music)',
-                    ),
-                    const SizedBox(height: 6),
-                    _metaRow(
-                      context,
-                      'Vigencia',
-                      isPermanent
-                          ? 'Sin vencimiento'
-                          : _formatDate(user?.accountExpiresAt),
-                    ),
-                    const SizedBox(height: 6),
-                    _copyRow(context, 'ID Equipo', shortDev, deviceId),
-                  ],
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      const SizedBox(height: 12),
+                      _metaRow(
+                        context,
+                        'Ecosistema',
+                        'Familia Inutix (TV + Music)',
+                      ),
+                      const SizedBox(height: 6),
+                      _metaRow(
+                        context,
+                        'Vigencia',
+                        isPermanent
+                            ? 'Sin vencimiento'
+                            : _formatDate(user?.accountExpiresAt),
+                      ),
+                      const SizedBox(height: 6),
+                      _copyRow(context, 'ID Equipo', shortDev, deviceId),
+                    ],
+                  ),
                 ),
-              ),
-
-              const SizedBox(height: 22),
+                const SizedBox(height: 22),
               ],
 
               // 2. Apariencia (exactamente igual que Inútil Music!)
               if (showApariencia) ...[
-              Text('Apariencia', style: appSectionTitleStyle(context)),
-              const SizedBox(height: 10),
-              _cardContainer(
-                context,
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        _squircleIcon(context, InutilGlyph.palette),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Color de acento',
-                                style: appListCardTitleStyle(context),
-                              ),
-                              Text(
-                                _settings.accent.labelEs,
-                                style: appListCardSubtitleStyle(context),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      height: 36,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: AppAccent.values.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 10),
-                        itemBuilder: (_, idx) {
-                          final a = AppAccent.values[idx];
-                          final selected = a == _settings.accent;
-                          return Tooltip(
-                            message: a.labelEs,
-                            child: TvFocusable(
-                              onTap: () {
-                                if (!TvModeService.instance.isTv) {
-                                  HapticFeedback.selectionClick();
-                                }
-                                _settings.setAccent(a);
-                              },
-                              borderRadius: BorderRadius.circular(20),
-                              focusScale: 1.12,
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 160),
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: a.seedColor,
-                                  border: Border.all(
-                                    color: selected
-                                        ? headingColor
-                                        : Colors.white.withValues(alpha: 0.25),
-                                    width: selected ? 2.5 : 1,
-                                  ),
-                                ),
-                                child: selected
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        size: 16,
-                                        color: ThemeData.estimateBrightnessForColor(
-                                                  a.seedColor,
-                                                ) ==
-                                                Brightness.light
-                                            ? AppColors.playbackPrimaryForeground
-                                            : Colors.white,
-                                      )
-                                    : null,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    const SizedBox(height: 14),
-                    Text('Estilo de fondo',
-                        style: appListCardTitleStyle(context)),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        for (final vt in AppVisualTheme.values)
-                          Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                right: vt == AppVisualTheme.values.last ? 0 : 8,
-                              ),
-                              child: _choicePill(
-                                context,
-                                label: vt.labelEs,
-                                selected: _settings.visualTheme == vt,
-                                onTap: () => _settings.setVisualTheme(vt),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text('Forma de tarjetas',
-                        style: appListCardTitleStyle(context)),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        for (final sh in AppShapeStyle.values)
-                          Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                right: sh == AppShapeStyle.values.last ? 0 : 8,
-                              ),
-                              child: _choicePill(
-                                context,
-                                label: sh.labelEs,
-                                selected: _settings.shapeStyle == sh,
-                                onTap: () => _settings.setShapeStyle(sh),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    if (!TvModeService.of(context)) ...[
+                Text('Apariencia', style: appSectionTitleStyle(context)),
+                const SizedBox(height: 10),
+                _cardContainer(
+                  context,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Selector de Interfaz y vistas previas en vivo arriba
+                      // (paridad con Inutix Music dc444b1 / 0eb516f).
+                      AppearanceLivePreviewSelector(settings: _settings),
+                      const SizedBox(height: 16),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
                       const SizedBox(height: 14),
-                      Text('Superficies y barra flotante',
+                      Row(
+                        children: [
+                          _squircleIcon(context, InutilGlyph.palette),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Color de acento',
+                                  style: appListCardTitleStyle(context),
+                                ),
+                                Text(
+                                  _settings.accent.labelEs,
+                                  style: appListCardSubtitleStyle(context),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 36,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: AppAccent.values.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(width: 10),
+                          itemBuilder: (_, idx) {
+                            final a = AppAccent.values[idx];
+                            final selected = a == _settings.accent;
+                            return Tooltip(
+                              message: a.labelEs,
+                              child: TvFocusable(
+                                onTap: () {
+                                  if (!TvModeService.instance.isTv) {
+                                    HapticFeedback.selectionClick();
+                                  }
+                                  _settings.setAccent(a);
+                                },
+                                borderRadius: BorderRadius.circular(20),
+                                focusScale: 1.12,
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  width: 32,
+                                  height: 32,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: a.seedColor,
+                                    border: Border.all(
+                                      color: selected
+                                          ? headingColor
+                                          : Colors.white
+                                              .withValues(alpha: 0.25),
+                                      width: selected ? 2.5 : 1,
+                                    ),
+                                  ),
+                                  child: selected
+                                      ? Icon(
+                                          Icons.check_rounded,
+                                          size: 16,
+                                          color: ThemeData
+                                                      .estimateBrightnessForColor(
+                                                    a.seedColor,
+                                                  ) ==
+                                                  Brightness.light
+                                              ? AppColors
+                                                  .playbackPrimaryForeground
+                                              : Colors.white,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      const SizedBox(height: 14),
+                      Text('Forma de tarjetas',
                           style: appListCardTitleStyle(context)),
                       const SizedBox(height: 8),
                       Row(
                         children: [
-                          for (final mode in SurfaceBackgroundMode.values)
+                          for (final sh in AppShapeStyle.values)
                             Expanded(
                               child: Padding(
                                 padding: EdgeInsets.only(
-                                  right: mode == SurfaceBackgroundMode.values.last
-                                      ? 0
-                                      : 8,
+                                  right:
+                                      sh == AppShapeStyle.values.last ? 0 : 8,
                                 ),
                                 child: _choicePill(
                                   context,
-                                  label: mode.labelEs,
-                                  selected: _settings.surfaceMode == mode,
-                                  onTap: () => _settings.setSurfaceMode(mode),
+                                  label: sh.labelEs,
+                                  selected: _settings.shapeStyle == sh,
+                                  onTap: () => _settings.setShapeStyle(sh),
                                 ),
                               ),
                             ),
                         ],
                       ),
-                    ],
-                    const SizedBox(height: 14),
-                    Text('Tema', style: appListCardTitleStyle(context)),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        for (final mode in AppThemeMode.values)
-                          Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                right:
-                                    mode == AppThemeMode.values.last ? 0 : 8,
-                              ),
+                      const SizedBox(height: 14),
+                      Text('Tema', style: appListCardTitleStyle(context)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final mode in AppThemeMode.values)
+                            Expanded(
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  right:
+                                      mode == AppThemeMode.values.last ? 0 : 8,
+                                ),
                                 child: _choicePill(
                                   context,
                                   label: mode.labelEs,
@@ -1003,622 +1005,674 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                         ],
                       ),
-                    if (!TvModeService.instance.detectedHardwareTv) ...[
+                      if (!TvModeService.instance.detectedHardwareTv) ...[
+                        const SizedBox(height: 14),
+                        Text('Diseño de pantalla',
+                            style: appListCardTitleStyle(context)),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Se adapta solo si estás en Smart TV o TV Box, o puedes elegirlo aquí.',
+                          style: TextStyle(color: subColor, fontSize: 11.5),
+                        ),
+                        const SizedBox(height: 8),
+                        ListenableBuilder(
+                          listenable: TvModeService.instance,
+                          builder: (context, _) {
+                            final override =
+                                TvModeService.instance.manualOverride;
+                            return Row(
+                              children: [
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: _choicePill(
+                                      context,
+                                      label: 'Automático',
+                                      selected: override == null,
+                                      onTap: () => TvModeService.instance
+                                          .setManualOverride(null),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: _choicePill(
+                                      context,
+                                      label: 'Smart TV',
+                                      selected: override == true,
+                                      onTap: () => TvModeService.instance
+                                          .setManualOverride(true),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _choicePill(
+                                    context,
+                                    label: 'Celular',
+                                    selected: override == false,
+                                    onTap: () => TvModeService.instance
+                                        .setManualOverride(false),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ],
                       const SizedBox(height: 14),
-                      Text('Diseño de pantalla',
-                          style: appListCardTitleStyle(context)),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Se adapta solo si estás en Smart TV o TV Box, o puedes elegirlo aquí.',
-                        style: TextStyle(color: subColor, fontSize: 11.5),
-                      ),
-                      const SizedBox(height: 8),
-                      ListenableBuilder(
-                        listenable: TvModeService.instance,
-                        builder: (context, _) {
-                          final override = TvModeService.instance.manualOverride;
-                          return Row(
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      const SizedBox(height: 10),
+                      TvFocusable(
+                        key: const ValueKey(
+                            'settings-seasonal-decorations-toggle'),
+                        onTap: () => _settings.setSeasonalDecorationsEnabled(
+                          !_settings.seasonalDecorationsEnabled,
+                        ),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 2,
+                            vertical: 4,
+                          ),
+                          child: Row(
                             children: [
                               Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: _choicePill(
-                                    context,
-                                    label: 'Automático',
-                                    selected: override == null,
-                                    onTap: () => TvModeService.instance
-                                        .setManualOverride(null),
-                                  ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Decoraciones de temporada',
+                                      style: appListCardTitleStyle(context),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Efectos atmosféricos y saludos automáticos en fechas festivas',
+                                      style: TextStyle(
+                                        color: subColor,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: _choicePill(
-                                    context,
-                                    label: 'Smart TV',
-                                    selected: override == true,
-                                    onTap: () => TvModeService.instance
-                                        .setManualOverride(true),
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: _choicePill(
-                                  context,
-                                  label: 'Celular',
-                                  selected: override == false,
-                                  onTap: () => TvModeService.instance
-                                      .setManualOverride(false),
+                              const SizedBox(width: 10),
+                              ExcludeFocus(
+                                child: Switch(
+                                  value: _settings.seasonalDecorationsEnabled,
+                                  activeThumbColor: accent,
+                                  onChanged: (v) => _settings
+                                      .setSeasonalDecorationsEnabled(v),
                                 ),
                               ),
                             ],
-                          );
-                        },
+                          ),
+                        ),
                       ),
                     ],
-                    const SizedBox(height: 14),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    const SizedBox(height: 10),
-                    TvFocusable(
-                      key: const ValueKey('settings-seasonal-decorations-toggle'),
-                      onTap: () => _settings.setSeasonalDecorationsEnabled(
-                        !_settings.seasonalDecorationsEnabled,
-                      ),
-                      borderRadius: BorderRadius.circular(14),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 2,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Decoraciones de temporada',
-                                    style: appListCardTitleStyle(context),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Efectos atmosféricos y saludos automáticos en fechas festivas',
-                                    style: TextStyle(
-                                      color: subColor,
-                                      fontSize: 11.5,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            ExcludeFocus(
-                              child: Switch(
-                                value: _settings.seasonalDecorationsEnabled,
-                                activeThumbColor: accent,
-                                onChanged: (v) =>
-                                    _settings.setSeasonalDecorationsEnabled(v),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-
-              const SizedBox(height: 22),
+                const SizedBox(height: 22),
               ],
 
               // 3. Cuenta Firebase
               if (showCuenta) ...[
-              Text('Cuenta y Seguridad', style: appSectionTitleStyle(context)),
-              const SizedBox(height: 10),
-              _cardContainer(
-                context,
-                child: Column(
-                  children: [
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.profile,
-                      title: 'Perfiles y Control Parental',
-                      subtitle: ProfileService.instance.isKidsMode
-                          ? 'Modo Niños activo · ${ProfileService.instance.hasPin ? "PIN de 4 dígitos activo" : "sin PIN"}'
-                          : 'Perfil actual: ${ProfileService.instance.activeProfile.name} (${ProfileService.instance.profiles.length} perfiles)',
-                      onTap: () => ProfileSwitcherSheet.show(context),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.refresh,
-                      title: 'Sincronizar licencia',
-                      subtitle: 'Actualiza tu vigencia desde tu cuenta Inutix',
-                      trailing: _syncing
-                          ? SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
-                              ),
-                            )
-                          : null,
-                      onTap: _syncing ? null : _syncLicenseNow,
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.refresh,
-                      title: 'Recargar catálogo y servidores',
-                      subtitle:
-                          'Actualiza canales, espejos y correcciones de audio sin reinstalar la app',
-                      trailing: _reloadingCatalog
-                          ? SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
-                              ),
-                            )
-                          : null,
-                      onTap: _reloadingCatalog ? null : _reloadCatalogAndServers,
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.cloud,
-                      title: 'Respaldar biblioteca en la nube',
-                      subtitle: _backup.lastPushAt != null
-                          ? 'Mi Lista, historial, canales favoritos y ajustes guardados'
-                          : 'Guarda Mi Lista, historial, favoritos y ajustes en la nube de Inutix',
-                      trailing: _backup.isBusy
-                          ? SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
-                              ),
-                            )
-                          : null,
-                      onTap: _backup.isBusy ? null : _pushCloudBackup,
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.refresh,
-                      title: 'Restaurar respaldo desde la nube',
-                      subtitle: 'Recupera tu biblioteca al cambiar de equipo o reinstalar',
-                      onTap: _backup.isBusy ? null : _restoreCloudBackup,
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.lock,
-                      title: 'Cambiar contraseña',
-                      subtitle: 'Aplica a Inutix TV e Inutix Music',
-                      onTap: _changePasswordDialog,
-                    ),
-                    if (!TvModeService.of(context)) ...[
+                Text('Cuenta y Seguridad',
+                    style: appSectionTitleStyle(context)),
+                const SizedBox(height: 10),
+                _cardContainer(
+                  context,
+                  child: Column(
+                    children: [
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.profile,
+                        title: 'Perfiles y Control Parental',
+                        subtitle: ProfileService.instance.isKidsMode
+                            ? 'Modo Niños activo · ${ProfileService.instance.hasPin ? "PIN de 4 dígitos activo" : "sin PIN"}'
+                            : 'Perfil actual: ${ProfileService.instance.activeProfile.name} (${ProfileService.instance.profiles.length} perfiles)',
+                        onTap: () => ProfileSwitcherSheet.show(context),
+                      ),
                       Divider(color: AppColors.dividerFor(context), height: 1),
                       _actionRow(
                         context,
-                        glyph: InutilGlyph.liveTv,
-                        title: 'Vincular Smart TV con código QR',
+                        glyph: InutilGlyph.refresh,
+                        title: 'Sincronizar licencia',
                         subtitle:
-                            'Escanea el QR de tu tele para entrar sin escribir contraseña (1 celular + 1 TV)',
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const TvQrScannerScreen(),
-                          ),
-                        ),
-                      ),
-                      Divider(color: AppColors.dividerFor(context), height: 1),
-                      ListenableBuilder(
-                        listenable: TvRemoteService.instance,
-                        builder: (context, _) {
-                          final online = TvRemoteService.instance.isTvOnline;
-                          return _actionRow(
-                            context,
-                            glyph: InutilGlyph.play,
-                            title: 'Control remoto de mi Smart TV',
-                            subtitle: online
-                                ? 'Smart TV conectada · Pausa, adelanta o envía contenido'
-                                : 'Controla tu tele y envía películas desde tu celular',
-                            onTap: () => TvRemoteSheet.show(context),
-                          );
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 22),
-              ],
-
-              // 4. Motor de Video
-              if (showReproduccion) ...[
-              Text('Reproducción', style: appSectionTitleStyle(context)),
-              const SizedBox(height: 10),
-              _cardContainer(
-                context,
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      value: _settings.hwAcceleration,
-                      onChanged: _settings.setHwAcceleration,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Reproducción fluida',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        'Usa la fuerza del dispositivo para evitar tirones',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    SwitchListTile(
-                      value: _settings.audioNormalize,
-                      onChanged: _settings.setAudioNormalize,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Nivelación de diálogos (Modo Noche)',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        'Equilibra voces y explosiones para evitar saltos bruscos de volumen',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    if (!TvModeService.of(context)) ...[
-                      SwitchListTile(
-                        value: _settings.ultraBuffer,
-                        onChanged: _settings.setUltraBuffer,
-                        activeThumbColor: accent,
-                        title: Text(
-                          'Carga anticipada amplia',
-                          style: appListCardTitleStyle(context),
-                        ),
-                        subtitle: Text(
-                          'Guarda 64 MB por adelantado para evitar cortes',
-                          style: appListCardSubtitleStyle(context),
-                        ),
-                      ),
-                      Divider(color: AppColors.dividerFor(context), height: 1),
-                    ],
-                    SwitchListTile(
-                      value: _settings.preloadNextEpisode,
-                      onChanged: _settings.setPreloadNextEpisode,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Precarga instantánea del siguiente episodio',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        'Pre-carga en fondo 2–3 min del próximo capítulo (Series y Anime)',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.sleepTimer,
-                      title: 'Temporizador de sueño',
-                      subtitle: SleepTimerService.instance.isActive
-                          ? 'Activo · ${SleepTimerService.instance.shortLabel}'
-                          : 'Pausa la reproducción automáticamente al dormir',
-                      onTap: () => InutilSleepTimerSheet.show(context),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    SwitchListTile(
-                      value: _settings.autoNextEpisode,
-                      onChanged: _settings.setAutoNextEpisode,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Auto-siguiente episodio',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        'Cuenta regresiva automática al terminar un capítulo',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      title: Text(
-                        'Salto de "Omitir intro"',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        'Adelanta +${_settings.skipIntroSeconds}s en Series y Anime',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                      trailing: DropdownButton<int>(
-                        value: _settings.skipIntroSeconds,
-                        dropdownColor: AppColors.elevatedSurfaceFor(context),
-                        underline: const SizedBox.shrink(),
-                        style: TextStyle(
-                          color: accent,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 60, child: Text('60s')),
-                          DropdownMenuItem(value: 85, child: Text('85s')),
-                          DropdownMenuItem(value: 90, child: Text('90s')),
-                          DropdownMenuItem(value: 120, child: Text('120s')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) _settings.setSkipIntroSeconds(v);
-                        },
-                      ),
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      title: Text(
-                        'Audio preferido',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        _settings.preferredAudioLang == 'auto'
-                            ? 'Aprende automáticamente si prefieres Latino o Sub'
-                            : 'Prioriza servidores ${_settings.preferredAudioLang == 'latino' ? 'en Español Latino' : (_settings.preferredAudioLang == 'sub' ? 'Subtitulados' : 'en Español')}',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                      trailing: DropdownButton<String>(
-                        value: _settings.preferredAudioLang,
-                        dropdownColor: AppColors.elevatedSurfaceFor(context),
-                        underline: const SizedBox.shrink(),
-                        style: TextStyle(
-                          color: accent,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'auto', child: Text('Auto')),
-                          DropdownMenuItem(value: 'latino', child: Text('Latino')),
-                          DropdownMenuItem(value: 'sub', child: Text('Sub')),
-                          DropdownMenuItem(value: 'espanol', child: Text('Español')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) _settings.setPreferredAudioLang(v);
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 22),
-              ],
-
-              // 5. Red y conexión
-              if (showRed) ...[
-              Text('Red y conexión', style: appSectionTitleStyle(context)),
-              const SizedBox(height: 10),
-              _cardContainer(
-                context,
-                child: Column(
-                  children: [
-                    if (!TvModeService.of(context)) ...[
-                      SwitchListTile(
-                        value: _network.vpnRealEnabled,
-                        onChanged: _togglingRealVpn ? null : _toggleRealVpn,
-                        activeThumbColor: accent,
-                        secondary: _togglingRealVpn
+                            'Actualiza tu vigencia desde tu cuenta Inutix',
+                        trailing: _syncing
                             ? SizedBox.square(
-                                dimension: 20,
+                                dimension: 18,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
                                   color: accent,
                                 ),
                               )
-                            : Icon(
-                                Icons.vpn_lock_rounded,
-                                size: 22,
-                                color:
-                                    _network.vpnRealActive ? accent : subColor,
-                              ),
+                            : null,
+                        onTap: _syncing ? null : _syncLicenseNow,
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.refresh,
+                        title: 'Recargar catálogo y servidores',
+                        subtitle:
+                            'Actualiza canales, espejos y correcciones de audio sin reinstalar la app',
+                        trailing: _reloadingCatalog
+                            ? SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : null,
+                        onTap:
+                            _reloadingCatalog ? null : _reloadCatalogAndServers,
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.cloud,
+                        title: 'Respaldar biblioteca en la nube',
+                        subtitle: _backup.lastPushAt != null
+                            ? 'Mi Lista, historial, canales favoritos y ajustes guardados'
+                            : 'Guarda Mi Lista, historial, favoritos y ajustes en la nube de Inutix',
+                        trailing: _backup.isBusy
+                            ? SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : null,
+                        onTap: _backup.isBusy ? null : _pushCloudBackup,
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.refresh,
+                        title: 'Restaurar respaldo desde la nube',
+                        subtitle:
+                            'Recupera tu biblioteca al cambiar de equipo o reinstalar',
+                        onTap: _backup.isBusy ? null : _restoreCloudBackup,
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.lock,
+                        title: 'Cambiar contraseña',
+                        subtitle: 'Aplica a Inutix TV e Inutix Music',
+                        onTap: _changePasswordDialog,
+                      ),
+                      if (!TvModeService.of(context)) ...[
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                        _actionRow(
+                          context,
+                          glyph: InutilGlyph.liveTv,
+                          title: 'Vincular Smart TV con código QR',
+                          subtitle:
+                              'Escanea el QR de tu tele para entrar sin escribir contraseña (1 celular + 1 TV)',
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const TvQrScannerScreen(),
+                            ),
+                          ),
+                        ),
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                        ListenableBuilder(
+                          listenable: TvRemoteService.instance,
+                          builder: (context, _) {
+                            final online = TvRemoteService.instance.isTvOnline;
+                            return _actionRow(
+                              context,
+                              glyph: InutilGlyph.play,
+                              title: 'Control remoto de mi Smart TV',
+                              subtitle: online
+                                  ? 'Smart TV conectada · Pausa, adelanta o envía contenido'
+                                  : 'Controla tu tele y envía películas desde tu celular',
+                              onTap: () => TvRemoteSheet.show(context),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 22),
+              ],
+
+              // 4. Motor de Video
+              if (showReproduccion) ...[
+                Text('Reproducción', style: appSectionTitleStyle(context)),
+                const SizedBox(height: 10),
+                _cardContainer(
+                  context,
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        value: _settings.hwAcceleration,
+                        onChanged: _settings.setHwAcceleration,
+                        activeThumbColor: accent,
                         title: Text(
-                          'Modo VPN Inutix',
+                          'Reproducción fluida',
                           style: appListCardTitleStyle(context),
                         ),
                         subtitle: Text(
-                          _realVpnSubtitle(),
+                          'Usa la fuerza del dispositivo para evitar tirones',
                           style: appListCardSubtitleStyle(context),
                         ),
                       ),
                       Divider(color: AppColors.dividerFor(context), height: 1),
-                    ],
-                    SwitchListTile(
-                      value: _network.secureDnsEnabled,
-                      onChanged: _network.setSecureDnsEnabled,
-                      activeThumbColor: accent,
-                      title: Text(
-                        'Búsqueda segura de servidores',
-                        style: appListCardTitleStyle(context),
-                      ),
-                      subtitle: Text(
-                        'Si tu red bloquea el video, Inutix TV busca los '
-                        'servidores por un camino cifrado',
-                        style: appListCardSubtitleStyle(context),
-                      ),
-                    ),
-                    if (!TvModeService.of(context)) ...[
-                      Divider(color: AppColors.dividerFor(context), height: 1),
                       SwitchListTile(
-                        value: _network.tlsFallbackEnabled,
-                        onChanged: _network.setTlsFallbackEnabled,
+                        value: _settings.audioNormalize,
+                        onChanged: _settings.setAudioNormalize,
                         activeThumbColor: accent,
                         title: Text(
-                          'Redes que revisan el tráfico',
+                          'Nivelación de diálogos (Modo Noche)',
                           style: appListCardTitleStyle(context),
                         ),
                         subtitle: Text(
-                          'Reintenta solo si tu empresa u hotel cifra lo que '
-                          'navegas',
+                          'Equilibra voces y explosiones para evitar saltos bruscos de volumen',
+                          style: appListCardSubtitleStyle(context),
+                        ),
+                      ),
+                      if (!TvModeService.of(context)) ...[
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                        SwitchListTile(
+                          value: _settings.spatialAudio,
+                          onChanged: (v) async {
+                            await _settings.setSpatialAudio(v);
+                            await SpatialAudioService.instance.refresh();
+                          },
+                          activeThumbColor: accent,
+                          title: Text(
+                            'Audio Espacial (Dolby Atmos / Spatializer)',
+                            style: appListCardTitleStyle(context),
+                          ),
+                          subtitle: Text(
+                            SpatialAudioService.instance.status.describeForUser(
+                              userEnabled: _settings.spatialAudio,
+                            ),
+                            style: appListCardSubtitleStyle(context),
+                          ),
+                        ),
+                        if (SpatialAudioService.instance.status.supported &&
+                            !SpatialAudioService.instance.status.enabled &&
+                            _settings.spatialAudio)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                onPressed: () => SpatialAudioService.instance
+                                    .openSystemSoundSettings(),
+                                icon: const Icon(Icons.headphones_rounded,
+                                    size: 16),
+                                label: const Text(
+                                  'Activar Spatializer en Ajustes de Android',
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      if (!TvModeService.of(context)) ...[
+                        SwitchListTile(
+                          value: _settings.ultraBuffer,
+                          onChanged: _settings.setUltraBuffer,
+                          activeThumbColor: accent,
+                          title: Text(
+                            'Carga anticipada amplia',
+                            style: appListCardTitleStyle(context),
+                          ),
+                          subtitle: Text(
+                            'Guarda 64 MB por adelantado para evitar cortes',
+                            style: appListCardSubtitleStyle(context),
+                          ),
+                        ),
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                      ],
+                      SwitchListTile(
+                        value: _settings.preloadNextEpisode,
+                        onChanged: _settings.setPreloadNextEpisode,
+                        activeThumbColor: accent,
+                        title: Text(
+                          'Precarga instantánea del siguiente episodio',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          'Pre-carga en fondo 2–3 min del próximo capítulo (Series y Anime)',
                           style: appListCardSubtitleStyle(context),
                         ),
                       ),
                       Divider(color: AppColors.dividerFor(context), height: 1),
                       _actionRow(
                         context,
-                        glyph: InutilGlyph.shield,
-                        title: 'Salida por proxy',
-                        subtitle: _network.vpnRealActive
-                            ? 'Modo VPN Inutix activo (${_network.externalProxyHostPort.isEmpty ? "directo" : "vía ${_network.externalProxyHostPort}"})'
-                            : _network.systemProxyDetected
-                                ? 'Detectado en tu red: ${_network.systemProxyHostPort} · se usa solo, sin VPN'
-                                : _network.externalProxyHostPort.isNotEmpty
-                                    ? '${_network.externalProxyHostPort} · el video sale por ahí'
-                                    : 'Directo (lo normal en casa)',
-                        onTap: _editProxySetting,
+                        glyph: InutilGlyph.sleepTimer,
+                        title: 'Temporizador de sueño',
+                        subtitle: SleepTimerService.instance.isActive
+                            ? 'Activo · ${SleepTimerService.instance.shortLabel}'
+                            : 'Pausa la reproducción automáticamente al dormir',
+                        onTap: () => InutilSleepTimerSheet.show(context),
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      SwitchListTile(
+                        value: _settings.autoNextEpisode,
+                        onChanged: _settings.setAutoNextEpisode,
+                        activeThumbColor: accent,
+                        title: Text(
+                          'Auto-siguiente episodio',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          'Cuenta regresiva automática al terminar un capítulo',
+                          style: appListCardSubtitleStyle(context),
+                        ),
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
+                        ),
+                        title: Text(
+                          'Salto de "Omitir intro"',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          'Adelanta +${_settings.skipIntroSeconds}s en Series y Anime',
+                          style: appListCardSubtitleStyle(context),
+                        ),
+                        trailing: DropdownButton<int>(
+                          value: _settings.skipIntroSeconds,
+                          dropdownColor: AppColors.elevatedSurfaceFor(context),
+                          underline: const SizedBox.shrink(),
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 60, child: Text('60s')),
+                            DropdownMenuItem(value: 85, child: Text('85s')),
+                            DropdownMenuItem(value: 90, child: Text('90s')),
+                            DropdownMenuItem(value: 120, child: Text('120s')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) _settings.setSkipIntroSeconds(v);
+                          },
+                        ),
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
+                        ),
+                        title: Text(
+                          'Audio preferido',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          _settings.preferredAudioLang == 'auto'
+                              ? 'Aprende automáticamente si prefieres Latino o Sub'
+                              : 'Prioriza servidores ${_settings.preferredAudioLang == 'latino' ? 'en Español Latino' : (_settings.preferredAudioLang == 'sub' ? 'Subtitulados' : 'en Español')}',
+                          style: appListCardSubtitleStyle(context),
+                        ),
+                        trailing: DropdownButton<String>(
+                          value: _settings.preferredAudioLang,
+                          dropdownColor: AppColors.elevatedSurfaceFor(context),
+                          underline: const SizedBox.shrink(),
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                                value: 'auto', child: Text('Auto')),
+                            DropdownMenuItem(
+                                value: 'latino', child: Text('Latino')),
+                            DropdownMenuItem(value: 'sub', child: Text('Sub')),
+                            DropdownMenuItem(
+                                value: 'espanol', child: Text('Español')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) _settings.setPreferredAudioLang(v);
+                          },
+                        ),
                       ),
                     ],
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.cloud,
-                      title: 'Comprobar conexión',
-                      subtitle: _networkReport == null
-                          ? 'Mide si tu red deja abrir catálogo, video y cuentas'
-                          : _networkReport!.allOk
-                              ? 'Tu red permite todo · toca para repetir'
-                              : '${_networkReport!.failures} de '
-                                  '${_networkReport!.checks.length} sin respuesta · toca para repetir',
-                      trailing: _checkingNetwork
-                          ? SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
-                              ),
-                            )
-                          : null,
-                      onTap: _checkingNetwork ? null : _runNetworkCheck,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 22),
+              ],
 
-              const SizedBox(height: 22),
+              // 5. Red y conexión
+              if (showRed) ...[
+                Text('Red y conexión', style: appSectionTitleStyle(context)),
+                const SizedBox(height: 10),
+                _cardContainer(
+                  context,
+                  child: Column(
+                    children: [
+                      if (!TvModeService.of(context)) ...[
+                        SwitchListTile(
+                          value: _network.vpnRealEnabled,
+                          onChanged: _togglingRealVpn ? null : _toggleRealVpn,
+                          activeThumbColor: accent,
+                          secondary: _togglingRealVpn
+                              ? SizedBox.square(
+                                  dimension: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: accent,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.vpn_lock_rounded,
+                                  size: 22,
+                                  color: _network.vpnRealActive
+                                      ? accent
+                                      : subColor,
+                                ),
+                          title: Text(
+                            'Modo VPN Inutix',
+                            style: appListCardTitleStyle(context),
+                          ),
+                          subtitle: Text(
+                            _realVpnSubtitle(),
+                            style: appListCardSubtitleStyle(context),
+                          ),
+                        ),
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                      ],
+                      SwitchListTile(
+                        value: _network.secureDnsEnabled,
+                        onChanged: _network.setSecureDnsEnabled,
+                        activeThumbColor: accent,
+                        title: Text(
+                          'Búsqueda segura de servidores',
+                          style: appListCardTitleStyle(context),
+                        ),
+                        subtitle: Text(
+                          'Si tu red bloquea el video, Inutix TV busca los '
+                          'servidores por un camino cifrado',
+                          style: appListCardSubtitleStyle(context),
+                        ),
+                      ),
+                      if (!TvModeService.of(context)) ...[
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                        SwitchListTile(
+                          value: _network.tlsFallbackEnabled,
+                          onChanged: _network.setTlsFallbackEnabled,
+                          activeThumbColor: accent,
+                          title: Text(
+                            'Redes que revisan el tráfico',
+                            style: appListCardTitleStyle(context),
+                          ),
+                          subtitle: Text(
+                            'Reintenta solo si tu empresa u hotel cifra lo que '
+                            'navegas',
+                            style: appListCardSubtitleStyle(context),
+                          ),
+                        ),
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                        _actionRow(
+                          context,
+                          glyph: InutilGlyph.shield,
+                          title: 'Salida por proxy',
+                          subtitle: _network.vpnRealActive
+                              ? 'Modo VPN Inutix activo (${_network.externalProxyHostPort.isEmpty ? "directo" : "vía ${_network.externalProxyHostPort}"})'
+                              : _network.systemProxyDetected
+                                  ? 'Detectado en tu red: ${_network.systemProxyHostPort} · se usa solo, sin VPN'
+                                  : _network.externalProxyHostPort.isNotEmpty
+                                      ? '${_network.externalProxyHostPort} · el video sale por ahí'
+                                      : 'Directo (lo normal en casa)',
+                          onTap: _editProxySetting,
+                        ),
+                      ],
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.cloud,
+                        title: 'Comprobar conexión',
+                        subtitle: _networkReport == null
+                            ? 'Mide si tu red deja abrir catálogo, video y cuentas'
+                            : _networkReport!.allOk
+                                ? 'Tu red permite todo · toca para repetir'
+                                : '${_networkReport!.failures} de '
+                                    '${_networkReport!.checks.length} sin respuesta · toca para repetir',
+                        trailing: _checkingNetwork
+                            ? SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : null,
+                        onTap: _checkingNetwork ? null : _runNetworkCheck,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 22),
               ],
 
               // 6. Aplicación y Actualizaciones
               if (showAplicacion) ...[
-              Text('Aplicación', style: appSectionTitleStyle(context)),
-              const SizedBox(height: 10),
-              _cardContainer(
-                context,
-                child: Column(
-                  children: [
-                    if (!TvModeService.of(context) ||
-                        OfflineVaultService.instance.items.isNotEmpty) ...[
+                Text('Aplicación', style: appSectionTitleStyle(context)),
+                const SizedBox(height: 10),
+                _cardContainer(
+                  context,
+                  child: Column(
+                    children: [
+                      if (!TvModeService.of(context) ||
+                          OfflineVaultService.instance.items.isNotEmpty) ...[
+                        _actionRow(
+                          context,
+                          glyph: InutilGlyph.download,
+                          title: 'Descargas sin conexión',
+                          subtitle: OfflineVaultService.instance.items.isEmpty
+                              ? 'Sin descargas guardadas'
+                              : '${OfflineVaultService.instance.completedCount} disponibles · ${OfflineVaultService.formatBytes(OfflineVaultService.instance.totalVaultBytes)}',
+                          onTap: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const DownloadsScreen(),
+                              ),
+                            );
+                          },
+                        ),
+                        Divider(
+                            color: AppColors.dividerFor(context), height: 1),
+                      ],
                       _actionRow(
                         context,
-                        glyph: InutilGlyph.download,
-                        title: 'Descargas sin conexión',
-                        subtitle: OfflineVaultService.instance.items.isEmpty
-                            ? 'Sin descargas guardadas'
-                            : '${OfflineVaultService.instance.completedCount} disponibles · ${OfflineVaultService.formatBytes(OfflineVaultService.instance.totalVaultBytes)}',
+                        glyph: InutilGlyph.update,
+                        title: 'Buscar actualizaciones (OTA)',
+                        subtitle: 'Versión actual v${AppInfo.appVersion}',
+                        trailing: _checkingOta
+                            ? SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : null,
+                        onTap: _checkingOta ? null : _checkOtaNow,
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.info,
+                        title: 'Acerca de Inutix TV',
+                        subtitle: 'Creador, novedades, donaciones y contacto',
                         onTap: () {
                           Navigator.of(context).push(
                             MaterialPageRoute(
-                              builder: (_) => const DownloadsScreen(),
+                              builder: (_) => const AboutScreen(),
                             ),
                           );
                         },
                       ),
                       Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.trash,
+                        title: 'Borrar historial de reproducción',
+                        subtitle: _historyCount == 0
+                            ? 'Sin títulos guardados'
+                            : '$_historyCount títulos en "Seguir viendo"',
+                        onTap: _historyCount > 0 ? _clearHistory : null,
+                      ),
                     ],
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.update,
-                      title: 'Buscar actualizaciones (OTA)',
-                      subtitle: 'Versión actual v${AppInfo.appVersion}',
-                      trailing: _checkingOta
-                          ? SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
-                              ),
-                            )
-                          : null,
-                      onTap: _checkingOta ? null : _checkOtaNow,
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.info,
-                      title: 'Acerca de Inutix TV',
-                      subtitle: 'Creador, novedades, donaciones y contacto',
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const AboutScreen(),
-                          ),
-                        );
-                      },
-                    ),
-                    Divider(color: AppColors.dividerFor(context), height: 1),
-                    _actionRow(
-                      context,
-                      glyph: InutilGlyph.trash,
-                      title: 'Borrar historial de reproducción',
-                      subtitle: _historyCount == 0
-                          ? 'Sin títulos guardados'
-                          : '$_historyCount títulos en "Seguir viendo"',
-                      onTap: _historyCount > 0 ? _clearHistory : null,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-
-              const SizedBox(height: 20),
+                const SizedBox(height: 20),
               ],
 
               // 6. Cerrar sesión
               if (_searchQuery.trim().isEmpty || showCuenta)
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: OutlinedButton.icon(
-                  onPressed: _confirmLogout,
-                  icon: const Icon(
-                    Icons.logout_rounded,
-                    color: Colors.redAccent,
-                    size: 19,
-                  ),
-                  label: const Text(
-                    'Cerrar sesión',
-                    style: TextStyle(
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: _confirmLogout,
+                    icon: const Icon(
+                      Icons.logout_rounded,
                       color: Colors.redAccent,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13.5,
+                      size: 19,
                     ),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(
-                      color: Colors.redAccent.withValues(alpha: 0.4),
+                    label: const Text(
+                      'Cerrar sesión',
+                      style: TextStyle(
+                        color: Colors.redAccent,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                        color: Colors.redAccent.withValues(alpha: 0.4),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
                   ),
                 ),
-              ),
 
               const SizedBox(height: 18),
               Center(
@@ -1642,7 +1696,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required Widget child,
     EdgeInsetsGeometry? padding,
   }) {
-    final inner = padding != null ? Padding(padding: padding, child: child) : child;
+    final inner =
+        padding != null ? Padding(padding: padding, child: child) : child;
     return Material(
       color: AppColors.cardSurfaceFor(context),
       shape: RoundedRectangleBorder(
@@ -1767,7 +1822,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _metaRow(BuildContext context, String label, String value) {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
@@ -1776,15 +1830,179 @@ class _SettingsScreenState extends State<SettingsScreen> {
             fontSize: 12,
           ),
         ),
-        Text(
-          value,
-          style: TextStyle(
-            color: AppColors.contentHeadingFor(context),
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              color: AppColors.contentHeadingFor(context),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _showCloudAvatarSheet(BuildContext context) async {
+    final accent = AppColors.accentFor(context);
+    final headingColor = AppColors.contentHeadingFor(context);
+    final subColor = AppColors.contentSubtitleFor(context);
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final sheetBg = isLight
+        ? Colors.white.withValues(alpha: 0.96)
+        : AppColors.cardSurfaceFor(context);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: sheetBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return ListenableBuilder(
+          listenable: CloudProfileAvatarService.instance,
+          builder: (ctx, _) {
+            final svc = CloudProfileAvatarService.instance;
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const InutixAccountAvatar(size: 46, borderRadius: 14),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Avatar de cuenta Inutix',
+                                style: TextStyle(
+                                  color: headingColor,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                'Sincronizado automáticamente entre Inutix Music e Inutix TV',
+                                style: TextStyle(color: subColor, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final p in InutixProfileAvatarPreset.values)
+                          TvFocusable(
+                            onTap: () async {
+                              await svc.setPreset(p);
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            },
+                            borderRadius: BorderRadius.circular(14),
+                            child: Container(
+                              width: 72,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: svc.preset == p
+                                    ? accent.withValues(alpha: 0.16)
+                                    : (isLight
+                                        ? Colors.black.withValues(alpha: 0.04)
+                                        : Colors.white.withValues(alpha: 0.05)),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: svc.preset == p
+                                      ? accent
+                                      : Colors.transparent,
+                                  width: 1.6,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          Color(p.primaryHex),
+                                          Color(p.secondaryHex),
+                                        ],
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.auto_awesome_rounded,
+                                      size: 16,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    p.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: headingColor,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final ok = await svc.pullFromCloud();
+                          if (ctx.mounted) {
+                            Navigator.of(ctx).pop();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ok
+                                      ? 'Foto de perfil sincronizada desde tu cuenta Inutix.'
+                                      : 'Tu avatar ya está al día con la nube.',
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.cloud_sync_rounded, size: 18),
+                        label: const Text(
+                          'Sincronizar foto desde Inutix Music',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1796,34 +2014,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ) {
     final subColor = AppColors.contentSubtitleFor(context);
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(label, style: TextStyle(color: subColor, fontSize: 12)),
-        TvFocusable(
-          borderRadius: BorderRadius.circular(8),
-          focusScale: 1.02,
-          onTap: () {
-            Clipboard.setData(ClipboardData(text: fullValue));
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('$label copiado.'),
-                duration: const Duration(seconds: 1),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: TvFocusable(
+              borderRadius: BorderRadius.circular(8),
+              focusScale: 1.02,
+              onTap: () {
+                Clipboard.setData(ClipboardData(text: fullValue));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('$label copiado.'),
+                    duration: const Duration(seconds: 1),
+                  ),
+                );
+              },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      display,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.contentHeadingFor(context),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Icon(Icons.copy_rounded, size: 13, color: subColor),
+                ],
               ),
-            );
-          },
-          child: Row(
-            children: [
-              Text(
-                display,
-                style: TextStyle(
-                  color: AppColors.contentHeadingFor(context),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 5),
-              Icon(Icons.copy_rounded, size: 13, color: subColor),
-            ],
+            ),
           ),
         ),
       ],

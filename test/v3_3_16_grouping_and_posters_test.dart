@@ -317,15 +317,15 @@ void main() {
   });
 
   group('T4 — Catálogos ampliados verificados en vivo', () {
-    test('JKAnime expone slugs canónicos + Latino HD + TioAnime + Películas',
+    test('JKAnime expone slugs canónicos + Audio Latino + Películas',
         () {
       final paths = JkAnimeService.genres.map((g) => g['path']).toSet();
       expect(paths, isNot(contains('ciencia-ficcion')));
       expect(paths, isNot(contains('super-accion')));
+      expect(paths, isNot(contains('tio:populares')));
       for (final slug in [
         'sk:populares',
-        'sk:recientes',
-        'tio:populares',
+        'cat:latino',
         'sci-fi',
         'super-poderes',
         'misterio',

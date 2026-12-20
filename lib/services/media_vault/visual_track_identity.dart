@@ -48,12 +48,12 @@ String normalVisualText(String value) => value
     .replaceAll(RegExp(r'\s+'), ' ');
 
 String withoutFeaturedTitle(String title) => title.replaceFirst(
-  RegExp(
-    r'\s*[\[(]\s*(?:feat\.?|ft\.?|featuring|con)\s+[^\])]+[\])]\s*$',
-    caseSensitive: false,
-  ),
-  '',
-);
+      RegExp(
+        r'\s*[\[(]\s*(?:feat\.?|ft\.?|featuring|con)\s+[^\])]+[\])]\s*$',
+        caseSensitive: false,
+      ),
+      '',
+    );
 
 bool sameVisualTitle(String requested, String found) {
   final a = normalVisualText(

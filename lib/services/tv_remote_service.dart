@@ -8,9 +8,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/models.dart';
+import 'coalesced_cloud_writer.dart';
 import 'firebase_auth_service.dart';
 import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
+import 'network_config_service.dart';
 import 'tv_daily_usage_service.dart';
 import 'tv_mode_service.dart';
 
@@ -211,8 +213,39 @@ class TvRemoteCommand {
 ///    y cero dependencia de Firestore cuando ambos están en la misma red WiFi.
 /// 2. Enlace Cloud Firestore: respaldo automático fuera del hogar o redes corporativas.
 class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
-  TvRemoteService._();
+  TvRemoteService._() {
+    NetworkConfigService.instance.registerHttpClientResetter(
+      'tv_remote',
+      resetHttpClient,
+    );
+    NetworkConfigService.instance.addTransportHandoffListener(_onNetHandoff);
+  }
   static final TvRemoteService instance = TvRemoteService._();
+
+  Timer? _handoffDiscoverTimer;
+
+  void _onNetHandoff(NetworkTransport from, NetworkTransport to) {
+    _resetLanHttpClient();
+    _handoffDiscoverTimer?.cancel();
+    _handoffDiscoverTimer = null;
+    if (to == NetworkTransport.cellular) {
+      // Al pasar a datos móviles limpiamos el host LAN privado para no emitir
+      // SYN-SENT inútiles hacia 192.168.x.x sobre CGNAT celular.
+      _targetTvLanHost = null;
+      _consecutiveLanFailures = 0;
+    } else if (to == NetworkTransport.wifi || to == NetworkTransport.ethernet) {
+      if (_started && !TvModeService.instance.isTv) {
+        // Espera breve para que Android termine la ruta IPv4/DHCP de Wi-Fi
+        // antes de emitir el broadcast UDP LAN (evita errno 101 transitorio).
+        _handoffDiscoverTimer = Timer(const Duration(milliseconds: 1200), () {
+          _handoffDiscoverTimer = null;
+          if (_started && !NetworkConfigService.instance.isCellular) {
+            unawaited(discoverTvLan());
+          }
+        });
+      }
+    }
+  }
 
   static const _uuid = Uuid();
   static const int lanHttpPort = 38443;
@@ -298,12 +331,16 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     final existing = _lanClient;
     if (existing != null) return existing;
     final c = HttpClient()
-      ..idleTimeout = const Duration(seconds: 30)
-      ..maxConnectionsPerHost = 4;
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = 2;
     c.findProxy = (_) => 'DIRECT';
     _lanClient = c;
     return c;
   }
+
+  /// Cierra sockets LAN keep-alive obsoletos (handoff de red o error).
+  void resetHttpClient() => _resetLanHttpClient();
 
   void _resetLanHttpClient() {
     final c = _lanClient;
@@ -354,8 +391,32 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
   void resetCommandDedupeForTest({DateTime? startedAt}) {
     _handledCommandIds.clear();
     _lastCloudCommandId = '';
-    _tvReceiverStartedAt =
-        startedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+    _tvReceiverStartedAt = startedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// Prefijos de interfaces celulares/túnel que NUNCA deben tratarse como LAN
+  /// doméstica (las operadoras asignan rangos `10.*`/`172.*` y barrerlos causa
+  /// tormentas de TCP SYN sobre el CGNAT).
+  static bool isExcludedCellularOrTunnelInterface(String name) {
+    final iface = name.trim().toLowerCase();
+    return iface.startsWith('rmnet') ||
+        iface.startsWith('v4-rmnet') ||
+        iface.startsWith('r_rmnet') ||
+        iface.startsWith('ccmni') ||
+        iface.startsWith('pdp') ||
+        iface.startsWith('wwan') ||
+        iface.startsWith('tun') ||
+        iface.startsWith('tap') ||
+        iface.startsWith('ppp') ||
+        iface.startsWith('clat') ||
+        iface.startsWith('v4-clat') ||
+        iface.startsWith('epdg') ||
+        iface.startsWith('seth') ||
+        iface.startsWith('p2p') ||
+        iface.startsWith('dummy') ||
+        iface.startsWith('docker') ||
+        iface.startsWith('virbr') ||
+        iface.startsWith('lo');
   }
 
   /// Elige la mejor IPv4 LAN privada (priorizando Wi-Fi / Ethernet sobre
@@ -368,21 +429,15 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     var bestScore = -1;
     for (final c in candidates) {
       final ip = c.address.trim();
-      if (ip.isEmpty || ip.startsWith('127.') || ip.startsWith('169.254.')) {
+      if (ip.isEmpty ||
+          ip.startsWith('127.') ||
+          ip.startsWith('169.254.') ||
+          ip == '10.0.2.2' ||
+          ip.startsWith('10.0.2.')) {
         continue;
       }
       final iface = c.name.toLowerCase();
-      if (iface.startsWith('tun') ||
-          iface.startsWith('tap') ||
-          iface.startsWith('ppp') ||
-          iface.startsWith('rmnet') ||
-          iface.startsWith('v4-rmnet') ||
-          iface.startsWith('ccmni') ||
-          iface.startsWith('p2p') ||
-          iface.startsWith('dummy') ||
-          iface.startsWith('docker') ||
-          iface.startsWith('virbr') ||
-          iface.startsWith('lo')) {
+      if (isExcludedCellularOrTunnelInterface(iface)) {
         continue;
       }
       final parts = ip.split('.');
@@ -460,7 +515,8 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   String? uidOverrideForTest;
 
-  String? get _uid => uidOverrideForTest ?? InutilAuthService.instance.currentUser?.uid;
+  String? get _uid =>
+      uidOverrideForTest ?? InutilAuthService.instance.currentUser?.uid;
 
   String? get _accountToken {
     final uid = _uid;
@@ -556,7 +612,19 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!TvModeService.instance.isTv) return;
+    if (!TvModeService.instance.isTv) {
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.detached ||
+          state == AppLifecycleState.hidden) {
+        _mobilePollTimer?.cancel();
+        _mobilePollTimer = null;
+        _handoffDiscoverTimer?.cancel();
+        _handoffDiscoverTimer = null;
+      } else if (state == AppLifecycleState.resumed && _started) {
+        _startMobileWatcher();
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
@@ -588,7 +656,7 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
       isPlaying: false,
       updatedAt: DateTime.now(),
     );
-    unawaited(_publishTvState(_tvState));
+    unawaited(_publishTvState(_tvState, immediate: true));
   }
 
   void _handleTvResumed() {
@@ -599,6 +667,9 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
 
   void stop() {
     _started = false;
+    _handoffDiscoverTimer?.cancel();
+    _handoffDiscoverTimer = null;
+    _tvStateCloudWriter.cancel();
     InutilAuthService.instance.removeListener(_onAuthChanged);
     try {
       WidgetsBinding.instance.removeObserver(this);
@@ -764,8 +835,9 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
           for (final addr in iface.addresses)
             if (!addr.isLoopback) (name: iface.name, address: addr.address),
       ];
-      _localTvIp = pickBestLanIpv4(candidates) ??
-          (candidates.isNotEmpty ? candidates.first.address : null);
+      // Nunca caer a `candidates.first.address`: en datos móviles escogería una
+      // interfaz celular (`rmnet*`, `ccmni*`, `pdp*`, `clat*`).
+      _localTvIp = pickBestLanIpv4(candidates);
       debugPrint(
           '📍 [TvRemoteService] IP LAN de Smart TV detectada: $_localTvIp');
     } catch (_) {}
@@ -818,7 +890,8 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
               final msg = utf8.decode(dg.data, allowMalformed: true).trim();
               final replyText = buildUdpDiscoveryReplyForMessage(msg);
               if (replyText != null) {
-                _lanUdpSocket?.send(utf8.encode(replyText), dg.address, dg.port);
+                _lanUdpSocket?.send(
+                    utf8.encode(replyText), dg.address, dg.port);
                 debugPrint(
                     '📡 [TvRemoteService] Descubrimiento UDP autenticado respondido a ${dg.address.address}:${dg.port}');
               }
@@ -1001,7 +1074,23 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     await _publishTvState(_tvState);
   }
 
-  Future<void> _publishTvState(TvPlaybackState state) async {
+  late final CoalescedCloudWriter<TvPlaybackState> _tvStateCloudWriter =
+      CoalescedCloudWriter<TvPlaybackState>(
+    writer: _writeTvStateToFirestoreNow,
+  );
+
+  Future<void> _publishTvState(
+    TvPlaybackState state, {
+    bool immediate = false,
+  }) async {
+    if (immediate) {
+      await _tvStateCloudWriter.flushNow(state);
+    } else {
+      _tvStateCloudWriter.schedule(state);
+    }
+  }
+
+  Future<void> _writeTvStateToFirestoreNow(TvPlaybackState state) async {
     final uid = _uid;
     if (uid == null || uid.isEmpty) return;
     if (InutilAuthService.instance.isOnlineValidationDisabled) return;
@@ -1154,8 +1243,11 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
-  Future<void> discoverTvLan() async {
+  Future<void> discoverTvLan({bool allowSubnetScan = false}) async {
     if (disableLanDiscoveryForTest) return;
+    // PROHIBIDO en datos móviles: nada de broadcasts UDP, nada de 10.0.2.2,
+    // nada de barridos /24 ni sondeos TCP a IPs privadas sobre CGNAT celular.
+    if (NetworkConfigService.instance.isCellular) return;
     if (_discoveringLan) return;
     if (InutilAuthService.instance.isOnlineValidationDisabled) return;
     _syncAccountScope();
@@ -1216,31 +1308,116 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       // 3. Descubrimiento por broadcast UDP autenticado por cuenta (3 ráfagas)
+      //    Solo si existe una IPv4 LAN real (Wi-Fi/Ethernet); sin ella jamás
+      //    emitimos broadcast a 255.255.255.255 (evita ENETUNREACH errno 101).
+      String? activeLanIp;
       try {
-        final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-        socket.broadcastEnabled = true;
-        final completer = Completer<String?>();
+        final interfaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLinkLocal: false,
+        );
+        activeLanIp = pickBestLanIpv4([
+          for (final iface in interfaces)
+            for (final addr in iface.addresses)
+              if (!addr.isLoopback) (name: iface.name, address: addr.address),
+        ]);
+      } catch (_) {}
 
-        socket.listen((event) {
-          if (event == RawSocketEvent.read) {
-            final dg = socket.receive();
-            if (dg != null) {
-              final resp = utf8.decode(dg.data, allowMalformed: true).trim();
-              final parts = resp.split('|');
-              if (parts.length >= 5 &&
-                  parts[0] == 'INUTIL_TV_ONLINE' &&
-                  _constantTimeEquals(parts[4].trim(), token)) {
-                final host = dg.address.address;
-                if (!completer.isCompleted) completer.complete(host);
+      if (activeLanIp != null && !NetworkConfigService.instance.isCellular) {
+        RawDatagramSocket? socket;
+        Timer? retry1;
+        Timer? retry2;
+        try {
+          socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+          socket.broadcastEnabled = true;
+          final completer = Completer<String?>();
+
+          socket.listen(
+            (event) {
+              if (event == RawSocketEvent.read) {
+                final dg = socket?.receive();
+                if (dg != null) {
+                  final resp =
+                      utf8.decode(dg.data, allowMalformed: true).trim();
+                  final parts = resp.split('|');
+                  if (parts.length >= 5 &&
+                      parts[0] == 'INUTIL_TV_ONLINE' &&
+                      _constantTimeEquals(parts[4].trim(), token)) {
+                    final host = dg.address.address;
+                    if (!completer.isCompleted) completer.complete(host);
+                  }
+                }
               }
+            },
+            onError: (_) {
+              if (!completer.isCompleted) completer.complete(null);
+            },
+            cancelOnError: false,
+          );
+
+          final probeMsg = utf8.encode('INUTIL_TV_DISCOVER|$token');
+          final bcastTargets = <InternetAddress>{
+            InternetAddress('255.255.255.255'),
+          };
+          final parts = activeLanIp.split('.');
+          if (parts.length == 4) {
+            bcastTargets.add(
+              InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'),
+            );
+          }
+
+          void sendBurst() {
+            if (NetworkConfigService.instance.isCellular) return;
+            for (final dst in bcastTargets) {
+              try {
+                socket?.send(probeMsg, dst, lanUdpPort);
+              } catch (_) {}
             }
           }
-        });
 
-        final probeMsg = utf8.encode('INUTIL_TV_DISCOVER|$token');
-        final bcastTargets = <InternetAddress>{
-          InternetAddress('255.255.255.255'),
-        };
+          sendBurst();
+          retry1 = Timer(const Duration(milliseconds: 250), () {
+            if (!completer.isCompleted) sendBurst();
+          });
+          retry2 = Timer(const Duration(milliseconds: 550), () {
+            if (!completer.isCompleted) sendBurst();
+          });
+
+          final foundHost = await completer.future.timeout(
+            const Duration(milliseconds: 1100),
+            onTimeout: () => null,
+          );
+          retry1.cancel();
+          retry2.cancel();
+          socket.close();
+          socket = null;
+
+          if (foundHost != null &&
+              await _tryPromoteLanHost(
+                foundHost,
+                uid: uid,
+                token: token,
+                timeoutMs: 1100,
+              )) {
+            debugPrint(
+                '🎯 [TvRemoteService] TV de la misma cuenta descubierta vía UDP: $foundHost');
+            return;
+          }
+        } catch (e) {
+          debugPrint('⚠️ [TvRemoteService] Error en broadcast UDP: $e');
+        } finally {
+          retry1?.cancel();
+          retry2?.cancel();
+          try {
+            socket?.close();
+          } catch (_) {}
+        }
+      }
+
+      // 4. Barrido de subred LAN /24 (1..254): SOLO cuando el usuario abre el
+      //    panel de control remoto o pulsa "Buscar TV" (`allowSubnetScan: true`)
+      //    y jamás en el sondeo automático de fondo ni en datos móviles.
+      if (allowSubnetScan && !NetworkConfigService.instance.isCellular) {
         try {
           final interfaces = await NetworkInterface.list(
             type: InternetAddressType.IPv4,
@@ -1252,83 +1429,22 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
                 if (!addr.isLoopback) (name: iface.name, address: addr.address),
           ]);
           if (localIp != null) {
-            final parts = localIp.split('.');
-            if (parts.length == 4) {
-              bcastTargets.add(
-                InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'),
-              );
+            final found = await _scanSubnetForTv(
+              localIp: localIp,
+              accountToken: token,
+            );
+            if (found != null) {
+              _targetTvLanHost = found;
+              _consecutiveLanFailures = 0;
+              await prefs.setString(prefKey, found);
+              debugPrint(
+                  '🎯 [TvRemoteService] TV de la misma cuenta descubierta vía barrido /24: $found');
+              notifyListeners();
+              return;
             }
           }
         } catch (_) {}
-
-        void sendBurst() {
-          for (final dst in bcastTargets) {
-            try {
-              socket.send(probeMsg, dst, lanUdpPort);
-            } catch (_) {}
-          }
-        }
-
-        sendBurst();
-        final retry1 = Timer(const Duration(milliseconds: 250), () {
-          if (!completer.isCompleted) sendBurst();
-        });
-        final retry2 = Timer(const Duration(milliseconds: 550), () {
-          if (!completer.isCompleted) sendBurst();
-        });
-
-        final foundHost = await completer.future.timeout(
-          const Duration(milliseconds: 1100),
-          onTimeout: () => null,
-        );
-        retry1.cancel();
-        retry2.cancel();
-        socket.close();
-
-        if (foundHost != null &&
-            await _tryPromoteLanHost(
-              foundHost,
-              uid: uid,
-              token: token,
-              timeoutMs: 1100,
-            )) {
-          debugPrint(
-              '🎯 [TvRemoteService] TV de la misma cuenta descubierta vía UDP: $foundHost');
-          return;
-        }
-      } catch (e) {
-        debugPrint('⚠️ [TvRemoteService] Error en broadcast UDP: $e');
       }
-
-      // 4. Barrido completo rápido de la subred LAN /24 (1..254) por TCP connect
-      //    en lotes paralelos: encuentra la TV sin importar qué IP DHCP le dio el
-      //    router doméstico aunque el router bloquee UDP broadcast.
-      try {
-        final interfaces = await NetworkInterface.list(
-          type: InternetAddressType.IPv4,
-          includeLinkLocal: false,
-        );
-        final localIp = pickBestLanIpv4([
-          for (final iface in interfaces)
-            for (final addr in iface.addresses)
-              if (!addr.isLoopback) (name: iface.name, address: addr.address),
-        ]);
-        if (localIp != null) {
-          final found = await _scanSubnetForTv(
-            localIp: localIp,
-            accountToken: token,
-          );
-          if (found != null) {
-            _targetTvLanHost = found;
-            _consecutiveLanFailures = 0;
-            await prefs.setString(prefKey, found);
-            debugPrint(
-                '🎯 [TvRemoteService] TV de la misma cuenta descubierta vía barrido /24: $found');
-            notifyListeners();
-            return;
-          }
-        }
-      } catch (_) {}
     } finally {
       _discoveringLan = false;
     }
@@ -1351,8 +1467,9 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
         if (i != selfLastOctet) '$prefix.$i',
     ];
 
-    const batchSize = 48;
+    const batchSize = 8;
     for (var start = 0; start < hosts.length; start += batchSize) {
+      if (NetworkConfigService.instance.isCellular) return null;
       final end =
           (start + batchSize < hosts.length) ? start + batchSize : hosts.length;
       final batch = hosts.sublist(start, end);
@@ -1390,17 +1507,18 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     required String accountToken,
     int timeoutMs = 1000,
   }) async {
-    HttpClient? client;
+    if (NetworkConfigService.instance.isCellular) return false;
+    final trimmed = host.trim();
+    if (trimmed.isEmpty || trimmed == '10.0.2.2') return false;
     try {
-      client = HttpClient()
+      final client = _lanHttpClient
         ..connectionTimeout = Duration(milliseconds: timeoutMs);
-      client.findProxy = (_) => 'DIRECT';
       final req = await client
-          .getUrl(Uri.parse('http://$host:$lanHttpPort/api/tv/ping'));
+          .getUrl(Uri.parse('http://$trimmed:$lanHttpPort/api/tv/ping'))
+          .timeout(Duration(milliseconds: timeoutMs));
       req.headers.set(lanAccountHeader, accountToken);
-      final resp = await req
-          .close()
-          .timeout(Duration(milliseconds: timeoutMs + 300));
+      final resp =
+          await req.close().timeout(Duration(milliseconds: timeoutMs + 300));
       if (resp.statusCode == HttpStatus.ok) {
         final body = await utf8.decoder.bind(resp).join();
         final map = jsonDecode(body);
@@ -1412,8 +1530,6 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     } catch (_) {
       return false;
-    } finally {
-      client?.close(force: true);
     }
   }
 
@@ -1427,8 +1543,10 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       bool lanCheckedAndFailed = false;
 
-      // 1. Intentar enlace directo por LAN de ultra-baja latencia (autenticado por cuenta)
-      if (_targetTvLanHost != null) {
+      // 1. Intentar enlace directo por LAN de ultra-baja latencia (autenticado por cuenta).
+      // En datos móviles se omite completamente LAN y discovery para 0 SYN privados.
+      if (!NetworkConfigService.instance.isCellular &&
+          _targetTvLanHost != null) {
         try {
           final client = _lanHttpClient
             ..connectionTimeout = const Duration(milliseconds: 1200);
@@ -1494,7 +1612,7 @@ class TvRemoteService extends ChangeNotifier with WidgetsBindingObserver {
           }
           unawaited(discoverTvLan());
         }
-      } else {
+      } else if (!NetworkConfigService.instance.isCellular) {
         unawaited(discoverTvLan());
       }
 

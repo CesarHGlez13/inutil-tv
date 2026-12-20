@@ -151,8 +151,7 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
         accent: const Color(0xFF34D399),
         eyebrow: 'TV EN VIVO VERIFICADA',
         title: '+1,000 canales en vivo\nsiempre al día',
-        body:
-            'Deportes (Liga MX, Champions, ESPN, F1), cine, noticias y '
+        body: 'Deportes (Liga MX, Champions, ESPN, F1), cine, noticias y '
             'entretenimiento con verificación diaria de video real y búsqueda '
             'por categoría sin límites.',
         demo: (_) => const _LiveTvDemo(accent: Color(0xFF34D399)),
@@ -264,23 +263,29 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
                         ),
                       ),
                       const Spacer(),
-                      AnimatedOpacity(
-                        duration: const Duration(milliseconds: 220),
-                        opacity: _isLast ? 0 : 1,
-                        child: TvFocusable(
-                          descendantsAreFocusable: false,
-                          descendantsAreTraversable: false,
-                          borderRadius: BorderRadius.circular(12),
-                          focusColor: step.accent,
-                          onTap: _isLast ? null : _finish,
-                          child: TextButton(
-                            key: const ValueKey('onboarding-skip'),
-                            onPressed: _isLast ? null : _finish,
-                            child: Text(
-                              'Saltar',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.78),
-                                fontWeight: FontWeight.w700,
+                      ExcludeFocus(
+                        excluding: _isLast,
+                        child: IgnorePointer(
+                          ignoring: _isLast,
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 220),
+                            opacity: _isLast ? 0 : 1,
+                            child: TvFocusable(
+                              descendantsAreFocusable: false,
+                              descendantsAreTraversable: false,
+                              borderRadius: BorderRadius.circular(12),
+                              focusColor: step.accent,
+                              onTap: _isLast ? null : _finish,
+                              child: TextButton(
+                                key: const ValueKey('onboarding-skip'),
+                                onPressed: _isLast ? null : _finish,
+                                child: Text(
+                                  'Saltar',
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.78),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -361,7 +366,9 @@ class _InutilOnboardingTourState extends State<InutilOnboardingTour> {
                             height: 54,
                             child: FilledButton(
                               key: ValueKey(
-                                _isLast ? 'onboarding-finish' : 'onboarding-next',
+                                _isLast
+                                    ? 'onboarding-finish'
+                                    : 'onboarding-next',
                               ),
                               onPressed: _next,
                               style: FilledButton.styleFrom(
@@ -547,7 +554,8 @@ class _WelcomeTvDemoState extends State<_WelcomeTvDemo>
                   color: Colors.white,
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.white.withValues(alpha: 0.22 + 0.14 * pulse),
+                      color:
+                          Colors.white.withValues(alpha: 0.22 + 0.14 * pulse),
                       blurRadius: 34,
                       spreadRadius: 2,
                     ),
@@ -585,7 +593,8 @@ class _VpnTunnelDemoState extends State<_VpnTunnelDemo> {
   @override
   Widget build(BuildContext context) {
     final accent = widget.accent;
-    final activeColor = _vpnOn ? const Color(0xFF18C75A) : const Color(0xFFF59E0B);
+    final activeColor =
+        _vpnOn ? const Color(0xFF18C75A) : const Color(0xFFF59E0B);
     return _DemoCard(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -599,7 +608,8 @@ class _VpnTunnelDemoState extends State<_VpnTunnelDemo> {
                 decoration: BoxDecoration(
                   color: activeColor.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: activeColor.withValues(alpha: 0.55)),
+                  border:
+                      Border.all(color: activeColor.withValues(alpha: 0.55)),
                 ),
                 child: Icon(
                   _vpnOn ? Icons.vpn_lock_rounded : Icons.wifi_lock_rounded,
@@ -628,7 +638,8 @@ class _VpnTunnelDemoState extends State<_VpnTunnelDemo> {
                           ? 'Túnel HTTP/3 cifrado · solo esta app'
                           : 'Trabajo / escuela bloquea el streaming',
                       style: TextStyle(
-                        color: _vpnOn ? const Color(0xFF86EFAC) : Colors.white60,
+                        color:
+                            _vpnOn ? const Color(0xFF86EFAC) : Colors.white60,
                         fontSize: 11.5,
                       ),
                     ),
@@ -660,7 +671,8 @@ class _VpnTunnelDemoState extends State<_VpnTunnelDemo> {
                 _vpnOn
                     ? 'Protegido · Desbloquear catálogo ✓'
                     : 'Probar Modo VPN Inutix',
-                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800, fontSize: 12.5),
               ),
             ),
           ),
@@ -693,7 +705,8 @@ class _WatchPartyDemoState extends State<_WatchPartyDemo> {
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(10),
@@ -763,7 +776,8 @@ class _WatchPartyDemoState extends State<_WatchPartyDemo> {
                                 : Colors.white12,
                           ),
                         ),
-                        child: Text(emoji, style: const TextStyle(fontSize: 18)),
+                        child:
+                            Text(emoji, style: const TextStyle(fontSize: 18)),
                       ),
                     ),
                   ),

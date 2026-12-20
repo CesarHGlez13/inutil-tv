@@ -114,107 +114,108 @@ class ContinueWatchingRail extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           focusScale: 1.04,
           child: Container(
-        width: 222,
-        decoration: BoxDecoration(
-          color: AppColors.elevatedSurfaceFor(context),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: AppColors.cardBorderFor(context),
-            width: 0.8,
+            width: 222,
+            decoration: BoxDecoration(
+              color: AppColors.elevatedSurfaceFor(context),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AppColors.cardBorderFor(context),
+                width: 0.8,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                FastArtwork(
+                  url: img,
+                  tier: ArtworkTier.backdrop,
+                  cacheWidth: 480,
+                  fit: BoxFit.cover,
+                  errorWidget:
+                      const ColoredBox(color: AppColors.carbonElevated),
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.14),
+                        Colors.black.withValues(alpha: 0.56),
+                        const Color(0xFF070709).withValues(alpha: 0.94),
+                      ],
+                      stops: const [0.18, 0.68, 1.0],
+                    ),
+                  ),
+                ),
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: AppColors.playbackPrimaryBackground.withValues(
+                        alpha: 0.94,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.45),
+                          blurRadius: 12,
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: AppColors.playbackPrimaryForeground,
+                      size: 24,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 11,
+                  right: 11,
+                  bottom: 24,
+                  child: Text(
+                    entry.label,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.78),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 11,
+                  right: 11,
+                  bottom: 8,
+                  child: Text(
+                    entry.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 3,
+                  child: LinearProgressIndicator(
+                    value: entry.fraction,
+                    minHeight: 3,
+                    backgroundColor: Colors.white.withValues(alpha: 0.16),
+                    valueColor: AlwaysStoppedAnimation(accent),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            FastArtwork(
-              url: img,
-              tier: ArtworkTier.backdrop,
-              cacheWidth: 480,
-              fit: BoxFit.cover,
-              errorWidget: const ColoredBox(color: AppColors.carbonElevated),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.black.withValues(alpha: 0.14),
-                    Colors.black.withValues(alpha: 0.56),
-                    const Color(0xFF070709).withValues(alpha: 0.94),
-                  ],
-                  stops: const [0.18, 0.68, 1.0],
-                ),
-              ),
-            ),
-            Center(
-              child: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.playbackPrimaryBackground.withValues(
-                    alpha: 0.94,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      blurRadius: 12,
-                    ),
-                  ],
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: AppColors.playbackPrimaryForeground,
-                  size: 24,
-                ),
-              ),
-            ),
-            Positioned(
-              left: 11,
-              right: 11,
-              bottom: 24,
-              child: Text(
-                entry.label,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.78),
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            Positioned(
-              left: 11,
-              right: 11,
-              bottom: 8,
-              child: Text(
-                entry.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 3,
-              child: LinearProgressIndicator(
-                value: entry.fraction,
-                minHeight: 3,
-                backgroundColor: Colors.white.withValues(alpha: 0.16),
-                valueColor: AlwaysStoppedAnimation(accent),
-              ),
-            ),
-          ],
-        ),
-      ),
-      ),
       ),
     );
   }

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/jkanime_service.dart';
+import '../services/adult_content_filter.dart';
+import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../theme/app_colors.dart';
@@ -13,6 +15,7 @@ import '../widgets/catalog_empty_state.dart';
 import '../widgets/poster_card.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/vod_detail_modal.dart';
+import 'simulcast_calendar_screen.dart';
 
 /// Pestaña dedicada de Anime de InútilTV v3.0 (+5,000 títulos HD):
 /// - Portadas HD reales (sin miniaturas borrosas de 60px).
@@ -43,25 +46,49 @@ class _AnimeScreenState extends State<AnimeScreen> {
   bool _falloDeRed = false;
   bool _hasMore = true;
   bool _isSearching = false;
-  String _selectedGenrePath = '';
-  String _selectedGenreLabel = 'Populares';
+  String _selectedGenrePath = 'estado:emision';
+  String _selectedGenreLabel = 'En Emisión';
   Timer? _debounce;
 
   @override
   void initState() {
     super.initState();
+    ProfileService.instance.addListener(_onProfileChanged);
+    AdultContentFilter.instance.addListener(_onProfileChanged);
     _loadPage(page: 1, reset: true);
     _scrollCtl.addListener(_onScroll);
   }
 
   @override
   void dispose() {
+    ProfileService.instance.removeListener(_onProfileChanged);
+    AdultContentFilter.instance.removeListener(_onProfileChanged);
     _debounce?.cancel();
+    _scrollCtl.removeListener(_onScroll);
     _scrollCtl.dispose();
     _searchCtl.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
+
+  void _onProfileChanged() {
+    if (!mounted) return;
+    if (ProfileService.instance.isKidsMode &&
+        _selectedGenrePath != 'estado:emision' &&
+        !ProfileService.instance.isGenreChipAllowed(_selectedGenreLabel)) {
+      _selectedGenrePath = 'estado:emision';
+      _selectedGenreLabel = 'En Emisión';
+      _loadPage(page: 1, reset: true);
+      return;
+    }
+    setState(() {});
+  }
+
+  /// Modo Niños: se oculta SOLO contenido para adultos (hentai/ecchi/+18 o
+  /// marcado adulto por TMDB). Sin red en el render: 0 latencia.
+  List<VodItem> get _visibleItems => ProfileService.instance.isKidsMode
+      ? _items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
+      : _items;
 
   void _onScroll() {
     if (_isSearching || _loadingMore || _loading || !_hasMore) return;
@@ -161,7 +188,11 @@ class _AnimeScreenState extends State<AnimeScreen> {
   }
 
   void _showDetails(VodItem item) {
-    final similar = _items.where((m) => m.id != item.id).take(8).toList();
+    final similar = VodCatalogService.findSimilarItems(
+      item,
+      [..._items, ..._catalog.cachedAllVod],
+      limit: 8,
+    );
     VodDetailModal.show(
       context,
       item,
@@ -187,111 +218,165 @@ class _AnimeScreenState extends State<AnimeScreen> {
           const SizedBox(height: 14)
         else
           Padding(
-          padding: const EdgeInsets.fromLTRB(
-            appPagePaddingHorizontal,
-            12,
-            appPagePaddingHorizontal,
-            10,
-          ),
-          child: Container(
-            height: 44,
-            decoration: BoxDecoration(
-              color: AppColors.inputSurfaceFor(context),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: border, width: 0.8),
+            padding: const EdgeInsets.fromLTRB(
+              appPagePaddingHorizontal,
+              12,
+              appPagePaddingHorizontal,
+              10,
             ),
-            child: TextField(
-              controller: _searchCtl,
-              focusNode: _searchFocus,
-              onChanged: _onSearchChanged,
-              style: TextStyle(
-                color: AppColors.contentHeadingFor(context),
-                fontSize: 13.5,
+            child: Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: AppColors.inputSurfaceFor(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: border, width: 0.8),
               ),
-              decoration: InputDecoration(
-                filled: false,
-                hintText: 'Buscar anime (Dragon Ball, One Piece, Jujutsu)...',
-                hintStyle: TextStyle(color: subColor, fontSize: 13),
-                prefixIcon: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: InutilIcon(
-                    InutilGlyph.search,
-                    size: 18,
-                    color: subColor,
+              child: TextField(
+                controller: _searchCtl,
+                focusNode: _searchFocus,
+                onChanged: _onSearchChanged,
+                style: TextStyle(
+                  color: AppColors.contentHeadingFor(context),
+                  fontSize: 13.5,
+                ),
+                decoration: InputDecoration(
+                  filled: false,
+                  hintText: 'Buscar anime (Dragon Ball, One Piece, Jujutsu)...',
+                  hintStyle: TextStyle(color: subColor, fontSize: 13),
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: InutilIcon(
+                      InutilGlyph.search,
+                      size: 18,
+                      color: subColor,
+                    ),
                   ),
+                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _searchCtl,
+                    builder: (_, val, __) {
+                      if (val.text.isEmpty) return const SizedBox.shrink();
+                      return IconButton(
+                        icon: Icon(Icons.close_rounded,
+                            color: subColor, size: 18),
+                        onPressed: () {
+                          _searchCtl.clear();
+                          _onSearchChanged('');
+                        },
+                      );
+                    },
+                  ),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
                 ),
-                suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _searchCtl,
-                  builder: (_, val, __) {
-                    if (val.text.isEmpty) return const SizedBox.shrink();
-                    return IconButton(
-                      icon: Icon(Icons.close_rounded, color: subColor, size: 18),
-                      onPressed: () {
-                        _searchCtl.clear();
-                        _onSearchChanged('');
-                      },
-                    );
-                  },
-                ),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 11),
               ),
             ),
           ),
-        ),
-
         if (!_isSearching) ...[
           SizedBox(
             height: 36,
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(
-                horizontal: appPagePaddingHorizontal,
-              ),
-              itemCount: JkAnimeService.genres.length,
-              itemBuilder: (context, idx) {
-                final g = JkAnimeService.genres[idx];
-                final path = g['path']!;
-                final label = g['label']!;
-                final selected = path == _selectedGenrePath;
-                return TvFocusable(
-                  onTap: () {
-                    setState(() {
-                      _selectedGenrePath = path;
-                      _selectedGenreLabel = label;
-                    });
-                    _loadPage(page: 1, reset: true);
-                  },
-                  borderRadius: BorderRadius.circular(18),
-                  margin: const EdgeInsets.only(right: 8),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: selected ? accent : surface,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: selected ? accent : border,
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        color: selected ? onAccent : subColor,
-                        fontSize: 12,
-                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                      ),
-                    ),
+            child: Builder(
+              builder: (context) {
+                final visibleGenres = ProfileService.instance.isKidsMode
+                    ? JkAnimeService.genres
+                        .where(
+                          (g) => ProfileService.instance
+                              .isGenreChipAllowed(g['label']!),
+                        )
+                        .toList()
+                    : JkAnimeService.genres;
+                return ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: appPagePaddingHorizontal,
                   ),
+                  itemCount: visibleGenres.length + 1,
+                  itemBuilder: (context, idx) {
+                    if (idx == 0) {
+                      return TvFocusable(
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const SimulcastCalendarScreen(),
+                          ),
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                        margin: const EdgeInsets.only(right: 8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.45),
+                              width: 0.85,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.calendar_month_rounded,
+                                size: 14,
+                                color: accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Calendario',
+                                style: TextStyle(
+                                  color: accent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                    final g = visibleGenres[idx - 1];
+                    final path = g['path']!;
+                    final label = g['label']!;
+                    final selected = path == _selectedGenrePath;
+                    return TvFocusable(
+                      onTap: () {
+                        setState(() {
+                          _selectedGenrePath = path;
+                          _selectedGenreLabel = label;
+                        });
+                        _loadPage(page: 1, reset: true);
+                      },
+                      borderRadius: BorderRadius.circular(18),
+                      margin: const EdgeInsets.only(right: 8),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected ? accent : surface,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: selected ? accent : border,
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            color: selected ? onAccent : subColor,
+                            fontSize: 12,
+                            fontWeight:
+                                selected ? FontWeight.w800 : FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
             ),
           ),
           const SizedBox(height: 8),
         ],
-
         Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: appPagePaddingHorizontal,
@@ -309,7 +394,7 @@ class _AnimeScreenState extends State<AnimeScreen> {
                 style: appListCardTitleStyle(context),
               ),
               Text(
-                '${_items.length} animes',
+                '${_visibleItems.length} animes',
                 style: TextStyle(
                   color: subColor,
                   fontSize: 11.5,
@@ -319,9 +404,7 @@ class _AnimeScreenState extends State<AnimeScreen> {
             ],
           ),
         ),
-
         const SizedBox(height: 6),
-
         Expanded(
           child: _loading
               ? Center(
@@ -334,11 +417,13 @@ class _AnimeScreenState extends State<AnimeScreen> {
                     ),
                   ),
                 )
-              : _items.isEmpty
+              : _visibleItems.isEmpty
                   ? CatalogEmptyState(
                       fallaRed: _falloDeRed,
                       onRetry: _reintentar,
-                      tituloSinResultados: 'No se encontraron animes',
+                      tituloSinResultados: ProfileService.instance.isKidsMode
+                          ? 'Perfil Niños: sólo se muestran animes aptos para niños'
+                          : 'No se encontraron animes',
                       icono: InutilGlyph.anime,
                     )
                   : RefreshIndicator(
@@ -350,7 +435,7 @@ class _AnimeScreenState extends State<AnimeScreen> {
                       },
                       child: GridView.builder(
                         controller: _scrollCtl,
-                        cacheExtent: 900,
+                        cacheExtent: isTv ? 240 : 650,
                         addAutomaticKeepAlives: false,
                         padding: const EdgeInsets.fromLTRB(
                           appPagePaddingHorizontal,
@@ -364,17 +449,19 @@ class _AnimeScreenState extends State<AnimeScreen> {
                           crossAxisSpacing: 10,
                           mainAxisSpacing: 14,
                         ),
-                        itemCount: _items.length + (_loadingMore ? columns : 0),
+                        itemCount:
+                            _visibleItems.length + (_loadingMore ? columns : 0),
                         itemBuilder: (context, index) {
-                          if (index >= _items.length) {
+                          if (index >= _visibleItems.length) {
                             return Container(
                               decoration: BoxDecoration(
                                 color: AppColors.elevatedSurfaceFor(context),
-                                borderRadius: BorderRadius.circular(appArtworkRadius),
+                                borderRadius:
+                                    BorderRadius.circular(appArtworkRadius),
                               ),
                             );
                           }
-                          final item = _items[index];
+                          final item = _visibleItems[index];
                           return PosterCard(
                             key: ValueKey(item.id),
                             item: item,

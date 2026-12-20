@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'network_config_service.dart';
 import 'tv_mode_service.dart';
 
 /// Nivel de tamaño objetivo para optimizar URLs de CDN (p. ej. TMDB)
@@ -41,7 +42,12 @@ enum ArtworkTier {
 /// - **Prefetch adelantado concurrente:** precarga en lote las siguientes filas
 ///   o diapositivas antes de que el usuario llegue a ellas.
 class ArtworkCacheService {
-  ArtworkCacheService._();
+  ArtworkCacheService._() {
+    NetworkConfigService.instance.registerHttpClientResetter(
+      'artwork_cache',
+      resetHttpClient,
+    );
+  }
   static final ArtworkCacheService instance = ArtworkCacheService._();
 
   static const int _maxRamEntries = 180;
@@ -80,19 +86,34 @@ class ArtworkCacheService {
   HttpClient get _client {
     final existing = _httpClient;
     if (existing != null) return existing;
+    final maxConns = NetworkConfigService.instance.isCellular
+        ? 2
+        : (TvModeService.instance.isTv ? 3 : 4);
     final c = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8)
-      ..idleTimeout = const Duration(seconds: 20)
-      ..maxConnectionsPerHost = 12
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = maxConns
       ..autoUncompress = true;
     _httpClient = c;
     return c;
   }
 
+  /// Cierra sockets keep-alive obsoletos tras un handoff Wi-Fi ↔ Datos móviles
+  /// y limpia la caché negativa para reintentar carátulas al recuperar señal.
+  void resetHttpClient() {
+    final stale = _httpClient;
+    _httpClient = null;
+    _failedAt.clear();
+    try {
+      stale?.close(force: true);
+    } catch (_) {}
+  }
+
   /// Reescribe URLs de carátulas al tamaño óptimo según el [tier].
   /// - Evita descargar `original` o `w500` para tarjetas de 115dp.
   /// - Rechaza placeholders rotos conocidos (`404x.jpg`).
-  static String optimizeUrl(String rawUrl, {ArtworkTier tier = ArtworkTier.poster}) {
+  static String optimizeUrl(String rawUrl,
+      {ArtworkTier tier = ArtworkTier.poster}) {
     final url = rawUrl.trim();
     if (url.isEmpty || url.contains('404x.jpg')) return '';
     if (!url.startsWith('http://') && !url.startsWith('https://')) return '';
@@ -205,7 +226,8 @@ class ArtworkCacheService {
             diskHits++;
             _putRam(key, bytes);
             // Actualizar mtime para LRU real (best-effort sin bloquear)
-            unawaited(file.setLastModified(DateTime.now()).catchError((_) => file));
+            unawaited(
+                file.setLastModified(DateTime.now()).catchError((_) => file));
             return bytes;
           } else {
             await file.delete().catchError((_) => file);
@@ -217,6 +239,9 @@ class ArtworkCacheService {
     // 2B. Descarga desde red con pool keep-alive
     final bytes = await _downloadBytes(url, headers);
     if (bytes == null || bytes.length <= 32) {
+      if (_failedAt.length >= 256) {
+        _failedAt.remove(_failedAt.keys.first);
+      }
       _failedAt[key] = DateTime.now();
       return null;
     }
@@ -238,14 +263,13 @@ class ArtworkCacheService {
   ) async {
     try {
       final uri = Uri.parse(url);
-      final req = await _client
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 8));
+      final req = await _client.getUrl(uri).timeout(const Duration(seconds: 8));
       req.headers.set(
         HttpHeaders.userAgentHeader,
         'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
       );
-      req.headers.set(HttpHeaders.acceptHeader, 'image/webp,image/avif,image/*,*/*;q=0.8');
+      req.headers.set(
+          HttpHeaders.acceptHeader, 'image/webp,image/avif,image/*,*/*;q=0.8');
       headers?.forEach((k, v) => req.headers.set(k, v));
 
       final res = await req.close().timeout(const Duration(seconds: 9));
@@ -255,7 +279,8 @@ class ArtworkCacheService {
       }
 
       final ct = (res.headers.contentType?.mimeType ?? '').toLowerCase();
-      if (ct.startsWith('text/html')) {
+      if (ct.startsWith('text/html') ||
+          res.headers.contentLength > _maxSingleImageBytes) {
         await res.drain<void>().catchError((_) {});
         return null;
       }
@@ -264,6 +289,7 @@ class ArtworkCacheService {
       await for (final chunk in res.timeout(const Duration(seconds: 9))) {
         builder.add(chunk);
         if (builder.length > _maxSingleImageBytes) {
+          builder.clear();
           return null;
         }
       }
@@ -291,9 +317,9 @@ class ArtworkCacheService {
   }
 
   int get _effectiveMaxRamBytes =>
-      TvModeService.instance.isTv ? 18 * 1024 * 1024 : _maxRamBytes;
+      TvModeService.instance.isTv ? 12 * 1024 * 1024 : _maxRamBytes;
   int get _effectiveMaxRamEntries =>
-      TvModeService.instance.isTv ? 110 : _maxRamEntries;
+      TvModeService.instance.isTv ? 64 : _maxRamEntries;
 
   void _putRam(String key, Uint8List bytes) {
     final prev = _ram.remove(key);
@@ -303,8 +329,7 @@ class ArtworkCacheService {
     final maxEntries = _effectiveMaxRamEntries;
     if (bytes.length > maxBytes ~/ 2) return;
 
-    while ((_ram.length >= maxEntries ||
-            _ramBytes + bytes.length > maxBytes) &&
+    while ((_ram.length >= maxEntries || _ramBytes + bytes.length > maxBytes) &&
         _ram.isNotEmpty) {
       final oldestKey = _ram.keys.first;
       final removed = _ram.remove(oldestKey);
@@ -377,10 +402,17 @@ class ArtworkCacheService {
     int maxConcurrent = 6,
     int limit = 24,
   }) async {
+    // En datos móviles acotamos el prefetch secundario para dar prioridad total
+    // al stream activo y evitar abrir múltiples sockets en paralelo.
+    final effectiveConcurrent = NetworkConfigService.instance.isCellular
+        ? 2
+        : (TvModeService.instance.isTv ? 3 : maxConcurrent.clamp(1, 4));
+    final effectiveLimit =
+        NetworkConfigService.instance.isCellular ? limit.clamp(1, 6) : limit;
     final queue = <String>[];
     final seen = <String>{};
     for (final raw in rawUrls) {
-      if (queue.length >= limit) break;
+      if (queue.length >= effectiveLimit) break;
       final opt = optimizeUrl(raw, tier: tier);
       if (opt.isEmpty) continue;
       final key = cacheKeyFor(opt);
@@ -391,7 +423,7 @@ class ArtworkCacheService {
 
     var cursor = 0;
     final workers = <Future<void>>[];
-    final count = maxConcurrent.clamp(1, queue.length);
+    final count = effectiveConcurrent.clamp(1, queue.length);
     for (var w = 0; w < count; w++) {
       workers.add(() async {
         while (cursor < queue.length) {
@@ -401,6 +433,26 @@ class ArtworkCacheService {
       }());
     }
     await Future.wait(workers);
+  }
+
+  /// Libera memoria RAM L1 ante presión de memoria o al pasar a segundo plano
+  /// (sin borrar el caché en disco). Evita kills del sistema en TV Boxes 2 GB
+  /// y móviles con varias apps abiertas.
+  void trimMemory({bool aggressive = false}) {
+    if (_ram.isEmpty) return;
+    if (aggressive) {
+      _ram.clear();
+      _ramBytes = 0;
+      return;
+    }
+    final targetBytes = _effectiveMaxRamBytes ~/ 2;
+    final targetEntries = _effectiveMaxRamEntries ~/ 2;
+    while ((_ram.length > targetEntries || _ramBytes > targetBytes) &&
+        _ram.isNotEmpty) {
+      final oldestKey = _ram.keys.first;
+      final removed = _ram.remove(oldestKey);
+      if (removed != null) _ramBytes -= removed.length;
+    }
   }
 
   /// Limpia memoria RAM y opcionalmente disco (útil para pruebas o liberación).

@@ -250,7 +250,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       // Opciones nuevas de paridad visual SÍ están presentes en TV Box
-      expect(find.text('Estilo de fondo'), findsOneWidget);
+      expect(find.text('Interfaz y vista previa en vivo'), findsOneWidget);
       expect(find.text('Forma de tarjetas'), findsOneWidget);
 
       // Opciones de red útiles en casa SÍ siguen en TV Box
@@ -270,7 +270,7 @@ void main() {
 
     testWidgets('SettingsScreen en móvil conserva Modo VPN Inutix, Superficies y Descargas', (tester) async {
       TvModeService.instance.setForTest(detectedTv: false);
-      tester.view.physicalSize = const Size(800, 2900);
+      tester.view.physicalSize = const Size(800, 3400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -280,7 +280,7 @@ void main() {
       await tester.pumpWidget(_wrapApp(const SettingsScreen()));
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.text('Estilo de fondo'), findsOneWidget);
+      expect(find.text('Interfaz y vista previa en vivo'), findsOneWidget);
       expect(find.text('Forma de tarjetas'), findsOneWidget);
       expect(find.text('Superficies y barra flotante'), findsOneWidget);
       expect(find.text('Modo VPN Inutix'), findsOneWidget);
@@ -592,7 +592,7 @@ void main() {
 
     testWidgets('SettingsScreen filtra secciones en vivo desde la barra de búsqueda', (tester) async {
       TvModeService.instance.setForTest(detectedTv: false);
-      tester.view.physicalSize = const Size(800, 1850);
+      tester.view.physicalSize = const Size(800, 2200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();

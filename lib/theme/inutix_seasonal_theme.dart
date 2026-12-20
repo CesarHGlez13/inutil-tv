@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../services/tv_mode_service.dart';
 import '../widgets/frame_rate_ticker_provider.dart';
 
 bool get _isFlutterTest =>
@@ -95,26 +96,26 @@ enum SeasonalEffectMode {
   final String code;
 
   static SeasonalEffectMode fromCode(String? code) => switch (code) {
-    'off' => SeasonalEffectMode.off,
-    'christmas' => SeasonalEffectMode.christmas,
-    'new_year' => SeasonalEffectMode.newYear,
-    'three_kings' => SeasonalEffectMode.threeKings,
-    'carnival' => SeasonalEffectMode.carnival,
-    'valentine' => SeasonalEffectMode.valentine,
-    'st_patricks' => SeasonalEffectMode.stPatricks,
-    'spring' => SeasonalEffectMode.spring,
-    'mothers_day' => SeasonalEffectMode.mothersDay,
-    'patriotic' => SeasonalEffectMode.patriotic,
-    'halloween_dia_muertos' => SeasonalEffectMode.halloweenDiaMuertos,
-    'halloween' => SeasonalEffectMode.halloween,
-    'autumn' => SeasonalEffectMode.autumn,
-    'velitas' => SeasonalEffectMode.velitas,
-    'us_independence' => SeasonalEffectMode.usIndependence,
-    'us_memorial' => SeasonalEffectMode.usMemorial,
-    'juneteenth' => SeasonalEffectMode.juneteenth,
-    'easter' => SeasonalEffectMode.easter,
-    _ => SeasonalEffectMode.auto,
-  };
+        'off' => SeasonalEffectMode.off,
+        'christmas' => SeasonalEffectMode.christmas,
+        'new_year' => SeasonalEffectMode.newYear,
+        'three_kings' => SeasonalEffectMode.threeKings,
+        'carnival' => SeasonalEffectMode.carnival,
+        'valentine' => SeasonalEffectMode.valentine,
+        'st_patricks' => SeasonalEffectMode.stPatricks,
+        'spring' => SeasonalEffectMode.spring,
+        'mothers_day' => SeasonalEffectMode.mothersDay,
+        'patriotic' => SeasonalEffectMode.patriotic,
+        'halloween_dia_muertos' => SeasonalEffectMode.halloweenDiaMuertos,
+        'halloween' => SeasonalEffectMode.halloween,
+        'autumn' => SeasonalEffectMode.autumn,
+        'velitas' => SeasonalEffectMode.velitas,
+        'us_independence' => SeasonalEffectMode.usIndependence,
+        'us_memorial' => SeasonalEffectMode.usMemorial,
+        'juneteenth' => SeasonalEffectMode.juneteenth,
+        'easter' => SeasonalEffectMode.easter,
+        _ => SeasonalEffectMode.auto,
+      };
 }
 
 /// Resolved seasonal event currently active on screen.
@@ -159,55 +160,55 @@ List<Color> regionalPatrioticPalette(String? countryCode) {
   final cc = (countryCode ?? '').trim().toUpperCase();
   return switch (cc) {
     'MX' => const <Color>[
-      Color(0xFF10B981), // Emerald green
-      Color(0xFFF8FAFC), // Pearl white
-      Color(0xFFE11D48), // Jewel crimson
-    ],
+        Color(0xFF10B981), // Emerald green
+        Color(0xFFF8FAFC), // Pearl white
+        Color(0xFFE11D48), // Jewel crimson
+      ],
     'US' => const <Color>[
-      Color(0xFF3B82F6), // Sapphire blue
-      Color(0xFFF1F5F9), // Silver starlight
-      Color(0xFFEF4444), // Ruby red
-    ],
+        Color(0xFF3B82F6), // Sapphire blue
+        Color(0xFFF1F5F9), // Silver starlight
+        Color(0xFFEF4444), // Ruby red
+      ],
     'CO' || 'EC' || 'VE' => const <Color>[
-      Color(0xFFFACC15), // Warm gold
-      Color(0xFF3B82F6), // Royal blue
-      Color(0xFFEF4444), // Crimson
-    ],
+        Color(0xFFFACC15), // Warm gold
+        Color(0xFF3B82F6), // Royal blue
+        Color(0xFFEF4444), // Crimson
+      ],
     'AR' || 'UY' => const <Color>[
-      Color(0xFF38BDF8), // Sky celeste
-      Color(0xFFF8FAFC), // Pearl white
-      Color(0xFFFBBF24), // Sun gold
-    ],
+        Color(0xFF38BDF8), // Sky celeste
+        Color(0xFFF8FAFC), // Pearl white
+        Color(0xFFFBBF24), // Sun gold
+      ],
     'CL' || 'PR' || 'PA' || 'DO' || 'PY' => const <Color>[
-      Color(0xFF3B82F6), // Azure blue
-      Color(0xFFF8FAFC), // Pearl white
-      Color(0xFFEF4444), // Vivid red
-    ],
+        Color(0xFF3B82F6), // Azure blue
+        Color(0xFFF8FAFC), // Pearl white
+        Color(0xFFEF4444), // Vivid red
+      ],
     'PE' => const <Color>[
-      Color(0xFFE11D48), // Deep crimson
-      Color(0xFFF8FAFC), // Pearl white
-      Color(0xFFFDA4AF), // Soft rose glint
-    ],
+        Color(0xFFE11D48), // Deep crimson
+        Color(0xFFF8FAFC), // Pearl white
+        Color(0xFFFDA4AF), // Soft rose glint
+      ],
     'BR' => const <Color>[
-      Color(0xFF22C55E), // Emerald green
-      Color(0xFFFACC15), // Golden yellow
-      Color(0xFF38BDF8), // Celestial blue
-    ],
+        Color(0xFF22C55E), // Emerald green
+        Color(0xFFFACC15), // Golden yellow
+        Color(0xFF38BDF8), // Celestial blue
+      ],
     'BO' => const <Color>[
-      Color(0xFFEF4444), // Crimson
-      Color(0xFFFACC15), // Gold
-      Color(0xFF22C55E), // Emerald
-    ],
+        Color(0xFFEF4444), // Crimson
+        Color(0xFFFACC15), // Gold
+        Color(0xFF22C55E), // Emerald
+      ],
     'GT' || 'SV' || 'HN' || 'NI' || 'CR' => const <Color>[
-      Color(0xFF38BDF8), // Central-American sky blue
-      Color(0xFFF8FAFC), // Pearl white
-      Color(0xFF60A5FA), // Soft cobalt
-    ],
+        Color(0xFF38BDF8), // Central-American sky blue
+        Color(0xFFF8FAFC), // Pearl white
+        Color(0xFF60A5FA), // Soft cobalt
+      ],
     _ => const <Color>[
-      Color(0xFF10B981),
-      Color(0xFFF8FAFC),
-      Color(0xFFE11D48),
-    ],
+        Color(0xFF10B981),
+        Color(0xFFF8FAFC),
+        Color(0xFFE11D48),
+      ],
   };
 }
 
@@ -253,20 +254,64 @@ int usThanksgivingDay(int year) =>
     nthWeekdayOfMonth(year, 11, DateTime.thursday, 4);
 
 const Set<String> _hispanicThreeKingsCountries = <String>{
-  'MX', 'CO', 'AR', 'PE', 'CL', 'EC', 'VE', 'UY', 'PY', 'BO',
-  'DO', 'PR', 'GT', 'SV', 'HN', 'NI', 'CR', 'PA', 'ES',
+  'MX',
+  'CO',
+  'AR',
+  'PE',
+  'CL',
+  'EC',
+  'VE',
+  'UY',
+  'PY',
+  'BO',
+  'DO',
+  'PR',
+  'GT',
+  'SV',
+  'HN',
+  'NI',
+  'CR',
+  'PA',
+  'ES',
 };
 
 const Set<String> _carnivalCountries = <String>{
-  'BR', 'AR', 'UY', 'BO', 'EC', 'VE', 'PA', 'CO', 'DO', 'PE',
+  'BR',
+  'AR',
+  'UY',
+  'BO',
+  'EC',
+  'VE',
+  'PA',
+  'CO',
+  'DO',
+  'PE',
 };
 
 const Set<String> _southernHemisphereLatam = <String>{
-  'AR', 'CL', 'UY', 'PY', 'PE', 'BO', 'BR',
+  'AR',
+  'CL',
+  'UY',
+  'PY',
+  'PE',
+  'BO',
+  'BR',
 };
 
 const Set<String> _northernHemisphereAmericas = <String>{
-  'MX', 'US', 'GT', 'SV', 'HN', 'NI', 'CR', 'PA', 'DO', 'PR', 'CO', 'VE', 'EC',
+  'MX',
+  'US',
+  'GT',
+  'SV',
+  'HN',
+  'NI',
+  'CR',
+  'PA',
+  'DO',
+  'PR',
+  'CO',
+  'VE',
+  'EC',
 };
 
 bool _isCarnivalWindow(String cc, DateTime date) {
@@ -284,7 +329,16 @@ bool _isMothersDay(String cc, DateTime date) {
   final d = date.day;
   return switch (cc) {
     'MX' || 'GT' || 'SV' => m == 5 && d == 10,
-    'US' || 'CO' || 'PE' || 'CL' || 'BR' || 'EC' || 'VE' || 'UY' || 'HN' || 'PR' =>
+    'US' ||
+    'CO' ||
+    'PE' ||
+    'CL' ||
+    'BR' ||
+    'EC' ||
+    'VE' ||
+    'UY' ||
+    'HN' ||
+    'PR' =>
       m == 5 && d == nthWeekdayOfMonth(y, 5, DateTime.sunday, 2),
     'PY' => m == 5 && d == 15,
     'BO' => m == 5 && d == 27,
@@ -324,19 +378,16 @@ bool _isValentineOrLoveDay(String cc, DateTime date) {
 
 bool _isRegionalPatrioticDay(String cc, int month, int day) {
   return switch (cc) {
-    'MX' =>
-      (month == 2 && day == 24) || // Día de la Bandera
-          (month == 5 && day == 5) || // Batalla de Puebla (Cinco de Mayo)
-          (month == 9 && (day == 15 || day == 16)) || // Independencia
-          (month == 11 && day == 20), // Revolución Mexicana
+    'MX' => (month == 2 && day == 24) || // Día de la Bandera
+        (month == 5 && day == 5) || // Batalla de Puebla (Cinco de Mayo)
+        (month == 9 && (day == 15 || day == 16)) || // Independencia
+        (month == 11 && day == 20), // Revolución Mexicana
     'US' => month == 5 && day == 5, // Cinco de Mayo (uses MX tricolor palette)
-    'CO' =>
-      (month == 7 && day == 20) || // Independencia
-          (month == 8 && day == 7), // Batalla de Boyacá
-    'AR' =>
-      (month == 5 && day == 25) || // Revolución de Mayo
-          (month == 6 && day == 20) || // Día de la Bandera
-          (month == 7 && day == 9), // Independencia
+    'CO' => (month == 7 && day == 20) || // Independencia
+        (month == 8 && day == 7), // Batalla de Boyacá
+    'AR' => (month == 5 && day == 25) || // Revolución de Mayo
+        (month == 6 && day == 20) || // Día de la Bandera
+        (month == 7 && day == 9), // Independencia
     'CL' => month == 9 && (day == 18 || day == 19),
     'PE' => month == 7 && (day == 28 || day == 29),
     'BR' => month == 9 && day == 7,
@@ -426,7 +477,9 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
         return ActiveSeasonalTheme.newYear;
       }
       // 2. Día de Reyes (Jan 5 – Jan 6) — Mexico & Hispanic LATAM only
-      if (m == 1 && (d == 5 || d == 6) && _hispanicThreeKingsCountries.contains(cc)) {
+      if (m == 1 &&
+          (d == 5 || d == 6) &&
+          _hispanicThreeKingsCountries.contains(cc)) {
         return ActiveSeasonalTheme.threeKings;
       }
       // 3. Colombia Día de las Velitas (Dec 7 – Dec 8) — CO only
@@ -452,7 +505,8 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
           return ActiveSeasonalTheme.juneteenth;
         }
         // Memorial Day (last Monday of May) & Veterans Day (Nov 11)
-        if ((m == 5 && d == lastWeekdayOfMonth(date.year, 5, DateTime.monday)) ||
+        if ((m == 5 &&
+                d == lastWeekdayOfMonth(date.year, 5, DateTime.monday)) ||
             (m == 11 && d == 11)) {
           return ActiveSeasonalTheme.usMemorial;
         }
@@ -547,7 +601,8 @@ String? resolveSeasonalGreeting({
   }
   // Colombia Día de las Velitas (Dec 7–8)
   if (cc == 'CO' && m == 12 && (d == 7 || d == 8)) {
-    return withName('¡Feliz Día de las Velitas', 'Happy Day of the Little Candles');
+    return withName(
+        '¡Feliz Día de las Velitas', 'Happy Day of the Little Candles');
   }
   // Mother's Day (neutral format so it works warmly for every user)
   if (_isMothersDay(cc, now)) {
@@ -562,12 +617,15 @@ String? resolveSeasonalGreeting({
   }
   // Mexico peak dates
   if (cc == 'MX') {
-    if (m == 2 && d == 24) return neutralWithName('Día de la Bandera', 'Flag Day');
-    if (m == 5 && d == 5) return withName('¡Feliz 5 de Mayo', 'Happy Cinco de Mayo');
+    if (m == 2 && d == 24)
+      return neutralWithName('Día de la Bandera', 'Flag Day');
+    if (m == 5 && d == 5)
+      return withName('¡Feliz 5 de Mayo', 'Happy Cinco de Mayo');
     if (m == 9 && (d == 15 || d == 16)) {
       return withName('¡Viva México', 'Happy Independence Day');
     }
-    if (m == 11 && d == 2) return neutralWithName('Día de Muertos', 'Día de Muertos');
+    if (m == 11 && d == 2)
+      return neutralWithName('Día de Muertos', 'Día de Muertos');
     if (m == 11 && d == 20) {
       return neutralWithName('Revolución Mexicana', 'Mexican Revolution');
     }
@@ -582,14 +640,16 @@ String? resolveSeasonalGreeting({
     if (m == 3 && d == 17) {
       return withName('¡Feliz San Patricio', "Happy St. Patrick's Day");
     }
-    if (m == 5 && d == 5) return withName('¡Feliz 5 de Mayo', 'Happy Cinco de Mayo');
+    if (m == 5 && d == 5)
+      return withName('¡Feliz 5 de Mayo', 'Happy Cinco de Mayo');
     if (m == 5 && d == lastWeekdayOfMonth(now.year, 5, DateTime.monday)) {
       return neutralWithName('Memorial Day', 'Memorial Day');
     }
     if (m == 6 && d == 19) {
       return withName('¡Feliz Juneteenth', 'Happy Juneteenth');
     }
-    if (m == 7 && d == 4) return withName('¡Feliz 4 de Julio', 'Happy 4th of July');
+    if (m == 7 && d == 4)
+      return withName('¡Feliz 4 de Julio', 'Happy 4th of July');
     if (m == 11 && d == 11) {
       return neutralWithName('Día de los Veteranos', 'Veterans Day');
     }
@@ -600,24 +660,28 @@ String? resolveSeasonalGreeting({
   // LATAM Fiestas Patrias & Civic holidays
   if (_isRegionalPatrioticDay(cc, m, d)) {
     return switch (cc) {
-      'CL' || 'PE' => withName('¡Felices Fiestas Patrias', 'Happy National Day'),
-      'CO' =>
-        (m == 8 && d == 7)
-            ? neutralWithName('Batalla de Boyacá', 'Battle of Boyacá')
-            : withName('¡Feliz 20 de Julio', 'Happy Independence Day'),
-      'AR' =>
-        (m == 6 && d == 20)
-            ? neutralWithName('Día de la Bandera', 'Flag Day')
-            : withName('¡Feliz Día de la Patria', 'Happy National Day'),
-      'BR' => withName('¡Feliz 7 de Septiembre', 'Happy Independence Day', 'Feliz 7 de Setembro'),
+      'CL' ||
+      'PE' =>
+        withName('¡Felices Fiestas Patrias', 'Happy National Day'),
+      'CO' => (m == 8 && d == 7)
+          ? neutralWithName('Batalla de Boyacá', 'Battle of Boyacá')
+          : withName('¡Feliz 20 de Julio', 'Happy Independence Day'),
+      'AR' => (m == 6 && d == 20)
+          ? neutralWithName('Día de la Bandera', 'Flag Day')
+          : withName('¡Feliz Día de la Patria', 'Happy National Day'),
+      'BR' => withName('¡Feliz 7 de Septiembre', 'Happy Independence Day',
+          'Feliz 7 de Setembro'),
       _ => withName('¡Feliz Independencia', 'Happy Independence Day'),
     };
   }
   // Valentine / Dia dos Namorados / Amor y Amistad peak day
   if (cc == 'BR' && m == 6 && d == 12) {
-    return withName('¡Feliz Día de los Enamorados', 'Happy Valentine’s Day', 'Feliz Dia dos Namorados');
+    return withName('¡Feliz Día de los Enamorados', 'Happy Valentine’s Day',
+        'Feliz Dia dos Namorados');
   }
-  if (cc == 'CO' && m == 9 && d == nthWeekdayOfMonth(now.year, 9, DateTime.saturday, 3)) {
+  if (cc == 'CO' &&
+      m == 9 &&
+      d == nthWeekdayOfMonth(now.year, 9, DateTime.saturday, 3)) {
     return withName('¡Feliz Amor y Amistad', 'Happy Love & Friendship Day');
   }
   if (cc != 'BR' && m == 2 && d == 14) {
@@ -628,7 +692,8 @@ String? resolveSeasonalGreeting({
     return withName('¡Feliz Primavera', 'Happy First Day of Spring');
   }
   if (_southernHemisphereLatam.contains(cc) && m == 9 && d == 21) {
-    return withName('¡Feliz Primavera', 'Happy First Day of Spring', 'Feliz Primavera');
+    return withName(
+        '¡Feliz Primavera', 'Happy First Day of Spring', 'Feliz Primavera');
   }
   return null;
 }
@@ -675,6 +740,7 @@ class _InutixSeasonalOverlayState extends State<InutixSeasonalOverlay> {
   Ticker? _ticker;
   Duration _lastTick = Duration.zero;
   double _elapsedSeconds = 2.4;
+  double _tvFrameAccumulator = 0.0;
 
   bool get _shouldAnimate =>
       widget.enabled &&
@@ -726,6 +792,19 @@ class _InutixSeasonalOverlayState extends State<InutixSeasonalOverlay> {
     final dt = (elapsed - _lastTick).inMicroseconds / 1000000.0;
     _lastTick = elapsed;
     if (dt <= 0 || dt > 0.25) return;
+    // En Smart TV / TV Box 2 GB (Mali-G31), limitar la animación estacional a
+    // ~12 FPS (~83 ms) evita robar presupuesto de GPU/CPU a la navegación D-pad
+    // manteniendo el ambiente festivo visible.
+    if (TvModeService.instance.isTv) {
+      _tvFrameAccumulator += dt;
+      if (_tvFrameAccumulator < 0.083) return;
+      final step = _tvFrameAccumulator;
+      _tvFrameAccumulator = 0.0;
+      setState(() {
+        _elapsedSeconds += step;
+      });
+      return;
+    }
     setState(() {
       _elapsedSeconds += dt;
     });
@@ -776,7 +855,8 @@ class _SeasonalOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final (int count, double opacityScale, bool topFrostRim) = switch (variant) {
+    final (int count, double opacityScale, bool topFrostRim) =
+        switch (variant) {
       SeasonalSurfaceVariant.homeHeader => (26, 0.86, true),
       SeasonalSurfaceVariant.authScreen => (36, 0.92, true),
       SeasonalSurfaceVariant.playerTop => (16, 0.62, false),
@@ -1018,13 +1098,13 @@ void _paintChristmasSnow(
     ..strokeCap = StrokeCap.round;
 
   // Coherent winter wind gust that bends lighter flakes more than heavy crystals.
-  final globalWindOffset =
-      math.sin(t * 0.23) * (compactStrip ? 14.0 : 28.0) +
+  final globalWindOffset = math.sin(t * 0.23) * (compactStrip ? 14.0 : 28.0) +
       math.sin(t * 0.61) * (compactStrip ? 5.0 : 10.0) +
       t * (compactStrip ? 4.5 : 8.5);
 
   for (var i = 0; i < count; i++) {
-    final depth = (i % 3) / 2.0; // 0.0 far dust, 0.5 mid flake, 1.0 near crystal
+    final depth =
+        (i % 3) / 2.0; // 0.0 far dust, 0.5 mid flake, 1.0 near crystal
     final seedX = _hash(i * 37 + 11);
     final seedY = _hash(i * 53 + 29);
     final seedPhase = _hash(i * 71 + 7) * math.pi * 2.0;
@@ -1033,11 +1113,9 @@ void _paintChristmasSnow(
     final speed = (compactStrip ? 0.145 : 0.058) * (0.48 + depth * 0.92);
     final yNorm = (seedY + t * speed) % 1.0;
     final windFactor = 1.25 - depth * 0.45;
-    final turbulence =
-        math.sin(t * (0.55 + depth * 0.35) + seedPhase) *
+    final turbulence = math.sin(t * (0.55 + depth * 0.35) + seedPhase) *
         (compactStrip ? 7.0 : 13.0);
-    final x =
-        ((seedX * size.width) +
+    final x = ((seedX * size.width) +
             globalWindOffset * windFactor +
             turbulence +
             size.width * 4) %
@@ -1053,8 +1131,7 @@ void _paintChristmasSnow(
     if (edgeFade <= 0.01) continue;
 
     final sparkle = 0.78 + 0.22 * math.sin(t * 1.6 + seedPhase * 1.7);
-    final baseAlpha =
-        (0.24 + depth * 0.50) * edgeFade * sparkle * opacityScale;
+    final baseAlpha = (0.24 + depth * 0.50) * edgeFade * sparkle * opacityScale;
 
     if (depth >= 0.9 && i % 2 == 0) {
       // Genuine 6-armed dendritic snowflake with angled V-branches.
@@ -1108,7 +1185,8 @@ void _paintChristmasSnow(
         0xFFE6F6FF,
       ).withValues(alpha: (baseAlpha * 0.28).clamp(0.0, 1.0));
       canvas.drawCircle(Offset(x, y), radius * 2.0, fillPaint);
-      fillPaint.color = Colors.white.withValues(alpha: baseAlpha.clamp(0.0, 1.0));
+      fillPaint.color =
+          Colors.white.withValues(alpha: baseAlpha.clamp(0.0, 1.0));
       canvas.drawCircle(Offset(x, y), radius, fillPaint);
     }
   }
@@ -1128,7 +1206,11 @@ void _paintNewYearFireworks(
 }) {
   const burstPalettes = <List<Color>>[
     [Color(0xFFFFF8DC), Color(0xFFFFD166), Color(0xFFFF9F1C)], // Champagne gold
-    [Color(0xFFFFFFFF), Color(0xFFE0C3FC), Color(0xFFA855F7)], // Silver amethyst
+    [
+      Color(0xFFFFFFFF),
+      Color(0xFFE0C3FC),
+      Color(0xFFA855F7)
+    ], // Silver amethyst
     [Color(0xFFFFF1E6), Color(0xFFFFB5A7), Color(0xFFF43F5E)], // Rose champagne
     [Color(0xFFE0FBFC), Color(0xFF98C1D9), Color(0xFF38BDF8)], // Ice starlight
   ];
@@ -1142,7 +1224,8 @@ void _paintNewYearFireworks(
   final bubbleCount = compactStrip ? 10 : math.max(12, count ~/ 2);
   for (var b = 0; b < bubbleCount; b++) {
     final streamX = _hash(b * 31 + 7);
-    final speed = (compactStrip ? 0.32 : 0.14) * (0.7 + _hash(b * 17 + 3) * 0.7);
+    final speed =
+        (compactStrip ? 0.32 : 0.14) * (0.7 + _hash(b * 17 + 3) * 0.7);
     final yNorm = 1.0 - ((_hash(b * 43 + 11) + t * speed) % 1.0);
     final wobble = math.sin(t * 2.8 + b * 1.9) * 3.0;
     final x = ((streamX * size.width) + wobble + size.width) % size.width;
@@ -1170,10 +1253,12 @@ void _paintNewYearFireworks(
     // Deterministic unique launch/detonation coordinates per rocket burst
     final hSeed = s * 97 + cycleIndex * 31;
     final targetX = (0.12 + _hash(hSeed + 1) * 0.76) * size.width;
-    final targetY =
-        (compactStrip ? (0.24 + _hash(hSeed + 2) * 0.34) : (0.16 + _hash(hSeed + 2) * 0.36)) *
+    final targetY = (compactStrip
+            ? (0.24 + _hash(hSeed + 2) * 0.34)
+            : (0.16 + _hash(hSeed + 2) * 0.36)) *
         size.height;
-    final launchX = targetX + (_hash(hSeed + 3) - 0.5) * (compactStrip ? 16.0 : 34.0);
+    final launchX =
+        targetX + (_hash(hSeed + 3) - 0.5) * (compactStrip ? 16.0 : 34.0);
     final colors = burstPalettes[(s + cycleIndex) % burstPalettes.length];
 
     if (u < 0.22) {
@@ -1198,18 +1283,21 @@ void _paintNewYearFireworks(
       fillPaint.color = colors[0].withValues(
         alpha: (0.92 * opacityScale).clamp(0.0, 1.0),
       );
-      canvas.drawCircle(Offset(curX, curY), compactStrip ? 1.3 : 1.8, fillPaint);
+      canvas.drawCircle(
+          Offset(curX, curY), compactStrip ? 1.3 : 1.8, fillPaint);
     } else {
       // Phase 2: Aerial detonation — drag-damped radial expansion + gravity drop
       final dt = (u - 0.22) / 0.78; // 0..1 explosion lifetime
-      final maxRadius =
-          (compactStrip ? size.height * 0.52 : math.min(size.width * 0.16, size.height * 0.34)) *
+      final maxRadius = (compactStrip
+              ? size.height * 0.52
+              : math.min(size.width * 0.16, size.height * 0.34)) *
           (0.75 + _hash(hSeed + 4) * 0.45);
       final gravity = maxRadius * (compactStrip ? 0.55 : 0.72);
 
       // Initial bright flash at detonation core
       if (dt < 0.16) {
-        final flashAlpha = ((1.0 - dt / 0.16) * 0.58 * opacityScale).clamp(0.0, 1.0);
+        final flashAlpha =
+            ((1.0 - dt / 0.16) * 0.58 * opacityScale).clamp(0.0, 1.0);
         fillPaint.color = colors[0].withValues(alpha: flashAlpha);
         canvas.drawCircle(
           Offset(targetX, targetY),
@@ -1224,7 +1312,8 @@ void _paintNewYearFireworks(
         final jitterAngle = (_hash(hSeed + r * 7) - 0.5) * 0.22;
         final angle = baseAngle + jitterAngle;
         final speedScale = 0.72 + _hash(hSeed + r * 11) * 0.44;
-        final ringScale = (r % 3 == 0) ? 0.62 : 1.0; // inner + outer chrysanthemum shell
+        final ringScale =
+            (r % 3 == 0) ? 0.62 : 1.0; // inner + outer chrysanthemum shell
 
         // Exponential air drag: r(t) = R * (1 - e^(-3.1*dt))
         final dragNow = 1.0 - math.exp(-3.1 * dt);
@@ -1243,22 +1332,23 @@ void _paintNewYearFireworks(
 
         // Crackle flicker as embers cool
         final crackle = dt > 0.55
-            ? (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 24.0 + r * 3.7 + s * 5.1)))
+            ? (0.35 +
+                0.65 * (0.5 + 0.5 * math.sin(t * 24.0 + r * 3.7 + s * 5.1)))
             : 1.0;
         final fade = math.pow(1.0 - dt, 1.35).toDouble();
         final alpha = (0.86 * fade * crackle * opacityScale).clamp(0.0, 1.0);
         if (alpha <= 0.015) continue;
 
-        final emberColor = dt < 0.25
-            ? colors[0]
-            : (dt < 0.62 ? colors[1] : colors[2]);
+        final emberColor =
+            dt < 0.25 ? colors[0] : (dt < 0.62 ? colors[1] : colors[2]);
 
         strokePaint
           ..color = emberColor.withValues(alpha: alpha * 0.85)
           ..strokeWidth = (compactStrip ? 0.95 : 1.25) * (1.0 - dt * 0.45);
         canvas.drawLine(Offset(xPrev, yPrev), Offset(xNow, yNow), strokePaint);
 
-        fillPaint.color = colors[0].withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
+        fillPaint.color =
+            colors[0].withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
         canvas.drawCircle(
           Offset(xNow, yNow),
           (compactStrip ? 0.95 : 1.35) * (1.0 - dt * 0.35),
@@ -1317,7 +1407,8 @@ void _paintPatrioticCelebration(
       }
     }
     strokePaint
-      ..color = Colors.white.withValues(alpha: (0.20 * opacityScale).clamp(0.0, 1.0))
+      ..color =
+          Colors.white.withValues(alpha: (0.20 * opacityScale).clamp(0.0, 1.0))
       ..strokeWidth = 0.9;
     canvas.drawPath(cordPath, strokePaint);
 
@@ -1347,7 +1438,8 @@ void _paintPatrioticCelebration(
         ..lineTo(xTip, yTip)
         ..close();
 
-      fillPaint.color = color.withValues(alpha: (0.34 * opacityScale).clamp(0.0, 1.0));
+      fillPaint.color =
+          color.withValues(alpha: (0.34 * opacityScale).clamp(0.0, 1.0));
       canvas.drawPath(flagPath, fillPaint);
 
       // Subtle papel picado diamond cutout gleam at center of each banner
@@ -1390,10 +1482,12 @@ void _paintPatrioticCelebration(
     final specular = math.pow(pitch.abs(), 4.0).toDouble();
     final baseColor = palette[i % palette.length];
     final ribbonColor = Color.lerp(baseColor, Colors.white, specular * 0.45)!;
-    final alpha = ((0.36 + depth * 0.44) * edgeFade * opacityScale).clamp(0.0, 1.0);
+    final alpha =
+        ((0.36 + depth * 0.44) * edgeFade * opacityScale).clamp(0.0, 1.0);
 
     final w = (compactStrip ? 4.2 : 5.6) + depth * 3.0;
-    final h = ((compactStrip ? 2.1 : 2.9) + depth * 1.4) * (0.18 + 0.82 * pitch.abs());
+    final h = ((compactStrip ? 2.1 : 2.9) + depth * 1.4) *
+        (0.18 + 0.82 * pitch.abs());
 
     canvas.save();
     canvas.translate(x, y);
@@ -1419,9 +1513,11 @@ void _paintPatrioticCelebration(
     if (dt > 0.65) continue;
     final u = dt / 0.65;
     final cx = (0.20 + _hash(idx * 37 + f * 19 + 1) * 0.60) * size.width;
-    final cy = (compactStrip ? 0.46 : (0.28 + _hash(idx * 53 + f * 13 + 2) * 0.28)) *
-        size.height;
-    final maxR = compactStrip ? size.height * 0.38 : math.min(size.width * 0.11, 46.0);
+    final cy =
+        (compactStrip ? 0.46 : (0.28 + _hash(idx * 53 + f * 13 + 2) * 0.28)) *
+            size.height;
+    final maxR =
+        compactStrip ? size.height * 0.38 : math.min(size.width * 0.11, 46.0);
     final fade = math.sin(u * math.pi).clamp(0.0, 1.0);
     final col = palette[(idx + f) % palette.length];
 
@@ -1431,7 +1527,8 @@ void _paintPatrioticCelebration(
       final d1 = maxR * (1.0 - math.exp(-3.0 * u));
       final grav = maxR * 0.32 * u * u;
       strokePaint
-        ..color = col.withValues(alpha: (0.62 * fade * opacityScale).clamp(0.0, 1.0))
+        ..color =
+            col.withValues(alpha: (0.62 * fade * opacityScale).clamp(0.0, 1.0))
         ..strokeWidth = 1.05;
       canvas.drawLine(
         Offset(cx + math.cos(a) * d0, cy + math.sin(a) * d0 + grav * 0.6),
@@ -1476,8 +1573,7 @@ void _paintDiaMuertosScene(
 
     final speed = (compactStrip ? 0.12 : 0.048) * (0.55 + depth * 0.75);
     final yNorm = (seedY + t * speed) % 1.0;
-    final drift =
-        math.sin(t * (0.75 + depth * 0.35) + seedPhase) *
+    final drift = math.sin(t * (0.75 + depth * 0.35) + seedPhase) *
         (compactStrip ? 12.0 : 22.0);
     final x = ((seedX * size.width) + drift + size.width) % size.width;
     final y = yNorm * size.height;
@@ -1491,7 +1587,8 @@ void _paintDiaMuertosScene(
     if (edgeFade <= 0.01) continue;
 
     final color = marigoldColors[i % marigoldColors.length];
-    final alpha = ((0.36 + depth * 0.44) * edgeFade * opacityScale).clamp(0.0, 1.0);
+    final alpha =
+        ((0.36 + depth * 0.44) * edgeFade * opacityScale).clamp(0.0, 1.0);
     final len = (compactStrip ? 3.8 : 5.4) + depth * 3.0;
     final curl = 0.42 + 0.58 * math.cos(t * 1.9 + seedPhase).abs();
     final angle = t * (0.65 + depth * 0.45) + seedPhase;
@@ -1504,7 +1601,8 @@ void _paintDiaMuertosScene(
     // Authentic notched marigold petal shape (narrow base -> ruffled notched tip)
     final petalPath = Path()
       ..moveTo(-len * 0.85, 0)
-      ..cubicTo(-len * 0.2, -len * 0.58, len * 0.55, -len * 0.52, len * 0.85, -len * 0.16)
+      ..cubicTo(-len * 0.2, -len * 0.58, len * 0.55, -len * 0.52, len * 0.85,
+          -len * 0.16)
       ..quadraticBezierTo(len * 0.55, 0, len * 0.85, len * 0.16)
       ..cubicTo(len * 0.55, len * 0.52, -len * 0.2, len * 0.58, -len * 0.85, 0)
       ..close();
@@ -1523,10 +1621,14 @@ void _paintDiaMuertosScene(
   // B) Altar candle flames (teardrop flame with thermal flicker + warm halo)
   final candleCount = compactStrip ? 3 : 5;
   for (var c = 0; c < candleCount; c++) {
-    final cx = (0.10 + (c + 0.5) / candleCount * 0.80 + (_hash(c * 23 + 9) - 0.5) * 0.06) *
+    final cx = (0.10 +
+            (c + 0.5) / candleCount * 0.80 +
+            (_hash(c * 23 + 9) - 0.5) * 0.06) *
         size.width;
-    final cy = size.height * (compactStrip ? 0.72 : (0.76 + _hash(c * 17 + 3) * 0.12));
-    final flicker = 0.78 + 0.22 * math.sin(t * 7.2 + c * 2.3) * math.cos(t * 3.1 + c);
+    final cy =
+        size.height * (compactStrip ? 0.72 : (0.76 + _hash(c * 17 + 3) * 0.12));
+    final flicker =
+        0.78 + 0.22 * math.sin(t * 7.2 + c * 2.3) * math.cos(t * 3.1 + c);
     final sway = math.sin(t * 4.5 + c * 1.7) * 1.4;
     final h = (compactStrip ? 5.5 : 8.5) * (0.88 + 0.18 * flicker);
     final w = h * 0.44;
@@ -1534,13 +1636,16 @@ void _paintDiaMuertosScene(
 
     // Warm candlelight halo
     fillPaint.color = const Color(0xFFFF9F1C).withValues(alpha: alpha * 0.22);
-    canvas.drawCircle(Offset(cx + sway * 0.3, cy - h * 0.35), h * 1.7, fillPaint);
+    canvas.drawCircle(
+        Offset(cx + sway * 0.3, cy - h * 0.35), h * 1.7, fillPaint);
 
     // Outer teardrop flame
     final flamePath = Path()
       ..moveTo(cx, cy + h * 0.15)
-      ..cubicTo(cx - w, cy - h * 0.12, cx - w * 0.65, cy - h * 0.72, cx + sway, cy - h)
-      ..cubicTo(cx + w * 0.65, cy - h * 0.72, cx + w, cy - h * 0.12, cx, cy + h * 0.15)
+      ..cubicTo(cx - w, cy - h * 0.12, cx - w * 0.65, cy - h * 0.72, cx + sway,
+          cy - h)
+      ..cubicTo(cx + w * 0.65, cy - h * 0.72, cx + w, cy - h * 0.12, cx,
+          cy + h * 0.15)
       ..close();
     fillPaint.color = const Color(0xFFFFA500).withValues(alpha: alpha * 0.85);
     canvas.drawPath(flamePath, fillPaint);
@@ -1548,22 +1653,27 @@ void _paintDiaMuertosScene(
     // Hot white-gold inner core
     final corePath = Path()
       ..moveTo(cx, cy + h * 0.06)
-      ..cubicTo(cx - w * 0.46, cy - h * 0.10, cx - w * 0.32, cy - h * 0.45, cx + sway * 0.45, cy - h * 0.58)
-      ..cubicTo(cx + w * 0.32, cy - h * 0.45, cx + w * 0.46, cy - h * 0.10, cx, cy + h * 0.06)
+      ..cubicTo(cx - w * 0.46, cy - h * 0.10, cx - w * 0.32, cy - h * 0.45,
+          cx + sway * 0.45, cy - h * 0.58)
+      ..cubicTo(cx + w * 0.32, cy - h * 0.45, cx + w * 0.46, cy - h * 0.10, cx,
+          cy + h * 0.06)
       ..close();
-    fillPaint.color = const Color(0xFFFFF8DC).withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFFF8DC)
+        .withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
     canvas.drawPath(corePath, fillPaint);
   }
 
   // C) Monarch butterflies flying across with real articulated wing-flapping
   final butterflyCount = compactStrip ? 2 : 3;
   for (var b = 0; b < butterflyCount; b++) {
-    final speed = (compactStrip ? 0.085 : 0.052) * (0.85 + _hash(b * 31 + 7) * 0.35);
+    final speed =
+        (compactStrip ? 0.085 : 0.052) * (0.85 + _hash(b * 31 + 7) * 0.35);
     final dir = b.isEven ? 1.0 : -1.0;
     final phase = _hash(b * 53 + 11) * math.pi * 2.0;
     final rawU = (_hash(b * 19 + 5) + t * speed) % 1.0;
     final xNorm = dir > 0 ? rawU : 1.0 - rawU;
-    final baseY = (compactStrip ? 0.44 : (0.28 + _hash(b * 41 + 3) * 0.38)) * size.height;
+    final baseY =
+        (compactStrip ? 0.44 : (0.28 + _hash(b * 41 + 3) * 0.38)) * size.height;
     final bobAmp = compactStrip ? 6.0 : 14.0;
     final bobFreq = 2.1 + b * 0.4;
     final y = baseY + math.sin(t * bobFreq + phase) * bobAmp;
@@ -1623,21 +1733,25 @@ void _paintDiaMuertosScene(
 
       // Iconic black Monarch wing border & veins
       strokePaint
-        ..color = const Color(0xFF1A0F0A).withValues(alpha: (alpha * 0.88).clamp(0.0, 1.0))
+        ..color = const Color(0xFF1A0F0A)
+            .withValues(alpha: (alpha * 0.88).clamp(0.0, 1.0))
         ..strokeWidth = compactStrip ? 0.85 : 1.1;
       canvas.drawPath(forewing, strokePaint);
       canvas.drawPath(hindwing, strokePaint);
 
       // Tiny white marginal speck near wingtip
-      fillPaint.color = Colors.white.withValues(alpha: (alpha * 0.82).clamp(0.0, 1.0));
-      canvas.drawCircle(Offset(scale * 0.28, wy * scale * 0.84), 0.75, fillPaint);
+      fillPaint.color =
+          Colors.white.withValues(alpha: (alpha * 0.82).clamp(0.0, 1.0));
+      canvas.drawCircle(
+          Offset(scale * 0.28, wy * scale * 0.84), 0.75, fillPaint);
     }
 
     // Slender dark thorax/abdomen
     strokePaint
       ..color = const Color(0xFF1A0F0A).withValues(alpha: alpha)
       ..strokeWidth = compactStrip ? 1.1 : 1.4;
-    canvas.drawLine(Offset(-scale * 0.42, 0), Offset(scale * 0.34, 0), strokePaint);
+    canvas.drawLine(
+        Offset(-scale * 0.42, 0), Offset(scale * 0.34, 0), strokePaint);
     canvas.restore();
   }
 }
@@ -1666,8 +1780,7 @@ void _paintHalloweenScene(
     for (var s = 0; s <= 16; s++) {
       final frac = s / 16.0;
       final mx = frac * size.width;
-      final wave =
-          math.sin(frac * math.pi * 3.0 + t * speed + m * 2.1) * amp +
+      final wave = math.sin(frac * math.pi * 3.0 + t * speed + m * 2.1) * amp +
           math.cos(frac * math.pi * 5.0 - t * speed * 1.4) * (amp * 0.4);
       mistPath.lineTo(mx, baseY + wave);
     }
@@ -1675,7 +1788,8 @@ void _paintHalloweenScene(
       ..lineTo(size.width, size.height)
       ..close();
 
-    final mistRect = Rect.fromLTWH(0, baseY - amp * 1.5, size.width, size.height - baseY + amp * 1.5);
+    final mistRect = Rect.fromLTWH(
+        0, baseY - amp * 1.5, size.width, size.height - baseY + amp * 1.5);
     fillPaint.shader = LinearGradient(
       begin: Alignment.topCenter,
       end: Alignment.bottomCenter,
@@ -1694,7 +1808,8 @@ void _paintHalloweenScene(
   final emberCount = math.max(5, count ~/ 3);
   for (var e = 0; e < emberCount; e++) {
     final seedX = _hash(e * 37 + 19);
-    final speed = (compactStrip ? 0.14 : 0.06) * (0.7 + _hash(e * 23 + 5) * 0.6);
+    final speed =
+        (compactStrip ? 0.14 : 0.06) * (0.7 + _hash(e * 23 + 5) * 0.6);
     final yNorm = 1.0 - ((_hash(e * 61 + 11) + t * speed) % 1.0);
     final helix = math.sin(t * 2.4 + e * 2.1) * (compactStrip ? 6.0 : 12.0);
     final x = ((seedX * size.width) + helix + size.width) % size.width;
@@ -1723,9 +1838,9 @@ void _paintHalloweenScene(
     final phase = _hash(b * 73 + 7) * math.pi * 2.0;
     final rawU = (_hash(b * 29 + 3) + t * speed) % 1.0;
     final xNorm = dir > 0 ? rawU : 1.0 - rawU;
-    final baseY = (compactStrip ? 0.38 : (0.22 + _hash(b * 43 + 11) * 0.36)) * size.height;
-    final dartY =
-        math.sin(t * 3.6 + phase) * (compactStrip ? 5.5 : 13.0) +
+    final baseY = (compactStrip ? 0.38 : (0.22 + _hash(b * 43 + 11) * 0.36)) *
+        size.height;
+    final dartY = math.sin(t * 3.6 + phase) * (compactStrip ? 5.5 : 13.0) +
         math.cos(t * 6.4 + phase) * (compactStrip ? 2.0 : 4.5);
     final x = xNorm * size.width;
     final y = baseY + dartY;
@@ -1739,7 +1854,8 @@ void _paintHalloweenScene(
     final wingTipY = -beat * span * 0.52;
     final elbowY = -beat * span * 0.24 - span * 0.14;
     final bank = (math.cos(t * 3.6 + phase) * 0.18) * dir;
-    final alpha = ((0.52 + depth * 0.34) * edgeFade * opacityScale).clamp(0.0, 1.0);
+    final alpha =
+        ((0.52 + depth * 0.34) * edgeFade * opacityScale).clamp(0.0, 1.0);
 
     canvas.save();
     canvas.translate(x, y);
@@ -1752,17 +1868,20 @@ void _paintHalloweenScene(
       ..lineTo(span * 0.08, -span * 0.32)
       ..lineTo(span * 0.14, -span * 0.15)
       ..quadraticBezierTo(span * 0.45, elbowY, span, wingTipY)
-      ..quadraticBezierTo(span * 0.68, wingTipY * 0.35 + span * 0.22, span * 0.42, span * 0.14)
+      ..quadraticBezierTo(
+          span * 0.68, wingTipY * 0.35 + span * 0.22, span * 0.42, span * 0.14)
       ..quadraticBezierTo(span * 0.22, span * 0.26, 0, span * 0.18)
       // Left scalloped membrane & wing
       ..quadraticBezierTo(-span * 0.22, span * 0.26, -span * 0.42, span * 0.14)
-      ..quadraticBezierTo(-span * 0.68, wingTipY * 0.35 + span * 0.22, -span, wingTipY)
+      ..quadraticBezierTo(
+          -span * 0.68, wingTipY * 0.35 + span * 0.22, -span, wingTipY)
       ..quadraticBezierTo(-span * 0.45, elbowY, -span * 0.14, -span * 0.15)
       ..lineTo(-span * 0.08, -span * 0.32)
       ..close();
 
     // Soft violet moonlight rim behind silhouette so bats read clearly on dark UI
-    fillPaint.color = const Color(0xFFC084FC).withValues(alpha: (alpha * 0.42).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFC084FC)
+        .withValues(alpha: (alpha * 0.42).clamp(0.0, 1.0));
     canvas.drawPath(batPath.shift(const Offset(0, -0.8)), fillPaint);
     fillPaint.color = const Color(0xFF1F1235).withValues(alpha: alpha);
     canvas.drawPath(batPath, fillPaint);
@@ -1825,7 +1944,8 @@ void _paintAutumnLeaves(
     if (edgeFade <= 0.01) continue;
 
     final color = leafColors[i % leafColors.length];
-    final alpha = ((0.38 + depth * 0.46) * edgeFade * opacityScale).clamp(0.0, 1.0);
+    final alpha =
+        ((0.38 + depth * 0.46) * edgeFade * opacityScale).clamp(0.0, 1.0);
     final s = (compactStrip ? 4.8 : 7.2) + depth * (compactStrip ? 2.4 : 4.2);
 
     // Bank angle tracks pendulum swing + gentle 3D roll foreshortening
@@ -1872,8 +1992,10 @@ void _paintAutumnLeaves(
       )
       ..strokeWidth = compactStrip ? 0.65 : 0.85;
     canvas.drawLine(Offset(0, s * 0.96), Offset(0, -s * 0.70), veinPaint);
-    canvas.drawLine(Offset(0, s * 0.18), Offset(s * 0.56, -s * 0.14), veinPaint);
-    canvas.drawLine(Offset(0, s * 0.18), Offset(-s * 0.56, -s * 0.14), veinPaint);
+    canvas.drawLine(
+        Offset(0, s * 0.18), Offset(s * 0.56, -s * 0.14), veinPaint);
+    canvas.drawLine(
+        Offset(0, s * 0.18), Offset(-s * 0.56, -s * 0.14), veinPaint);
     canvas.restore();
   }
 }
@@ -1928,9 +2050,11 @@ void _paintValentineRomance(
     if (edgeFade <= 0.01) continue;
 
     final color = heartPalette[i % heartPalette.length];
-    final alpha = ((0.30 + depth * 0.42) * edgeFade * opacityScale).clamp(0.0, 1.0);
-    final s = ((compactStrip ? 4.2 : 6.2) + depth * (compactStrip ? 2.4 : 4.2)) *
-        heartbeatScale;
+    final alpha =
+        ((0.30 + depth * 0.42) * edgeFade * opacityScale).clamp(0.0, 1.0);
+    final s =
+        ((compactStrip ? 4.2 : 6.2) + depth * (compactStrip ? 2.4 : 4.2)) *
+            heartbeatScale;
     final tilt = math.sin(t * 0.8 + seedPhase) * 0.22;
 
     canvas.save();
@@ -1954,7 +2078,8 @@ void _paintValentineRomance(
       // Soft velvet heart + subtle specular highlight on left lobe
       fillPaint.color = color.withValues(alpha: alpha * 0.78);
       canvas.drawPath(heartPath, fillPaint);
-      fillPaint.color = Colors.white.withValues(alpha: (alpha * 0.36).clamp(0.0, 1.0));
+      fillPaint.color =
+          Colors.white.withValues(alpha: (alpha * 0.36).clamp(0.0, 1.0));
       canvas.drawCircle(Offset(-s * 0.34, -s * 0.24), s * 0.16, fillPaint);
     }
     canvas.restore();
@@ -1979,7 +2104,8 @@ void _paintValentineRomance(
     final edgeFade = topFade * bottomFade;
     if (edgeFade <= 0.01) continue;
 
-    final alpha = ((0.30 + depth * 0.38) * edgeFade * opacityScale).clamp(0.0, 1.0);
+    final alpha =
+        ((0.30 + depth * 0.38) * edgeFade * opacityScale).clamp(0.0, 1.0);
     final len = (compactStrip ? 3.8 : 5.4) + depth * 2.4;
     final flip = 0.35 + 0.65 * math.cos(t * 1.5 + seedPhase).abs();
 
@@ -1991,12 +2117,14 @@ void _paintValentineRomance(
     // Curved organic rose petal
     final rosePetal = Path()
       ..moveTo(-len * 0.75, 0)
-      ..cubicTo(-len * 0.2, -len * 0.72, len * 0.75, -len * 0.55, len * 0.85, len * 0.05)
+      ..cubicTo(-len * 0.2, -len * 0.72, len * 0.75, -len * 0.55, len * 0.85,
+          len * 0.05)
       ..cubicTo(len * 0.55, len * 0.62, -len * 0.35, len * 0.42, -len * 0.75, 0)
       ..close();
 
-    fillPaint.color = (p.isEven ? const Color(0xFFE11D48) : const Color(0xFFFB7185))
-        .withValues(alpha: alpha);
+    fillPaint.color =
+        (p.isEven ? const Color(0xFFE11D48) : const Color(0xFFFB7185))
+            .withValues(alpha: alpha);
     canvas.drawPath(rosePetal, fillPaint);
     canvas.restore();
   }
@@ -2021,28 +2149,34 @@ void _paintThreeKingsScene(
 
   // A) Guiding Star of Bethlehem gliding across the upper sky with curved comet tail
   final starX = size.width * (0.76 + 0.06 * math.sin(t * 0.25));
-  final starY = size.height * (compactStrip ? 0.34 : 0.26) + math.sin(t * 0.65) * 3.0;
+  final starY =
+      size.height * (compactStrip ? 0.34 : 0.26) + math.sin(t * 0.65) * 3.0;
   final starPulse = 0.85 + 0.15 * math.sin(t * 2.4);
   final starR = (compactStrip ? 7.5 : 13.0) * starPulse;
 
   // Luminous golden comet tail trailing left-downward from the star
   final tailLen = compactStrip ? size.width * 0.28 : size.width * 0.36;
   final tailEnd = Offset(starX - tailLen, starY + (compactStrip ? 10.0 : 24.0));
-  final tailMid = Offset(starX - tailLen * 0.45, starY + (compactStrip ? 2.5 : 7.0));
+  final tailMid =
+      Offset(starX - tailLen * 0.45, starY + (compactStrip ? 2.5 : 7.0));
   final tailPath = Path()
     ..moveTo(starX, starY - (compactStrip ? 2.0 : 3.2))
     ..quadraticBezierTo(tailMid.dx, tailMid.dy - 1.5, tailEnd.dx, tailEnd.dy)
-    ..quadraticBezierTo(tailMid.dx, tailMid.dy + 3.2, starX, starY + (compactStrip ? 2.0 : 3.2))
+    ..quadraticBezierTo(
+        tailMid.dx, tailMid.dy + 3.2, starX, starY + (compactStrip ? 2.0 : 3.2))
     ..close();
   fillPaint.shader = LinearGradient(
     begin: Alignment.centerRight,
     end: Alignment.centerLeft,
     colors: [
-      const Color(0xFFFFF3C4).withValues(alpha: (0.48 * opacityScale).clamp(0.0, 1.0)),
-      const Color(0xFFFBBF24).withValues(alpha: (0.18 * opacityScale).clamp(0.0, 1.0)),
+      const Color(0xFFFFF3C4)
+          .withValues(alpha: (0.48 * opacityScale).clamp(0.0, 1.0)),
+      const Color(0xFFFBBF24)
+          .withValues(alpha: (0.18 * opacityScale).clamp(0.0, 1.0)),
       Colors.transparent,
     ],
-  ).createShader(Rect.fromPoints(Offset(tailEnd.dx, starY - 14), Offset(starX + 10, tailEnd.dy + 14)));
+  ).createShader(Rect.fromPoints(
+      Offset(tailEnd.dx, starY - 14), Offset(starX + 10, tailEnd.dy + 14)));
   canvas.drawPath(tailPath, fillPaint);
   fillPaint.shader = null;
 
@@ -2059,9 +2193,11 @@ void _paintThreeKingsScene(
         ? (k == 2 || k == 6 ? starR * 1.15 : (k == 4 ? starR * 1.55 : starR))
         : starR * 0.56;
     final inner = starR * 0.22;
-    final pOut = Offset(starX + math.cos(angle) * outer, starY + math.sin(angle) * outer);
+    final pOut = Offset(
+        starX + math.cos(angle) * outer, starY + math.sin(angle) * outer);
     final midAngle = angle + math.pi / 8.0;
-    final pIn = Offset(starX + math.cos(midAngle) * inner, starY + math.sin(midAngle) * inner);
+    final pIn = Offset(
+        starX + math.cos(midAngle) * inner, starY + math.sin(midAngle) * inner);
     if (k == 0) {
       bethlehem.moveTo(pOut.dx, pOut.dy);
     } else {
@@ -2070,7 +2206,8 @@ void _paintThreeKingsScene(
     bethlehem.lineTo(pIn.dx, pIn.dy);
   }
   bethlehem.close();
-  fillPaint.color = const Color(0xFFFFFBEB).withValues(alpha: (0.94 * opacityScale).clamp(0.0, 1.0));
+  fillPaint.color = const Color(0xFFFFFBEB)
+      .withValues(alpha: (0.94 * opacityScale).clamp(0.0, 1.0));
   canvas.drawPath(bethlehem, fillPaint);
 
   // B) Rising wish lanterns / balloons (tradición mexicana de cartas a los Reyes)
@@ -2093,7 +2230,8 @@ void _paintThreeKingsScene(
     final x = ((seedX * size.width) + sway + size.width) % size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.20).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.20).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final color = lanternPalette[i % lanternPalette.length];
@@ -2120,12 +2258,14 @@ void _paintThreeKingsScene(
     canvas.drawPath(body, fillPaint);
 
     // Tiny glowing core at bottom opening + letter string
-    fillPaint.color = const Color(0xFFFFF8DC).withValues(alpha: (alpha * 0.90).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFFF8DC)
+        .withValues(alpha: (alpha * 0.90).clamp(0.0, 1.0));
     canvas.drawCircle(Offset(0, r * 0.55), r * 0.28, fillPaint);
     strokePaint
       ..color = Colors.white.withValues(alpha: alpha * 0.45)
       ..strokeWidth = 0.6;
-    canvas.drawLine(Offset(0, r * 0.95), Offset(math.sin(t * 2.0 + phase) * 1.5, r * 1.65), strokePaint);
+    canvas.drawLine(Offset(0, r * 0.95),
+        Offset(math.sin(t * 2.0 + phase) * 1.5, r * 1.65), strokePaint);
     canvas.restore();
   }
 }
@@ -2165,10 +2305,13 @@ void _paintCarnivalScene(
 
     final speed = (compactStrip ? 0.14 : 0.058) * (0.65 + depth * 0.65);
     final yNorm = (seedY + t * speed) % 1.0;
-    final x = ((seedX * size.width) + math.sin(t * 0.9 + phase) * 14.0 + size.width) % size.width;
+    final x =
+        ((seedX * size.width) + math.sin(t * 0.9 + phase) * 14.0 + size.width) %
+            size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final color = carnivalPalette[i % carnivalPalette.length];
@@ -2211,10 +2354,14 @@ void _paintCarnivalScene(
     final speed = (compactStrip ? 0.09 : 0.036) * (0.65 + depth * 0.55);
     final yNorm = (seedY + t * speed) % 1.0;
     final glide = math.sin(t * 0.95 + phase);
-    final x = ((seedX * size.width) + glide * (compactStrip ? 14.0 : 26.0) + size.width) % size.width;
+    final x = ((seedX * size.width) +
+            glide * (compactStrip ? 14.0 : 26.0) +
+            size.width) %
+        size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final color = carnivalPalette[(f + 2) % carnivalPalette.length];
@@ -2243,11 +2390,14 @@ void _paintCarnivalScene(
       final bx = -len * 0.42 + frac * len * 0.88;
       final by = (1.0 - (frac - 0.5).abs() * 2.0) * (-len * 0.08);
       final barbLen = len * 0.30 * math.sin(frac * math.pi);
-      canvas.drawLine(Offset(bx, by), Offset(bx + barbLen * 0.55, by - barbLen), strokePaint);
-      canvas.drawLine(Offset(bx, by), Offset(bx + barbLen * 0.45, by + barbLen * 0.85), strokePaint);
+      canvas.drawLine(Offset(bx, by), Offset(bx + barbLen * 0.55, by - barbLen),
+          strokePaint);
+      canvas.drawLine(Offset(bx, by),
+          Offset(bx + barbLen * 0.45, by + barbLen * 0.85), strokePaint);
     }
     // Iridescent tip dot
-    fillPaint.color = const Color(0xFFFACC15).withValues(alpha: (alpha * 0.85).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFACC15)
+        .withValues(alpha: (alpha * 0.85).clamp(0.0, 1.0));
     canvas.drawCircle(Offset(len * 0.46, -len * 0.04), 1.3, fillPaint);
     canvas.restore();
   }
@@ -2286,11 +2436,13 @@ void _paintStPatricksScene(
 
     final speed = (compactStrip ? 0.11 : 0.045) * (0.58 + depth * 0.68);
     final yNorm = (seedY + t * speed) % 1.0;
-    final sway = math.sin(t * (0.85 + depth * 0.35) + phase) * (compactStrip ? 11.0 : 20.0);
+    final sway = math.sin(t * (0.85 + depth * 0.35) + phase) *
+        (compactStrip ? 11.0 : 20.0);
     final x = ((seedX * size.width) + sway + size.width) % size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
     if (fade <= 0.015) continue;
 
     final color = cloverGreens[i % cloverGreens.length];
@@ -2320,7 +2472,8 @@ void _paintStPatricksScene(
         ..moveTo(0, 0)
         ..cubicTo(s * 0.55, -s * 0.15, s * 0.95, -s * 0.55, s * 0.72, -s * 0.82)
         ..cubicTo(s * 0.45, -s * 1.05, s * 0.10, -s * 0.85, 0, -s * 0.66)
-        ..cubicTo(-s * 0.10, -s * 0.85, -s * 0.45, -s * 1.05, -s * 0.72, -s * 0.82)
+        ..cubicTo(
+            -s * 0.10, -s * 0.85, -s * 0.45, -s * 1.05, -s * 0.72, -s * 0.82)
         ..cubicTo(-s * 0.95, -s * 0.55, -s * 0.55, -s * 0.15, 0, 0)
         ..close();
       canvas.drawPath(leaflet, fillPaint);
@@ -2338,7 +2491,8 @@ void _paintStPatricksScene(
     final yNorm = 1.0 - ((seedY + t * 0.05) % 1.0);
     final x = seedX * size.width;
     final y = yNorm * size.height;
-    final twinkle = math.pow(0.5 + 0.5 * math.sin(t * 3.2 + phase), 3.0).toDouble();
+    final twinkle =
+        math.pow(0.5 + 0.5 * math.sin(t * 3.2 + phase), 3.0).toDouble();
     final alpha = (0.72 * twinkle * opacityScale).clamp(0.0, 1.0);
     if (alpha <= 0.03) continue;
     final arm = compactStrip ? 3.0 : 4.5;
@@ -2381,8 +2535,10 @@ void _paintSpringScene(
     final x = xNorm * size.width;
     final y = yBase * size.height;
 
-    final fadeX = (xNorm / 0.10).clamp(0.0, 1.0) * ((1.0 - xNorm) / 0.10).clamp(0.0, 1.0);
-    final fadeY = (yBase / 0.16).clamp(0.0, 1.0) * ((1.0 - yBase) / 0.22).clamp(0.0, 1.0);
+    final fadeX =
+        (xNorm / 0.10).clamp(0.0, 1.0) * ((1.0 - xNorm) / 0.10).clamp(0.0, 1.0);
+    final fadeY =
+        (yBase / 0.16).clamp(0.0, 1.0) * ((1.0 - yBase) / 0.22).clamp(0.0, 1.0);
     final fade = fadeX * fadeY;
     if (fade <= 0.02) continue;
 
@@ -2402,15 +2558,18 @@ void _paintSpringScene(
     canvas.drawLine(Offset(0, s * 0.55), Offset(0, -s * 0.15), strokePaint);
 
     // Tiny golden-brown achene seed at the bottom
-    fillPaint.color = const Color(0xFFFDE68A).withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFDE68A)
+        .withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(0, s * 0.62), width: s * 0.18, height: s * 0.34),
+      Rect.fromCenter(
+          center: Offset(0, s * 0.62), width: s * 0.18, height: s * 0.34),
       fillPaint,
     );
 
     // Delicate 7-filament dandelion parachute umbrella fanning upward
     strokePaint
-      ..color = const Color(0xFFF8FAFC).withValues(alpha: (alpha * 0.85).clamp(0.0, 1.0))
+      ..color = const Color(0xFFF8FAFC)
+          .withValues(alpha: (alpha * 0.85).clamp(0.0, 1.0))
       ..strokeWidth = 0.62;
     for (var f = -3; f <= 3; f++) {
       final a = -math.pi / 2.0 + f * 0.27;
@@ -2418,7 +2577,8 @@ void _paintSpringScene(
       final tipY = -s * 0.15 + math.sin(a) * s * 0.62;
       canvas.drawLine(Offset(0, -s * 0.15), Offset(tipX, tipY), strokePaint);
       // Micro fluff tip
-      fillPaint.color = Colors.white.withValues(alpha: (alpha * 0.55).clamp(0.0, 1.0));
+      fillPaint.color =
+          Colors.white.withValues(alpha: (alpha * 0.55).clamp(0.0, 1.0));
       canvas.drawCircle(Offset(tipX, tipY), 0.7, fillPaint);
     }
     canvas.restore();
@@ -2428,15 +2588,18 @@ void _paintSpringScene(
   final pollenCount = compactStrip ? 6 : 12;
   for (var p = 0; p < pollenCount; p++) {
     final xNorm = (_hash(p * 37 + 13) + t * 0.035) % 1.0;
-    final yNorm = (_hash(p * 61 + 5) + math.sin(t * 0.7 + p * 1.4) * 0.08 + 1.0) % 1.0;
-    final fade = (xNorm / 0.12).clamp(0.0, 1.0) * ((1.0 - xNorm) / 0.12).clamp(0.0, 1.0);
+    final yNorm =
+        (_hash(p * 61 + 5) + math.sin(t * 0.7 + p * 1.4) * 0.08 + 1.0) % 1.0;
+    final fade =
+        (xNorm / 0.12).clamp(0.0, 1.0) * ((1.0 - xNorm) / 0.12).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
     final glow = 0.55 + 0.45 * math.sin(t * 2.1 + p * 2.3);
     final r = compactStrip ? 1.0 : 1.4;
     fillPaint.color = const Color(0xFFFEF08A).withValues(
       alpha: (0.48 * fade * glow * opacityScale).clamp(0.0, 1.0),
     );
-    canvas.drawCircle(Offset(xNorm * size.width, yNorm * size.height), r, fillPaint);
+    canvas.drawCircle(
+        Offset(xNorm * size.width, yNorm * size.height), r, fillPaint);
   }
 }
 
@@ -2474,7 +2637,8 @@ void _paintMothersDayScene(
     final x = ((seedX * size.width) + sway + size.width) % size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final color = blossomPalette[i % blossomPalette.length];
@@ -2503,7 +2667,8 @@ void _paintMothersDayScene(
     }
 
     // Golden stamen core
-    fillPaint.color = const Color(0xFFFBBF24).withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFBBF24)
+        .withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
     canvas.drawCircle(Offset.zero, r * 0.22, fillPaint);
     canvas.restore();
   }
@@ -2515,9 +2680,12 @@ void _paintMothersDayScene(
     final seedY = _hash(p * 53 + 17);
     final phase = _hash(p * 73 + 5) * math.pi * 2.0;
     final yNorm = (seedY + t * (compactStrip ? 0.11 : 0.044)) % 1.0;
-    final x = ((seedX * size.width) + math.sin(t * 1.1 + phase) * 16.0 + size.width) % size.width;
+    final x =
+        ((seedX * size.width) + math.sin(t * 1.1 + phase) * 16.0 + size.width) %
+            size.width;
     final y = yNorm * size.height;
-    final fade = (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.14).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final len = compactStrip ? 3.2 : 4.6;
@@ -2564,14 +2732,16 @@ void _paintVelitasScene(
   for (var i = 0; i < farolCount; i++) {
     final fx = (0.07 + (i + 0.5) / farolCount * 0.86) * size.width;
     final fy = size.height * (compactStrip ? 0.76 : 0.82);
-    final flicker = 0.78 + 0.22 * math.sin(t * 6.8 + i * 2.1) * math.cos(t * 2.7 + i);
+    final flicker =
+        0.78 + 0.22 * math.sin(t * 6.8 + i * 2.1) * math.cos(t * 2.7 + i);
     final sway = math.sin(t * 4.2 + i * 1.5) * 1.2;
     final col = farolPalette[i % farolPalette.length];
     final alpha = (0.76 * flicker * opacityScale).clamp(0.0, 1.0);
 
     // Warm candlelight radiance on the surrounding air
     fillPaint.color = col.withValues(alpha: (alpha * 0.22).clamp(0.0, 1.0));
-    canvas.drawCircle(Offset(fx, fy - (compactStrip ? 4.0 : 8.0)), compactStrip ? 11.0 : 20.0, fillPaint);
+    canvas.drawCircle(Offset(fx, fy - (compactStrip ? 4.0 : 8.0)),
+        compactStrip ? 11.0 : 20.0, fillPaint);
 
     // Translucent paper farol lantern box
     final fw = compactStrip ? 6.5 : 10.5;
@@ -2579,7 +2749,8 @@ void _paintVelitasScene(
     fillPaint.color = col.withValues(alpha: (alpha * 0.36).clamp(0.0, 1.0));
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(fx, fy - fh * 0.35), width: fw, height: fh),
+        Rect.fromCenter(
+            center: Offset(fx, fy - fh * 0.35), width: fw, height: fh),
         const Radius.circular(2.0),
       ),
       fillPaint,
@@ -2589,7 +2760,8 @@ void _paintVelitasScene(
       ..strokeWidth = 0.75;
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(fx, fy - fh * 0.35), width: fw, height: fh),
+        Rect.fromCenter(
+            center: Offset(fx, fy - fh * 0.35), width: fw, height: fh),
         const Radius.circular(2.0),
       ),
       strokePaint,
@@ -2601,13 +2773,18 @@ void _paintVelitasScene(
     final baseFlameY = fy - fh * 0.12;
     final flame = Path()
       ..moveTo(fx, baseFlameY)
-      ..cubicTo(fx - flW, baseFlameY - flH * 0.25, fx - flW * 0.6, baseFlameY - flH * 0.75, fx + sway, baseFlameY - flH)
-      ..cubicTo(fx + flW * 0.6, baseFlameY - flH * 0.75, fx + flW, baseFlameY - flH * 0.25, fx, baseFlameY)
+      ..cubicTo(fx - flW, baseFlameY - flH * 0.25, fx - flW * 0.6,
+          baseFlameY - flH * 0.75, fx + sway, baseFlameY - flH)
+      ..cubicTo(fx + flW * 0.6, baseFlameY - flH * 0.75, fx + flW,
+          baseFlameY - flH * 0.25, fx, baseFlameY)
       ..close();
-    fillPaint.color = const Color(0xFFFFB703).withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFFB703)
+        .withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
     canvas.drawPath(flame, fillPaint);
-    fillPaint.color = const Color(0xFFFFFBEB).withValues(alpha: (alpha * 0.96).clamp(0.0, 1.0));
-    canvas.drawCircle(Offset(fx + sway * 0.3, baseFlameY - flH * 0.38), flW * 0.42, fillPaint);
+    fillPaint.color = const Color(0xFFFFFBEB)
+        .withValues(alpha: (alpha * 0.96).clamp(0.0, 1.0));
+    canvas.drawCircle(Offset(fx + sway * 0.3, baseFlameY - flH * 0.38),
+        flW * 0.42, fillPaint);
   }
 
   // B) Gentle warm candle sparks drifting upward into the night sky
@@ -2617,9 +2794,12 @@ void _paintVelitasScene(
     final seedY = _hash(s * 67 + 13);
     final phase = _hash(s * 83 + 5) * math.pi * 2.0;
     final yNorm = 1.0 - ((seedY + t * (compactStrip ? 0.11 : 0.045)) % 1.0);
-    final x = ((seedX * size.width) + math.sin(t * 1.4 + phase) * 9.0 + size.width) % size.width;
+    final x =
+        ((seedX * size.width) + math.sin(t * 1.4 + phase) * 9.0 + size.width) %
+            size.width;
     final y = yNorm * size.height;
-    final fade = (yNorm / 0.22).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.20).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.22).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.20).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
     final twinkle = 0.55 + 0.45 * math.sin(t * 4.5 + phase);
     final r = compactStrip ? 1.0 : 1.45;
@@ -2667,31 +2847,37 @@ void _paintRegionalLandmarkSilhouette(
     fillPaint.color = const Color(0xFFE2E8F0).withValues(alpha: alpha * 0.80);
     // Pedestal steps
     canvas.drawRect(
-      Rect.fromLTWH(baseX - colW * 1.45, baseY - h * 0.16, colW * 2.9, h * 0.16),
+      Rect.fromLTWH(
+          baseX - colW * 1.45, baseY - h * 0.16, colW * 2.9, h * 0.16),
       fillPaint,
     );
     canvas.drawRect(
-      Rect.fromLTWH(baseX - colW * 1.05, baseY - h * 0.24, colW * 2.1, h * 0.08),
+      Rect.fromLTWH(
+          baseX - colW * 1.05, baseY - h * 0.24, colW * 2.1, h * 0.08),
       fillPaint,
     );
     // Column shaft
     canvas.drawRect(
-      Rect.fromLTWH(baseX - colW * 0.52, baseY - h * 0.72, colW * 1.04, h * 0.48),
+      Rect.fromLTWH(
+          baseX - colW * 0.52, baseY - h * 0.72, colW * 1.04, h * 0.48),
       fillPaint,
     );
     // Capital
     canvas.drawRect(
-      Rect.fromLTWH(baseX - colW * 0.82, baseY - h * 0.76, colW * 1.64, h * 0.045),
+      Rect.fromLTWH(
+          baseX - colW * 0.82, baseY - h * 0.76, colW * 1.64, h * 0.045),
       fillPaint,
     );
 
     // Golden Winged Victory (Victoria Alada) + gentle sunlit aura
     final angelY = baseY - h * 0.76;
     final shimmer = 0.85 + 0.15 * math.sin(t * 2.1);
-    fillPaint.color = const Color(0xFFFACC15).withValues(alpha: alpha * 0.42 * shimmer);
+    fillPaint.color =
+        const Color(0xFFFACC15).withValues(alpha: alpha * 0.42 * shimmer);
     canvas.drawCircle(Offset(baseX, angelY - h * 0.14), h * 0.22, fillPaint);
 
-    fillPaint.color = const Color(0xFFFBBF24).withValues(alpha: (alpha * 1.35 * shimmer).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFBBF24)
+        .withValues(alpha: (alpha * 1.35 * shimmer).clamp(0.0, 1.0));
     // Sculpted silhouette with raised right arm holding laurel wreath & outstretched wings
     final angel = Path()
       ..moveTo(baseX - h * 0.035, angelY)
@@ -2706,21 +2892,25 @@ void _paintRegionalLandmarkSilhouette(
       ..lineTo(baseX - h * 0.02, angelY - h * 0.17)
       // Sweeping left & right angel wings
       ..lineTo(baseX - h * 0.15, angelY - h * 0.26)
-      ..quadraticBezierTo(baseX - h * 0.11, angelY - h * 0.14, baseX - h * 0.025, angelY - h * 0.11)
+      ..quadraticBezierTo(baseX - h * 0.11, angelY - h * 0.14,
+          baseX - h * 0.025, angelY - h * 0.11)
       ..close();
     canvas.drawPath(angel, fillPaint);
     // Second upper wing
     final backWing = Path()
       ..moveTo(baseX - h * 0.01, angelY - h * 0.15)
       ..lineTo(baseX - h * 0.11, angelY - h * 0.29)
-      ..quadraticBezierTo(baseX - h * 0.04, angelY - h * 0.23, baseX + h * 0.01, angelY - h * 0.17)
+      ..quadraticBezierTo(baseX - h * 0.04, angelY - h * 0.23, baseX + h * 0.01,
+          angelY - h * 0.17)
       ..close();
     canvas.drawPath(backWing, fillPaint);
     // Tiny laurel ring held aloft
     strokePaint
-      ..color = const Color(0xFFFEF08A).withValues(alpha: (alpha * 1.45 * shimmer).clamp(0.0, 1.0))
+      ..color = const Color(0xFFFEF08A)
+          .withValues(alpha: (alpha * 1.45 * shimmer).clamp(0.0, 1.0))
       ..strokeWidth = 1.2;
-    canvas.drawCircle(Offset(baseX + h * 0.105, angelY - h * 0.245), h * 0.026, strokePaint);
+    canvas.drawCircle(
+        Offset(baseX + h * 0.105, angelY - h * 0.245), h * 0.026, strokePaint);
   } else if (cc == 'BR') {
     // Cristo Redentor silhouette atop Corcovado peak
     final hill = Path()
@@ -2732,10 +2922,12 @@ void _paintRegionalLandmarkSilhouette(
 
     final topY = baseY - h * 0.21;
     final shimmer = 0.86 + 0.14 * math.sin(t * 1.8);
-    fillPaint.color = const Color(0xFFFACC15).withValues(alpha: alpha * 0.35 * shimmer);
+    fillPaint.color =
+        const Color(0xFFFACC15).withValues(alpha: alpha * 0.35 * shimmer);
     canvas.drawCircle(Offset(baseX, topY - h * 0.38), h * 0.24, fillPaint);
 
-    fillPaint.color = const Color(0xFFF8FAFC).withValues(alpha: (alpha * 1.15).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFF8FAFC)
+        .withValues(alpha: (alpha * 1.15).clamp(0.0, 1.0));
     final cristo = Path()
       ..moveTo(baseX - h * 0.055, topY)
       ..lineTo(baseX + h * 0.055, topY)
@@ -2756,20 +2948,25 @@ void _paintRegionalLandmarkSilhouette(
     final sunX = baseX - h * 0.16;
     final sunY = baseY - h * 0.68;
     final sunR = h * 0.11;
-    fillPaint.color = const Color(0xFFFBBF24).withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFBBF24)
+        .withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
     canvas.drawCircle(Offset(sunX, sunY), sunR, fillPaint);
     strokePaint
-      ..color = const Color(0xFFFDE68A).withValues(alpha: (alpha * 0.85).clamp(0.0, 1.0))
+      ..color = const Color(0xFFFDE68A)
+          .withValues(alpha: (alpha * 0.85).clamp(0.0, 1.0))
       ..strokeWidth = 1.05;
     for (var r = 0; r < 12; r++) {
       final a = r * (math.pi / 6.0) + t * 0.15;
       canvas.drawLine(
-        Offset(sunX + math.cos(a) * (sunR * 1.15), sunY + math.sin(a) * (sunR * 1.15)),
-        Offset(sunX + math.cos(a) * (sunR * 1.85), sunY + math.sin(a) * (sunR * 1.85)),
+        Offset(sunX + math.cos(a) * (sunR * 1.15),
+            sunY + math.sin(a) * (sunR * 1.15)),
+        Offset(sunX + math.cos(a) * (sunR * 1.85),
+            sunY + math.sin(a) * (sunR * 1.85)),
         strokePaint,
       );
     }
-    fillPaint.color = const Color(0xFFE0F2FE).withValues(alpha: (alpha * 1.10).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFE0F2FE)
+        .withValues(alpha: (alpha * 1.10).clamp(0.0, 1.0));
     final obelisk = Path()
       ..moveTo(baseX - h * 0.065, baseY)
       ..lineTo(baseX + h * 0.065, baseY)
@@ -2785,7 +2982,8 @@ void _paintRegionalLandmarkSilhouette(
       ..lineTo(baseX - h * 0.30, baseY - h * 0.36)
       ..lineTo(baseX - h * 0.18, baseY - h * 0.30)
       ..lineTo(baseX + h * 0.04, baseY - h * 0.72)
-      ..quadraticBezierTo(baseX + h * 0.12, baseY - h * 0.78, baseX + h * 0.18, baseY - h * 0.64)
+      ..quadraticBezierTo(baseX + h * 0.12, baseY - h * 0.78, baseX + h * 0.18,
+          baseY - h * 0.64)
       ..lineTo(baseX + h * 0.42, baseY)
       ..close();
     fillPaint.color = const Color(0xFFE2E8F0).withValues(alpha: alpha * 0.65);
@@ -2793,15 +2991,18 @@ void _paintRegionalLandmarkSilhouette(
   } else if (cc == 'CO') {
     // 2 golden Macondo butterflies gliding across the upper right sky
     for (var b = 0; b < 2; b++) {
-      final bx = size.width * (0.72 + b * 0.14) + math.sin(t * 1.3 + b * 2.1) * 10.0;
+      final bx =
+          size.width * (0.72 + b * 0.14) + math.sin(t * 1.3 + b * 2.1) * 10.0;
       final by = size.height * (0.42 + b * 0.16) + math.cos(t * 1.9 + b) * 7.0;
       final flap = 0.28 + 0.72 * math.sin(t * 7.0 + b * 2.4).abs();
       final s = 6.5 + b * 1.5;
-      fillPaint.color = const Color(0xFFFACC15).withValues(alpha: (alpha * 2.0).clamp(0.0, 1.0));
+      fillPaint.color = const Color(0xFFFACC15)
+          .withValues(alpha: (alpha * 2.0).clamp(0.0, 1.0));
       for (final side in const [-1.0, 1.0]) {
         final wing = Path()
           ..moveTo(bx, by)
-          ..cubicTo(bx + side * s * 0.9 * flap, by - s * 0.95, bx + side * s * 1.25 * flap, by - s * 0.1, bx, by + s * 0.25)
+          ..cubicTo(bx + side * s * 0.9 * flap, by - s * 0.95,
+              bx + side * s * 1.25 * flap, by - s * 0.1, bx, by + s * 0.25)
           ..close();
         canvas.drawPath(wing, fillPaint);
       }
@@ -2821,7 +3022,8 @@ void _drawStatueOfLibertySilhouette(
     ..style = PaintingStyle.stroke
     ..strokeCap = StrokeCap.round;
 
-  final h = math.min(size.height * (prominent ? 0.80 : 0.70), prominent ? 144.0 : 126.0);
+  final h = math.min(
+      size.height * (prominent ? 0.80 : 0.70), prominent ? 144.0 : 126.0);
   final cx = size.width * 0.85;
   final baseY = size.height * 0.99;
   const copperPatina = Color(0xFF2DD4BF);
@@ -2829,7 +3031,8 @@ void _drawStatueOfLibertySilhouette(
   final baseAlpha = ((prominent ? 0.52 : 0.34) * opacityScale).clamp(0.0, 1.0);
 
   // Subtle patriotic copper-teal backlight aura
-  fillPaint.color = copperPatina.withValues(alpha: (baseAlpha * 0.24).clamp(0.0, 1.0));
+  fillPaint.color =
+      copperPatina.withValues(alpha: (baseAlpha * 0.24).clamp(0.0, 1.0));
   canvas.drawCircle(Offset(cx, baseY - h * 0.52), h * 0.44, fillPaint);
 
   // Draped toga body + raised right arm + tablet arm
@@ -2868,14 +3071,17 @@ void _drawStatueOfLibertySilhouette(
 
   // 7 radiating spikes of the Liberty Crown spanning -162° to -18°
   strokePaint
-    ..color = const Color(0xFF99F6E4).withValues(alpha: (baseAlpha * 1.18).clamp(0.0, 1.0))
+    ..color = const Color(0xFF99F6E4)
+        .withValues(alpha: (baseAlpha * 1.18).clamp(0.0, 1.0))
     ..strokeWidth = prominent ? 1.55 : 1.2;
   for (var r = 0; r < 7; r++) {
     final angle = -math.pi * 0.90 + r * (math.pi * 0.80 / 6.0);
     final spikeLen = headR * (r == 3 ? 2.45 : (r == 2 || r == 4 ? 2.25 : 1.95));
     canvas.drawLine(
-      Offset(headCenter.dx + math.cos(angle) * headR * 0.82, headCenter.dy + math.sin(angle) * headR * 0.82),
-      Offset(headCenter.dx + math.cos(angle) * spikeLen, headCenter.dy + math.sin(angle) * spikeLen),
+      Offset(headCenter.dx + math.cos(angle) * headR * 0.82,
+          headCenter.dy + math.sin(angle) * headR * 0.82),
+      Offset(headCenter.dx + math.cos(angle) * spikeLen,
+          headCenter.dy + math.sin(angle) * spikeLen),
       strokePaint,
     );
   }
@@ -2889,7 +3095,8 @@ void _drawStatueOfLibertySilhouette(
     ..lineTo(torchX + h * 0.022, torchY + h * 0.028)
     ..lineTo(torchX - h * 0.022, torchY + h * 0.028)
     ..close();
-  fillPaint.color = const Color(0xFFF59E0B).withValues(alpha: (baseAlpha * 1.4).clamp(0.0, 1.0));
+  fillPaint.color = const Color(0xFFF59E0B)
+      .withValues(alpha: (baseAlpha * 1.4).clamp(0.0, 1.0));
   canvas.drawPath(cup, fillPaint);
 
   final flicker = 0.82 + 0.18 * math.sin(t * 7.8) * math.cos(t * 3.4);
@@ -2902,17 +3109,28 @@ void _drawStatueOfLibertySilhouette(
   fillPaint.color = const Color(0xFFFBBF24).withValues(
     alpha: ((prominent ? 0.34 : 0.24) * flicker * opacityScale).clamp(0.0, 1.0),
   );
-  canvas.drawCircle(Offset(torchX + sway * 0.4, flameBaseY - flameH * 0.45), flameH * 1.75, fillPaint);
+  canvas.drawCircle(Offset(torchX + sway * 0.4, flameBaseY - flameH * 0.45),
+      flameH * 1.75, fillPaint);
 
   final flame = Path()
     ..moveTo(torchX, flameBaseY)
-    ..cubicTo(torchX - flameW, flameBaseY - flameH * 0.22, torchX - flameW * 0.65, flameBaseY - flameH * 0.72, torchX + sway, flameBaseY - flameH)
-    ..cubicTo(torchX + flameW * 0.65, flameBaseY - flameH * 0.72, torchX + flameW, flameBaseY - flameH * 0.22, torchX, flameBaseY)
+    ..cubicTo(
+        torchX - flameW,
+        flameBaseY - flameH * 0.22,
+        torchX - flameW * 0.65,
+        flameBaseY - flameH * 0.72,
+        torchX + sway,
+        flameBaseY - flameH)
+    ..cubicTo(torchX + flameW * 0.65, flameBaseY - flameH * 0.72,
+        torchX + flameW, flameBaseY - flameH * 0.22, torchX, flameBaseY)
     ..close();
-  fillPaint.color = const Color(0xFFFFA500).withValues(alpha: (0.92 * flicker * opacityScale).clamp(0.0, 1.0));
+  fillPaint.color = const Color(0xFFFFA500)
+      .withValues(alpha: (0.92 * flicker * opacityScale).clamp(0.0, 1.0));
   canvas.drawPath(flame, fillPaint);
-  fillPaint.color = const Color(0xFFFFFBEB).withValues(alpha: (0.96 * opacityScale).clamp(0.0, 1.0));
-  canvas.drawCircle(Offset(torchX + sway * 0.3, flameBaseY - flameH * 0.35), flameW * 0.42, fillPaint);
+  fillPaint.color = const Color(0xFFFFFBEB)
+      .withValues(alpha: (0.96 * opacityScale).clamp(0.0, 1.0));
+  canvas.drawCircle(Offset(torchX + sway * 0.3, flameBaseY - flameH * 0.35),
+      flameW * 0.42, fillPaint);
 }
 
 void _drawFivePointStar(
@@ -2954,7 +3172,11 @@ void _paintUsIndependenceScene(
   const usBurstColors = <List<Color>>[
     [Color(0xFFFFFFFF), Color(0xFFEF4444), Color(0xFFB91C1C)], // Ruby red
     [Color(0xFFFFFFFF), Color(0xFF60A5FA), Color(0xFF2563EB)], // Sapphire blue
-    [Color(0xFFFFFFFF), Color(0xFFE2E8F0), Color(0xFF93C5FD)], // Silver starlight
+    [
+      Color(0xFFFFFFFF),
+      Color(0xFFE2E8F0),
+      Color(0xFF93C5FD)
+    ], // Silver starlight
   ];
 
   final strokePaint = Paint()
@@ -2974,17 +3196,20 @@ void _paintUsIndependenceScene(
     // Keep fireworks centered/left on full surfaces so they frame Lady Liberty
     final maxXFrac = compactStrip ? 0.86 : 0.72;
     final targetX = (0.10 + _hash(hSeed + 1) * (maxXFrac - 0.10)) * size.width;
-    final targetY =
-        (compactStrip ? (0.28 + _hash(hSeed + 2) * 0.34) : (0.18 + _hash(hSeed + 2) * 0.36)) *
+    final targetY = (compactStrip
+            ? (0.28 + _hash(hSeed + 2) * 0.34)
+            : (0.18 + _hash(hSeed + 2) * 0.36)) *
         size.height;
     final colors = usBurstColors[(s + cycleIdx) % usBurstColors.length];
 
     if (u < 0.20) {
       final p = u / 0.20;
       final eased = 1.0 - math.pow(1.0 - p, 2.2).toDouble();
-      final prevEased = 1.0 - math.pow(1.0 - (p - 0.16).clamp(0.0, 1.0), 2.2).toDouble();
+      final prevEased =
+          1.0 - math.pow(1.0 - (p - 0.16).clamp(0.0, 1.0), 2.2).toDouble();
       strokePaint
-        ..color = colors[1].withValues(alpha: (0.72 * opacityScale).clamp(0.0, 1.0))
+        ..color =
+            colors[1].withValues(alpha: (0.72 * opacityScale).clamp(0.0, 1.0))
         ..strokeWidth = compactStrip ? 1.1 : 1.4;
       canvas.drawLine(
         Offset(targetX, size.height + (targetY - size.height) * prevEased),
@@ -2993,31 +3218,40 @@ void _paintUsIndependenceScene(
       );
     } else {
       final dt = (u - 0.20) / 0.80;
-      final maxR = (compactStrip ? size.height * 0.52 : math.min(size.width * 0.16, size.height * 0.35)) *
+      final maxR = (compactStrip
+              ? size.height * 0.52
+              : math.min(size.width * 0.16, size.height * 0.35)) *
           (0.75 + _hash(hSeed + 4) * 0.42);
       final gravity = maxR * 0.65;
       final rays = compactStrip ? 12 : 16;
 
       for (var r = 0; r < rays; r++) {
-        final angle = (r / rays) * math.pi * 2.0 + (_hash(hSeed + r * 7) - 0.5) * 0.2;
-        final dNow = maxR * (1.0 - math.exp(-3.2 * dt)) * (r % 2 == 0 ? 1.0 : 0.68);
+        final angle =
+            (r / rays) * math.pi * 2.0 + (_hash(hSeed + r * 7) - 0.5) * 0.2;
+        final dNow =
+            maxR * (1.0 - math.exp(-3.2 * dt)) * (r % 2 == 0 ? 1.0 : 0.68);
         final dtPrev = (dt - 0.085).clamp(0.0, 1.0);
-        final dPrev = maxR * (1.0 - math.exp(-3.2 * dtPrev)) * (r % 2 == 0 ? 1.0 : 0.68);
+        final dPrev =
+            maxR * (1.0 - math.exp(-3.2 * dtPrev)) * (r % 2 == 0 ? 1.0 : 0.68);
         final xNow = targetX + math.cos(angle) * dNow;
         final yNow = targetY + math.sin(angle) * dNow + 0.5 * gravity * dt * dt;
         final xPrev = targetX + math.cos(angle) * dPrev;
-        final yPrev = targetY + math.sin(angle) * dPrev + 0.5 * gravity * dtPrev * dtPrev;
+        final yPrev =
+            targetY + math.sin(angle) * dPrev + 0.5 * gravity * dtPrev * dtPrev;
 
         final fade = math.pow(1.0 - dt, 1.35).toDouble();
         final alpha = (0.86 * fade * opacityScale).clamp(0.0, 1.0);
         if (alpha <= 0.015) continue;
 
         strokePaint
-          ..color = (dt < 0.22 ? colors[0] : colors[1]).withValues(alpha: alpha * 0.85)
+          ..color = (dt < 0.22 ? colors[0] : colors[1])
+              .withValues(alpha: alpha * 0.85)
           ..strokeWidth = (compactStrip ? 0.95 : 1.25) * (1.0 - dt * 0.4);
         canvas.drawLine(Offset(xPrev, yPrev), Offset(xNow, yNow), strokePaint);
-        fillPaint.color = colors[0].withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
-        canvas.drawCircle(Offset(xNow, yNow), compactStrip ? 0.95 : 1.3, fillPaint);
+        fillPaint.color =
+            colors[0].withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
+        canvas.drawCircle(
+            Offset(xNow, yNow), compactStrip ? 0.95 : 1.3, fillPaint);
       }
     }
   }
@@ -3025,13 +3259,15 @@ void _paintUsIndependenceScene(
   // B) Twinkling 5-point American stars drifting gently
   final starCount = compactStrip ? 5 : 9;
   for (var i = 0; i < starCount; i++) {
-    final sx = _hash(i * 43 + 5) * (compactStrip ? size.width : size.width * 0.76);
+    final sx =
+        _hash(i * 43 + 5) * (compactStrip ? size.width : size.width * 0.76);
     final sy = _hash(i * 61 + 17) * size.height * 0.75 + size.height * 0.08;
     final twinkle = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(t * 2.6 + i * 1.9));
     final col = i % 3 == 0
         ? Colors.white
         : (i % 3 == 1 ? const Color(0xFF93C5FD) : const Color(0xFFFCA5A5));
-    fillPaint.color = col.withValues(alpha: (0.72 * twinkle * opacityScale).clamp(0.0, 1.0));
+    fillPaint.color =
+        col.withValues(alpha: (0.72 * twinkle * opacityScale).clamp(0.0, 1.0));
     _drawFivePointStar(
       canvas,
       Offset(sx, sy),
@@ -3043,21 +3279,30 @@ void _paintUsIndependenceScene(
 
   // C) Iconic Statue of Liberty silhouette on the right flank (or glowing torch on mini strip)
   if (!compactStrip && size.height >= 100) {
-    _drawStatueOfLibertySilhouette(canvas, size, t, opacityScale, prominent: true);
+    _drawStatueOfLibertySilhouette(canvas, size, t, opacityScale,
+        prominent: true);
   } else {
     // Compact mini-player strip: copper Liberty torch + live golden flame on right edge
     final tx = size.width - 26.0;
     final ty = size.height * 0.64;
     final flicker = 0.84 + 0.16 * math.sin(t * 7.4);
-    fillPaint.color = const Color(0xFF2DD4BF).withValues(alpha: (0.65 * opacityScale).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFF2DD4BF)
+        .withValues(alpha: (0.65 * opacityScale).clamp(0.0, 1.0));
     canvas.drawRRect(
-      RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(tx, ty + 6), width: 4.5, height: 12), const Radius.circular(1.5)),
+      RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(tx, ty + 6), width: 4.5, height: 12),
+          const Radius.circular(1.5)),
       fillPaint,
     );
-    fillPaint.color = const Color(0xFFFBBF24).withValues(alpha: (0.34 * flicker * opacityScale).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFBBF24)
+        .withValues(alpha: (0.34 * flicker * opacityScale).clamp(0.0, 1.0));
     canvas.drawCircle(Offset(tx, ty - 4), 10.0, fillPaint);
-    fillPaint.color = const Color(0xFFFFA500).withValues(alpha: (0.90 * flicker * opacityScale).clamp(0.0, 1.0));
-    canvas.drawOval(Rect.fromCenter(center: Offset(tx, ty - 4), width: 4.6, height: 8.5 * flicker), fillPaint);
+    fillPaint.color = const Color(0xFFFFA500)
+        .withValues(alpha: (0.90 * flicker * opacityScale).clamp(0.0, 1.0));
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(tx, ty - 4), width: 4.6, height: 8.5 * flicker),
+        fillPaint);
   }
 }
 
@@ -3089,7 +3334,8 @@ void _paintUsMemorialScene(
     final x = ((seedX * size.width) + sway + size.width) % size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.24).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final alpha = ((0.38 + depth * 0.44) * fade * opacityScale).clamp(0.0, 1.0);
@@ -3106,13 +3352,15 @@ void _paintUsMemorialScene(
     for (var p = 0; p < 4; p++) {
       canvas.save();
       canvas.rotate(p * (math.pi / 2.0));
-      fillPaint.color = (p.isEven ? const Color(0xFFDC2626) : const Color(0xFFEF4444))
-          .withValues(alpha: alpha);
+      fillPaint.color =
+          (p.isEven ? const Color(0xFFDC2626) : const Color(0xFFEF4444))
+              .withValues(alpha: alpha);
       canvas.drawCircle(Offset(0, -r * 0.52), r * 0.52, fillPaint);
       canvas.restore();
     }
     // Signature dark charcoal poppy center
-    fillPaint.color = const Color(0xFF18181B).withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFF18181B)
+        .withValues(alpha: (alpha * 0.92).clamp(0.0, 1.0));
     canvas.drawCircle(Offset.zero, r * 0.28, fillPaint);
     canvas.restore();
   }
@@ -3124,9 +3372,12 @@ void _paintUsMemorialScene(
     final seedY = _hash(s * 53 + 7);
     final phase = _hash(s * 71 + 11) * math.pi * 2.0;
     final yNorm = 1.0 - ((seedY + t * (compactStrip ? 0.07 : 0.028)) % 1.0);
-    final x = ((seedX * size.width) + math.sin(t * 0.5 + phase) * 8.0 + size.width) % size.width;
+    final x =
+        ((seedX * size.width) + math.sin(t * 0.5 + phase) * 8.0 + size.width) %
+            size.width;
     final y = yNorm * size.height;
-    final fade = (yNorm / 0.20).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.22).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.20).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.22).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final twinkle = 0.55 + 0.45 * math.sin(t * 2.0 + phase);
@@ -3188,23 +3439,28 @@ void _paintJuneteenthScene(
   }
   nova.close();
   strokePaint
-    ..color = const Color(0xFFFACC15).withValues(alpha: (0.48 * pulse * opacityScale).clamp(0.0, 1.0))
+    ..color = const Color(0xFFFACC15)
+        .withValues(alpha: (0.48 * pulse * opacityScale).clamp(0.0, 1.0))
     ..strokeWidth = compactStrip ? 0.9 : 1.3;
   canvas.drawPath(nova, strokePaint);
 
-  fillPaint.color = const Color(0xFFFACC15).withValues(alpha: (0.18 * pulse * opacityScale).clamp(0.0, 1.0));
+  fillPaint.color = const Color(0xFFFACC15)
+      .withValues(alpha: (0.18 * pulse * opacityScale).clamp(0.0, 1.0));
   canvas.drawCircle(Offset(cx, cy), starR * 2.1, fillPaint);
 
-  fillPaint.color = Colors.white.withValues(alpha: (0.92 * opacityScale).clamp(0.0, 1.0));
+  fillPaint.color =
+      Colors.white.withValues(alpha: (0.92 * opacityScale).clamp(0.0, 1.0));
   _drawFivePointStar(canvas, Offset(cx, cy), starR, 0, fillPaint);
 
   // Subtle new-horizon curved arc across the lower band (non-compact)
   if (!compactStrip) {
     final horizon = Path()
       ..moveTo(0, size.height * 0.92)
-      ..quadraticBezierTo(size.width * 0.5, size.height * 0.72, size.width, size.height * 0.92);
+      ..quadraticBezierTo(
+          size.width * 0.5, size.height * 0.72, size.width, size.height * 0.92);
     strokePaint
-      ..color = const Color(0xFFFACC15).withValues(alpha: (0.18 * opacityScale).clamp(0.0, 1.0))
+      ..color = const Color(0xFFFACC15)
+          .withValues(alpha: (0.18 * opacityScale).clamp(0.0, 1.0))
       ..strokeWidth = 1.2;
     canvas.drawPath(horizon, strokePaint);
   }
@@ -3222,16 +3478,19 @@ void _paintJuneteenthScene(
     final x = ((seedX * size.width) + sway + size.width) % size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.22).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.22).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final col = palette[i % palette.length];
     final alpha = ((0.38 + depth * 0.44) * fade * opacityScale).clamp(0.0, 1.0);
     fillPaint.color = col.withValues(alpha: alpha);
     if (i % 3 == 0) {
-      _drawFivePointStar(canvas, Offset(x, y), (compactStrip ? 2.4 : 3.6) + depth * 1.4, t * 0.5 + phase, fillPaint);
+      _drawFivePointStar(canvas, Offset(x, y),
+          (compactStrip ? 2.4 : 3.6) + depth * 1.4, t * 0.5 + phase, fillPaint);
     } else {
-      canvas.drawCircle(Offset(x, y), (compactStrip ? 1.4 : 2.1) + depth * 1.4, fillPaint);
+      canvas.drawCircle(
+          Offset(x, y), (compactStrip ? 1.4 : 2.1) + depth * 1.4, fillPaint);
     }
   }
 }
@@ -3282,7 +3541,8 @@ void _paintEasterScene(
     final x = ((seedX * size.width) + sway + size.width) % size.width;
     final y = yNorm * size.height;
 
-    final fade = (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.22).clamp(0.0, 1.0);
+    final fade =
+        (yNorm / 0.16).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.22).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
 
     final alpha = ((0.42 + depth * 0.42) * fade * opacityScale).clamp(0.0, 1.0);
@@ -3299,8 +3559,10 @@ void _paintEasterScene(
     // Authentic tapered egg contour (narrower at top, rounder at bottom)
     final egg = Path()
       ..moveTo(0, -ry)
-      ..cubicTo(rx * 0.88, -ry * 0.82, rx * 1.06, ry * 0.18, rx * 0.82, ry * 0.72)
-      ..cubicTo(rx * 0.52, ry * 1.08, -rx * 0.52, ry * 1.08, -rx * 0.82, ry * 0.72)
+      ..cubicTo(
+          rx * 0.88, -ry * 0.82, rx * 1.06, ry * 0.18, rx * 0.82, ry * 0.72)
+      ..cubicTo(
+          rx * 0.52, ry * 1.08, -rx * 0.52, ry * 1.08, -rx * 0.82, ry * 0.72)
       ..cubicTo(-rx * 1.06, ry * 0.18, -rx * 0.88, -ry * 0.82, 0, -ry)
       ..close();
 
@@ -3320,7 +3582,8 @@ void _paintEasterScene(
         ..strokeWidth = compactStrip ? 0.9 : 1.25;
       canvas.drawPath(zig, strokePaint);
     } else {
-      fillPaint.color = stripeCol.withValues(alpha: (alpha * 0.70).clamp(0.0, 1.0));
+      fillPaint.color =
+          stripeCol.withValues(alpha: (alpha * 0.70).clamp(0.0, 1.0));
       canvas.drawCircle(Offset(-rx * 0.35, -ry * 0.12), rx * 0.16, fillPaint);
       canvas.drawCircle(Offset(rx * 0.35, -ry * 0.12), rx * 0.16, fillPaint);
       canvas.drawCircle(Offset(0, ry * 0.30), rx * 0.18, fillPaint);
@@ -3338,12 +3601,17 @@ void _paintEasterScene(
         ((size.height - fy) / (size.height * 0.24)).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
     final r = compactStrip ? 2.6 : 3.8;
-    fillPaint.color = Colors.white.withValues(alpha: (0.58 * fade * opacityScale).clamp(0.0, 1.0));
+    fillPaint.color = Colors.white
+        .withValues(alpha: (0.58 * fade * opacityScale).clamp(0.0, 1.0));
     for (var p = 0; p < 5; p++) {
       final a = t * 0.4 + p * (math.pi * 2.0 / 5.0);
-      canvas.drawCircle(Offset(fx + math.cos(a) * r * 0.65, fy + math.sin(a) * r * 0.65), r * 0.42, fillPaint);
+      canvas.drawCircle(
+          Offset(fx + math.cos(a) * r * 0.65, fy + math.sin(a) * r * 0.65),
+          r * 0.42,
+          fillPaint);
     }
-    fillPaint.color = const Color(0xFFFACC15).withValues(alpha: (0.85 * fade * opacityScale).clamp(0.0, 1.0));
+    fillPaint.color = const Color(0xFFFACC15)
+        .withValues(alpha: (0.85 * fade * opacityScale).clamp(0.0, 1.0));
     canvas.drawCircle(Offset(fx, fy), r * 0.35, fillPaint);
   }
 }

@@ -322,9 +322,8 @@ abstract final class AppColors {
     AppVisualTheme visualTheme = AppVisualTheme.inutixOriginal,
     AppShapeStyle shapeStyle = AppShapeStyle.organic,
   }) {
-    final lightPrimary = accent == AppAccent.white
-        ? const Color(0xFF181A1F)
-        : accent.darkColor;
+    final lightPrimary =
+        accent == AppAccent.white ? const Color(0xFF181A1F) : accent.darkColor;
     final scheme = ColorScheme.fromSeed(
       seedColor: accent.seedColor,
       brightness: Brightness.light,

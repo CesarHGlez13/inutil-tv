@@ -54,15 +54,14 @@ void main() {
         isSeries: true,
       );
 
-  group('v3.3.22 a v3.3.60 — pins de versión', () {
-    test('pubspec.yaml en 3.3.60+109', () {
-      expect(_pubspecVersion(), '3.3.60+109');
+  group('v3.3.22+ — sincronización de versión', () {
+    test('pubspec.yaml coincide con AppInfo.appVersion', () {
+      expect(_pubspecVersion().split('+').first, AppInfo.appVersion);
     });
 
-    test('lib/constants/app_info.dart en 3.3.60', () {
+    test('lib/constants/app_info.dart declara AppInfo.appVersion vigente', () {
       expect(File('lib/constants/app_info.dart').readAsStringSync(),
-          contains("static const String appVersion = '3.3.60'"));
-      expect(AppInfo.appVersion, '3.3.60');
+          contains("static const String appVersion = '${AppInfo.appVersion}'"));
     });
 
     test('CHANGELOG.md documenta versiones recientes', () {
@@ -231,7 +230,7 @@ void main() {
 
       expect(find.text('Mi Lista'), findsAtLeast(1));
       expect(find.text('Transmitir'), findsOneWidget);
-      expect(find.text('Compartir'), findsOneWidget);
+      expect(find.text('Sala'), findsOneWidget);
     });
   });
 }

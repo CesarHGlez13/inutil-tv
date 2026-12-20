@@ -182,7 +182,8 @@ class _LiquidGlassNavSelectionLayerState
           ),
         );
 
-        Widget refractedLens(Size base, double scale, Widget highlight) => Stack(
+        Widget refractedLens(Size base, double scale, Widget highlight) =>
+            Stack(
               fit: StackFit.expand,
               clipBehavior: Clip.none,
               children: [
@@ -224,7 +225,8 @@ class _LiquidGlassNavSelectionLayerState
             ),
             if (widget.itemCount == 1)
               Positioned(
-                key: const ValueKey('bottom-navigation-selection-lens-position'),
+                key:
+                    const ValueKey('bottom-navigation-selection-lens-position'),
                 left: 3,
                 top: 2,
                 right: 3,
@@ -263,7 +265,8 @@ class _LiquidGlassNavSelectionLayerState
                   tween: Tween<double>(
                     end: slotWidth * (dragOrdinal ?? ordinal) + 3,
                   ),
-                  duration: dragOrdinal != null ? Duration.zero : travelDuration,
+                  duration:
+                      dragOrdinal != null ? Duration.zero : travelDuration,
                   curve: Curves.easeOutQuart,
                   child: child,
                   builder: (context, left, child) => Positioned(

@@ -143,7 +143,8 @@ class XuperService extends ChangeNotifier {
     if (forceShuffle) {
       TvTasteProfileService.instance.bumpSession(persist: false);
     }
-    _updateCategories(forceShuffle: forceShuffle, recordImpressions: forceShuffle);
+    _updateCategories(
+        forceShuffle: forceShuffle, recordImpressions: forceShuffle);
     notifyListeners();
     if (_liveCatalogLoaded) {
       unawaited(_fetchTasteTargetedCatalog());
@@ -506,16 +507,19 @@ class XuperService extends ChangeNotifier {
     final dominant = summary.hasSignals ? summary.dominantFormat : 'movie';
     final formatRails = <MapEntry<String, List<VodItem>>>[
       if (dominant == 'series') ...[
-        if (seriesRanked.isNotEmpty) MapEntry('Series Destacadas', seriesRanked),
+        if (seriesRanked.isNotEmpty)
+          MapEntry('Series Destacadas', seriesRanked),
         if (moviesRanked.isNotEmpty) MapEntry('Estrenos de Cine', moviesRanked),
         if (animeRanked.isNotEmpty) MapEntry('Anime en Tendencia', animeRanked),
       ] else if (dominant == 'anime') ...[
         if (animeRanked.isNotEmpty) MapEntry('Anime en Tendencia', animeRanked),
-        if (seriesRanked.isNotEmpty) MapEntry('Series Destacadas', seriesRanked),
+        if (seriesRanked.isNotEmpty)
+          MapEntry('Series Destacadas', seriesRanked),
         if (moviesRanked.isNotEmpty) MapEntry('Estrenos de Cine', moviesRanked),
       ] else ...[
         if (moviesRanked.isNotEmpty) MapEntry('Estrenos de Cine', moviesRanked),
-        if (seriesRanked.isNotEmpty) MapEntry('Series Destacadas', seriesRanked),
+        if (seriesRanked.isNotEmpty)
+          MapEntry('Series Destacadas', seriesRanked),
         if (animeRanked.isNotEmpty) MapEntry('Anime en Tendencia', animeRanked),
       ],
     ];

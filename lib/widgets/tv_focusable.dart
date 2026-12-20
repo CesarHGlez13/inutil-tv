@@ -163,7 +163,9 @@ class _TvFocusableState extends State<TvFocusable> {
           Scrollable.ensureVisible(
             context,
             alignment: 0.35,
-            duration: const Duration(milliseconds: 110),
+            duration: TvModeService.instance.isTv
+                ? const Duration(milliseconds: 65)
+                : const Duration(milliseconds: 110),
             curve: Curves.easeOutCubic,
             alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
           );
@@ -184,55 +186,60 @@ class _TvFocusableState extends State<TvFocusable> {
         ? widget.builder!(context, _focused, _pressed)
         : widget.child!;
 
-    final scale = _pressed
-        ? widget.pressScale
-        : (_focused ? widget.focusScale : 1.0);
+    final scale =
+        _pressed ? widget.pressScale : (_focused ? widget.focusScale : 1.0);
 
     final isTv = TvModeService.instance.isTv;
-    // Usamos DecoratedBox explícito (sin null tweens de AnimatedContainer)
-    // para que en Android TV / Impeller Vulkan nunca queden bordes fantasma
-    // al desplazarse rápido por listas largas con el D-pad.
-    Widget content = AnimatedScale(
-      scale: scale,
-      duration: Duration(milliseconds: isTv ? 75 : 110),
-      curve: Curves.easeOutCubic,
-      child: widget.showFocusBorder
-          ? DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: _focused
-                  ? BoxDecoration(
-                      borderRadius: widget.borderRadius,
-                      border: Border.all(
-                        color: accent,
-                        width: widget.focusBorderWidth,
-                      ),
-                    )
-                  : BoxDecoration(
-                      borderRadius: widget.borderRadius,
-                      border: Border.all(
-                        color: Colors.transparent,
-                        width: 0,
-                      ),
+    // En TV Box / Android TV eliminamos AnimatedScale + BoxShadow(outer) para
+    // evitar pases gaussianos y reconstrucciones por frame al desplazar rápido
+    // con el D-pad; el escalado directo + borde sólido da respuesta instantánea.
+    final Widget bordered = widget.showFocusBorder
+        ? DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: _focused
+                ? BoxDecoration(
+                    borderRadius: widget.borderRadius,
+                    border: Border.all(
+                      color: accent,
+                      width: widget.focusBorderWidth,
                     ),
-              child: DecoratedBox(
-                decoration: _focused
-                    ? BoxDecoration(
-                        borderRadius: widget.borderRadius,
-                        boxShadow: [
-                          BoxShadow(
-                            color: accent.withValues(alpha: isTv ? 0.24 : 0.30),
-                            blurRadius: isTv ? 6 : 12,
-                            spreadRadius: 0,
-                            blurStyle: BlurStyle.outer,
-                          ),
-                        ],
-                      )
-                    : const BoxDecoration(),
-                child: inner,
-              ),
-            )
-          : inner,
-    );
+                  )
+                : BoxDecoration(
+                    borderRadius: widget.borderRadius,
+                    border: Border.all(
+                      color: Colors.transparent,
+                      width: 0,
+                    ),
+                  ),
+            child: !isTv && _focused
+                ? DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: widget.borderRadius,
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withValues(alpha: 0.30),
+                          blurRadius: 12,
+                          spreadRadius: 0,
+                          blurStyle: BlurStyle.outer,
+                        ),
+                      ],
+                    ),
+                    child: inner,
+                  )
+                : inner,
+          )
+        : inner;
+
+    Widget content = isTv
+        ? (scale == 1.0
+            ? bordered
+            : Transform.scale(scale: scale, child: bordered))
+        : AnimatedScale(
+            scale: scale,
+            duration: const Duration(milliseconds: 110),
+            curve: Curves.easeOutCubic,
+            child: bordered,
+          );
 
     if (widget.margin != null) {
       content = Padding(padding: widget.margin!, child: content);

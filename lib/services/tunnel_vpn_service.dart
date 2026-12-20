@@ -37,8 +37,7 @@ class TunnelVpnService extends ChangeNotifier {
 
   static final TunnelVpnService instance = TunnelVpnService._();
 
-  static const MethodChannel _channel =
-      MethodChannel('inutil_tv/tunnel_vpn');
+  static const MethodChannel _channel = MethodChannel('inutil_tv/tunnel_vpn');
 
   /// Endpoint de produccion (Cloudflare -> nodo huawei-edge).
   static const String defaultHost = 'api.inutix.com';
@@ -252,7 +251,8 @@ class TunnelVpnService extends ChangeNotifier {
       final lookup = await InternetAddress.lookup(clean)
           .timeout(const Duration(seconds: 4));
       lookup.sort(
-        (a, b) => (a.type == InternetAddressType.IPv4 ? 0 : 1) -
+        (a, b) =>
+            (a.type == InternetAddressType.IPv4 ? 0 : 1) -
             (b.type == InternetAddressType.IPv4 ? 0 : 1),
       );
       for (final addr in lookup) {
@@ -393,9 +393,8 @@ class TunnelVpnService extends ChangeNotifier {
     final proxyIps = proxyHostPort.isNotEmpty
         ? await _resolveTargetIps(extractProxyHost(proxyHostPort))
         : <String>[];
-    final endpointIps = proxyHostPort.isEmpty
-        ? await _resolveTargetIps(_host)
-        : <String>[];
+    final endpointIps =
+        proxyHostPort.isEmpty ? await _resolveTargetIps(_host) : <String>[];
     return <String, dynamic>{
       'proxyHostPort': proxyHostPort,
       'tlsTolerant': net.tlsFallbackEnabled,

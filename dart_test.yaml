@@ -1,0 +1,7 @@
+# Pruebas de red en vivo contra scrapers/emuladores externos:
+# ejecutarlas explícitamente con `flutter test -t live`.
+tags:
+  live:
+    skip: false
+
+exclude_tags: live

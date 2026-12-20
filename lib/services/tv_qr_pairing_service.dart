@@ -25,9 +25,8 @@ class TvQrPairingSession {
   });
 
   /// Código formateado para mostrar en pantalla (`XXXX-XXXX`).
-  String get displayCode => code.length == 8
-      ? '${code.substring(0, 4)}-${code.substring(4)}'
-      : code;
+  String get displayCode =>
+      code.length == 8 ? '${code.substring(0, 4)}-${code.substring(4)}' : code;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
 }
@@ -117,7 +116,8 @@ class TvQrPairingService {
     }
   }
 
-  static String encryptPayload(Map<String, dynamic> payload, Uint8List masterKey) {
+  static String encryptPayload(
+      Map<String, dynamic> payload, Uint8List masterKey) {
     final encKey = _deriveKey(masterKey, 'inutiltv-qr-enc-v1');
     final macKey = _deriveKey(masterKey, 'inutiltv-qr-mac-v1');
     final iv = _randomBytes(16);
@@ -143,8 +143,8 @@ class TvQrPairingService {
     final out = Uint8List(iv.length + mac.length + encrypted.length)
       ..setRange(0, iv.length, iv)
       ..setRange(iv.length, iv.length + mac.length, mac)
-      ..setRange(iv.length + mac.length, iv.length + mac.length + encrypted.length,
-          encrypted);
+      ..setRange(iv.length + mac.length,
+          iv.length + mac.length + encrypted.length, encrypted);
     return base64Url.encode(out);
   }
 

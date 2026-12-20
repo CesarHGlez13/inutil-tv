@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
 import '../../models/models.dart';
+import '../network_config_service.dart';
+import '../playback_quality_and_timing.dart';
 import '../trailer_service.dart';
 import 'inutix_media_vault_client.dart';
 
@@ -61,10 +63,14 @@ class InutixMediaVaultBridge extends ChangeNotifier {
   /// exitosamente una fuente oficial (enriquecimiento TMDB). Si el Vault
   /// confirma miss para `canvas`/`animated`/`cover1200`, contribuye la fuente
   /// oficial en background (~300 bytes, deduplicado dentro del cliente).
+  final CellularDeferredTask _contributeDeferred = CellularDeferredTask();
+
   void onOfficialTmdbResolve(VodItem item) {
     final title = item.title.trim();
     if (title.isEmpty) return;
-    unawaited(_resolveAndMaybeContribute(item, title));
+    // En datos móviles diferimos la resolución/contribución secundaria 1350 ms
+    // (cancelable si el usuario cambia rápido de título) dando prioridad total al stream.
+    _contributeDeferred.schedule(() => _resolveAndMaybeContribute(item, title));
   }
 
   Future<void> _resolveAndMaybeContribute(VodItem item, String title) async {
@@ -130,6 +136,32 @@ class InutixMediaVaultBridge extends ChangeNotifier {
     }
   }
 
+  HttpClient? _blobHttpClient;
+
+  HttpClient get _blobClient {
+    final existing = _blobHttpClient;
+    if (existing != null) return existing;
+    NetworkConfigService.instance.registerHttpClientResetter(
+      'media_vault_bridge',
+      resetHttpClient,
+    );
+    final c = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = 2;
+    _blobHttpClient = c;
+    return c;
+  }
+
+  /// Cierra conexiones keep-alive de descarga de blobs (handoff Wi-Fi ↔ Datos).
+  void resetHttpClient() {
+    final stale = _blobHttpClient;
+    _blobHttpClient = null;
+    try {
+      stale?.close(force: true);
+    } catch (_) {}
+  }
+
   /// Descarga un blob firmado del Vault (`/v1/media/blob/*?exp=...&sig=...`)
   /// con GET/Range conservando los query params y SIN header `Authorization`,
   /// aprovechando `CF-Cache-Status: HIT` en Cloudflare.
@@ -138,18 +170,16 @@ class InutixMediaVaultBridge extends ChangeNotifier {
     int? rangeStart,
     int? rangeEnd,
   }) async {
-    final http = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6)
-      ..idleTimeout = const Duration(seconds: 15);
     try {
-      final req = await http.getUrl(blobUrl);
+      final req =
+          await _blobClient.getUrl(blobUrl).timeout(const Duration(seconds: 5));
       if (rangeStart != null || rangeEnd != null) {
         req.headers.set(
           HttpHeaders.rangeHeader,
           'bytes=${rangeStart ?? 0}-${rangeEnd ?? -1}',
         );
       }
-      final res = await req.close().timeout(const Duration(seconds: 12));
+      final res = await req.close().timeout(const Duration(seconds: 10));
       if (res.statusCode != HttpStatus.ok &&
           res.statusCode != HttpStatus.partialContent) {
         await res.drain<void>();
@@ -163,13 +193,12 @@ class InutixMediaVaultBridge extends ChangeNotifier {
       return bytes.isEmpty ? null : bytes;
     } catch (_) {
       return null;
-    } finally {
-      http.close(force: true);
     }
   }
 
   @visibleForTesting
   void resetForTest() {
+    _contributeDeferred.cancel();
     _primaryCovers.clear();
     _resolveAttempted.clear();
   }

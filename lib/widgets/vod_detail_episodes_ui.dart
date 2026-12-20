@@ -11,14 +11,34 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
     bool inMyList,
   ) {
     final playOnTv = TvRemoteService.instance.playOnTv;
+    VodEpisode? nextAfterFinished;
+    if (item.isSeries &&
+        saved != null &&
+        saved.finished &&
+        _episodes.isNotEmpty) {
+      final idx = _resolveMainEpisodeIndex(_episodes, saved);
+      final target = _episodes[idx];
+      if (target.seasonNumber != saved.seasonNumber ||
+          target.episodeNumber != saved.episodeNumber) {
+        nextAfterFinished = target;
+      }
+    }
 
     String mainLabel;
     if (playOnTv) {
-      mainLabel = canResume
-          ? (item.isSeries
-              ? 'Ver T${saved!.seasonNumber}·E${saved.episodeNumber} en TV'
-              : 'Continuar en TV')
-          : 'Reproducir en TV';
+      if (nextAfterFinished != null) {
+        mainLabel =
+            'Ver T${nextAfterFinished.seasonNumber}·E${nextAfterFinished.episodeNumber} en TV';
+      } else {
+        mainLabel = canResume
+            ? (item.isSeries
+                ? 'Ver T${saved!.seasonNumber}·E${saved.episodeNumber} en TV'
+                : 'Continuar en TV')
+            : 'Reproducir en TV';
+      }
+    } else if (nextAfterFinished != null) {
+      mainLabel =
+          'Siguiente T${nextAfterFinished.seasonNumber}·E${nextAfterFinished.episodeNumber}';
     } else {
       mainLabel = canResume
           ? (item.isSeries
@@ -30,6 +50,16 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
     }
 
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final headingColor = AppColors.contentHeadingFor(context);
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
+    final playBtnBg = playOnTv
+        ? const Color(0xFF18C75A)
+        : (isDark ? AppColors.playbackPrimaryBackground : accent);
+    final playBtnFg = playOnTv
+        ? Colors.white
+        : (isDark ? AppColors.playbackPrimaryForeground : onAccent);
 
     return Container(
       padding: EdgeInsets.fromLTRB(16, 18, 16, 12 + bottomInset),
@@ -55,9 +85,7 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                 playOnTv
                     ? Icons.cast_connected_rounded
                     : Icons.play_arrow_rounded,
-                color: playOnTv
-                    ? Colors.white
-                    : AppColors.playbackPrimaryForeground,
+                color: playBtnFg,
                 size: 22,
               ),
               label: Text(
@@ -65,27 +93,21 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: playOnTv
-                      ? Colors.white
-                      : AppColors.playbackPrimaryForeground,
+                  color: playBtnFg,
                   fontWeight: FontWeight.w800,
                   fontSize: 14.5,
                   letterSpacing: 0.2,
                 ),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: playOnTv
-                    ? const Color(0xFF18C75A)
-                    : AppColors.playbackPrimaryBackground,
-                foregroundColor: playOnTv
-                    ? Colors.white
-                    : AppColors.playbackPrimaryForeground,
+                backgroundColor: playBtnBg,
+                foregroundColor: playBtnFg,
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(24),
                 ),
                 elevation: 4,
-                shadowColor: Colors.black.withValues(alpha: 0.35),
+                shadowColor: Colors.black.withValues(alpha: 0.25),
               ),
             ),
           ),
@@ -95,13 +117,13 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
               shape: BoxShape.circle,
               border: Border.all(
                 color: inMyList
-                    ? Colors.white.withValues(alpha: 0.35)
-                    : Colors.white.withValues(alpha: 0.2),
-                width: 0.8,
+                    ? accent.withValues(alpha: 0.55)
+                    : AppColors.cardBorderFor(context),
+                width: 0.9,
               ),
               color: inMyList
-                  ? Colors.white.withValues(alpha: 0.22)
-                  : Colors.white.withValues(alpha: 0.12),
+                  ? accent.withValues(alpha: isDark ? 0.22 : 0.14)
+                  : AppColors.elevatedSurfaceFor(context),
             ),
             child: IconButton(
               onPressed: () async {
@@ -110,9 +132,7 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        added
-                            ? 'Agregado a Mi Lista'
-                            : 'Quitado de Mi Lista',
+                        added ? 'Agregado a Mi Lista' : 'Quitado de Mi Lista',
                       ),
                       duration: const Duration(seconds: 1),
                     ),
@@ -123,7 +143,7 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                 inMyList
                     ? Icons.bookmark_added_rounded
                     : Icons.bookmark_add_outlined,
-                color: Colors.white,
+                color: inMyList ? accent : headingColor,
                 size: 22,
               ),
               tooltip: inMyList ? 'En Mi Lista' : 'Guardar en Mi Lista',
@@ -141,7 +161,8 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
     Color accent,
   ) {
     final brandAccent = accent;
-    final inMyList = _myList.contains(item.id);
+    final fg = AppColors.contentHeadingFor(context);
+    final inMyList = _myList.containsItem(item);
     final isSeries = item.isSeries;
     final seasonEpisodes = _episodesForCurrentSeason;
 
@@ -151,20 +172,16 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
           _crunchyrollActionItem(
-            icon: inMyList
-                ? Icons.bookmark_added_rounded
-                : Icons.add_rounded,
+            icon: inMyList ? Icons.bookmark_added_rounded : Icons.add_rounded,
             label: inMyList ? 'En Mi Lista' : 'Mi Lista',
-            color: inMyList ? brandAccent : Colors.white,
+            color: inMyList ? brandAccent : fg,
             onTap: () async {
               final added = await _myList.toggle(item);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(
-                      added
-                          ? 'Agregado a Mi Lista'
-                          : 'Quitado de Mi Lista',
+                      added ? 'Agregado a Mi Lista' : 'Quitado de Mi Lista',
                     ),
                     duration: const Duration(seconds: 1),
                   ),
@@ -176,19 +193,17 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
             icon: TvRemoteService.instance.playOnTv
                 ? Icons.cast_connected_rounded
                 : Icons.cast_rounded,
-            label: TvRemoteService.instance.playOnTv
-                ? 'En TV'
-                : 'Transmitir',
+            label: TvRemoteService.instance.playOnTv ? 'En TV' : 'Transmitir',
             color: TvRemoteService.instance.playOnTv
                 ? const Color(0xFF18C75A)
-                : Colors.white,
+                : fg,
             onTap: () => TvRemoteSheet.show(context),
           ),
           if (isSeries)
             _crunchyrollActionItem(
               icon: Icons.download_rounded,
               label: 'Descargar',
-              color: Colors.white,
+              color: fg,
               onTap: seasonEpisodes.isNotEmpty
                   ? () => _showBatchDownloadSheet(context, seasonEpisodes)
                   : () {},
@@ -203,9 +218,8 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
               label: movieDl?.isCompleted == true
                   ? 'Descargada'
                   : (movieDl?.isActive == true ? 'Descargando' : 'Descargar'),
-              color: movieDl?.isCompleted == true
-                  ? const Color(0xFF18C75A)
-                  : Colors.white,
+              color:
+                  movieDl?.isCompleted == true ? const Color(0xFF18C75A) : fg,
               onTap: () async {
                 if (movieDl == null) {
                   await _vault.enqueueMovie(item);
@@ -233,25 +247,17 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
               },
             ),
           _crunchyrollActionItem(
-            icon: Icons.ondemand_video_rounded,
-            label: 'Tráiler',
-            color: Colors.white,
-            onTap: () async {
-              final ok = await TrailerService.instance.openTrailer(item);
-              if (!ok && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('No se pudo abrir el tráiler en YouTube'),
-                    duration: Duration(seconds: 2),
-                  ),
-                );
-              }
-            },
+            icon: _loadingTrailer
+                ? Icons.hourglass_top_rounded
+                : Icons.ondemand_video_rounded,
+            label: _loadingTrailer ? 'Cargando...' : 'Tráiler',
+            color: _loadingTrailer ? brandAccent : fg,
+            onTap: () => _playTrailerInApp(context, item),
           ),
           _crunchyrollActionItem(
             icon: Icons.groups_rounded,
             label: 'Sala',
-            color: Colors.white,
+            color: fg,
             onTap: () => WatchPartySheet.show(
               context,
               initialItem: item,
@@ -303,8 +309,11 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
 
   void _showMoreOptions(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final surface = isDark ? const Color(0xFF141922) : Colors.white;
-    final heading = isDark ? Colors.white : Colors.black87;
+    final surface = isDark ? AppColors.cardSurfaceFor(context) : Colors.white;
+    final heading = AppColors.contentHeadingFor(context);
+    final handleColor = isDark
+        ? Colors.white.withValues(alpha: 0.24)
+        : Colors.black.withValues(alpha: 0.16);
 
     showModalBottomSheet<void>(
       context: context,
@@ -323,14 +332,15 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                 width: 36,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: Colors.white24,
+                  color: handleColor,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
               ListTile(
-                leading: const Icon(Icons.share_rounded, color: Colors.white),
+                leading: Icon(Icons.share_rounded, color: heading),
                 title: Text('Compartir tarjeta Story (9:16)',
-                    style: TextStyle(color: heading, fontWeight: FontWeight.w600)),
+                    style:
+                        TextStyle(color: heading, fontWeight: FontWeight.w600)),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   StoryShareSheet.show(
@@ -342,15 +352,15 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
               ),
               ListTile(
                 leading: Icon(
-                  _myList.contains(_item.id)
+                  _myList.containsItem(_item)
                       ? Icons.bookmark_remove_rounded
                       : Icons.bookmark_add_rounded,
-                  color: _myList.contains(_item.id)
+                  color: _myList.containsItem(_item)
                       ? AppColors.accentFor(context)
-                      : Colors.white,
+                      : heading,
                 ),
                 title: Text(
-                  _myList.contains(_item.id)
+                  _myList.containsItem(_item)
                       ? 'Quitar de Mi Lista'
                       : 'Agregar a Mi Lista',
                   style: TextStyle(color: heading, fontWeight: FontWeight.w600),
@@ -360,13 +370,36 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                   await _myList.toggle(_item);
                 },
               ),
+              ListTile(
+                leading: Icon(
+                  Icons.check_circle_outline_rounded,
+                  color: heading,
+                ),
+                title: Text(
+                  'Marcar como vista (quitar de Seguir viendo)',
+                  style: TextStyle(color: heading, fontWeight: FontWeight.w600),
+                ),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _history.markFinished(_item);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Marcada como vista'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                },
+              ),
               if (!TvModeService.of(context) &&
                   TvRemoteService.instance.isTvOnline)
                 ListTile(
                   leading: const Icon(Icons.settings_remote_rounded,
                       color: Color(0xFF18C75A)),
                   title: Text('Control remoto Smart TV',
-                      style: TextStyle(color: heading, fontWeight: FontWeight.w600)),
+                      style: TextStyle(
+                          color: heading, fontWeight: FontWeight.w600)),
                   onTap: () {
                     Navigator.of(ctx).pop();
                     TvRemoteSheet.show(context);
@@ -385,8 +418,8 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
     VodEpisode ep,
     int globalIndex,
   ) {
-    final watched = _history.isEpisodeWatched(
-      _item.id,
+    final watched = _history.isEpisodeWatchedForItem(
+      _item,
       ep.seasonNumber,
       ep.episodeNumber,
     );
@@ -494,7 +527,7 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Ep. ${ep.episodeNumber} · ${ep.title}',
+                    'Ep. ${ep.episodeNumber} · ${ep.displayTitle}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -506,6 +539,38 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
                   const SizedBox(height: 3),
                   Row(
                     children: [
+                      if (_item.isAnime) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: ep.provider == 'serieskao'
+                                ? const Color(0x26F59E0B)
+                                : const Color(0x2610B981),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: ep.provider == 'serieskao'
+                                  ? const Color(0x80F59E0B)
+                                  : const Color(0x8010B981),
+                              width: 0.6,
+                            ),
+                          ),
+                          child: Text(
+                            ep.provider == 'serieskao' ? 'LAT · SUB' : 'SUB',
+                            style: TextStyle(
+                              color: ep.provider == 'serieskao'
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF059669),
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       Text(
                         ep.duration.isNotEmpty ? ep.duration : 'HD',
                         style: TextStyle(color: subColor, fontSize: 11),

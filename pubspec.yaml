@@ -1,7 +1,7 @@
 name: tubotv
 description: "Inutix TV — Plataforma Premium de Streaming y TV en Vivo 1080p sobre inutix.com"
 publish_to: "none"
-version: 3.3.74+3304
+version: 3.3.88+3318
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
@@ -38,3 +38,6 @@ flutter:
     - assets/logo.png
     - assets/channels_master.json
     - assets/vod_master.json
+    - assets/ai_series_curated.json
+    - assets/ai_microdramas.json
+    - assets/ai_huangguo.json

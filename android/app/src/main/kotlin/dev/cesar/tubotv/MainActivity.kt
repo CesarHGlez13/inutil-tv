@@ -4,19 +4,29 @@ import android.app.PictureInPictureParams
 import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ContentValues
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.Spatializer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.util.Rational
@@ -36,9 +46,16 @@ class MainActivity : FlutterActivity() {
         private const val TAG = "InutilTvMainActivity"
         private const val APP_UPDATE_CHANNEL = "inutil_tv/app_update"
         private const val DEVICE_CHANNEL = "inutil_tv/device"
+        private const val NETWORK_CHANNEL = "inutil_tv/network"
     }
 
     private var deviceChannel: MethodChannel? = null
+    private var networkChannel: MethodChannel? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingNetworkDispatch: Runnable? = null
+    private var lastEmittedTransport: String = ""
+    private var lastEmittedNetworkId: String = ""
     private var pipAutoEnterEnabled: Boolean = false
     private var mediaSession: MediaSession? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -211,9 +228,26 @@ class MainActivity : FlutterActivity() {
                     val title = call.argument<String>("title") ?: "Inutix TV"
                     result.success(openExternalCastIntent(url, title))
                 }
+                "getSpatialAudioStatus" -> result.success(readSpatialAudioStatus())
+                "openSoundSettings" -> {
+                    result.success(openSystemSoundSettings())
+                }
                 else -> result.notImplemented()
             }
         }
+
+        val netChan = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            NETWORK_CHANNEL,
+        )
+        networkChannel = netChan
+        netChan.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getNetworkTransport" -> result.success(readCurrentNetworkSnapshot())
+                else -> result.notImplemented()
+            }
+        }
+        registerNetworkTransportMonitor()
     }
 
     override fun onUserLeaveHint() {
@@ -233,8 +267,214 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkTransportMonitor()
         releaseNativeMediaSession()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            runOnUiThread {
+                try {
+                    deviceChannel?.invokeMethod("onMemoryPressure", level)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun readSpatialAudioStatus(): Map<String, Any> {
+        val audio = getSystemService(AUDIO_SERVICE) as? AudioManager
+            ?: return mapOf(
+                "spatialSupported" to false,
+                "spatialEnabled" to false,
+                "spatialAvailable" to false,
+                "spatialActive" to false,
+                "headTrackerAvailable" to false,
+                "dolbyAtmosOutputSupported" to false,
+                "headphonesConnected" to false,
+            )
+        var spatialSupported = false
+        var spatialEnabled = false
+        var spatialAvailable = false
+        var headTrackerAvailable = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            runCatching {
+                val sp = audio.spatializer
+                spatialSupported =
+                    sp.immersiveAudioLevel != Spatializer.SPATIALIZER_IMMERSIVE_LEVEL_NONE
+                spatialEnabled = sp.isEnabled
+                spatialAvailable = sp.isAvailable
+                headTrackerAvailable = sp.isHeadTrackerAvailable
+            }
+        }
+        var dolbyAtmosSupported = false
+        var headphonesConnected = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                for (dev in outputs) {
+                    val t = dev.type
+                    if (t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        t == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        t == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            t == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                    ) {
+                        headphonesConnected = true
+                    }
+                    val encs = dev.encodings
+                    if (encs.any { enc ->
+                            enc == AudioFormat.ENCODING_E_AC3_JOC ||
+                                enc == AudioFormat.ENCODING_AC4 ||
+                                enc == AudioFormat.ENCODING_DOLBY_TRUEHD
+                        }
+                    ) {
+                        dolbyAtmosSupported = true
+                    }
+                }
+            }
+        }
+        return mapOf(
+            "spatialSupported" to spatialSupported,
+            "spatialEnabled" to spatialEnabled,
+            "spatialAvailable" to spatialAvailable,
+            "spatialActive" to (spatialSupported && spatialEnabled && spatialAvailable),
+            "headTrackerAvailable" to headTrackerAvailable,
+            "dolbyAtmosOutputSupported" to dolbyAtmosSupported,
+            "headphonesConnected" to headphonesConnected,
+        )
+    }
+
+    private fun openSystemSoundSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_SOUND_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "openSystemSoundSettings failed", e)
+            false
+        }
+    }
+
+    private fun resolveTransportName(caps: NetworkCapabilities?): String {
+        if (caps == null) return "none"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> {
+                // Cuando hay VPN activa sobre celular o Wi-Fi, clasificar según el
+                // transporte subyacente si está presente en capabilities.
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) "cellular"
+                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) "wifi"
+                else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) "ethernet"
+                else "wifi"
+            }
+            else -> "unknown"
+        }
+    }
+
+    private fun readCurrentNetworkSnapshot(): Map<String, Any> {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val active = cm.activeNetwork
+                val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+                val transport = resolveTransportName(caps)
+                val netId = active?.toString() ?: ""
+                return mapOf(
+                    "transport" to transport,
+                    "networkId" to netId,
+                    "systemProxy" to readSystemHttpProxy(),
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "readCurrentNetworkSnapshot failed", e)
+            }
+        }
+        return mapOf(
+            "transport" to "unknown",
+            "networkId" to "",
+            "systemProxy" to readSystemHttpProxy(),
+        )
+    }
+
+    private fun scheduleNetworkTransportDispatch() {
+        pendingNetworkDispatch?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            val snap = readCurrentNetworkSnapshot()
+            val transport = snap["transport"] as? String ?: "unknown"
+            val netId = snap["networkId"] as? String ?: ""
+            if (transport == lastEmittedTransport && netId == lastEmittedNetworkId) {
+                return@Runnable
+            }
+            lastEmittedTransport = transport
+            lastEmittedNetworkId = netId
+            Log.i(TAG, "[NetHandoff] transport=$transport netId=$netId")
+            try {
+                networkChannel?.invokeMethod("onNetworkTransportChanged", snap)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to dispatch onNetworkTransportChanged", e)
+            }
+        }
+        pendingNetworkDispatch = task
+        mainHandler.postDelayed(task, 180L)
+    }
+
+    private fun registerNetworkTransportMonitor() {
+        unregisterNetworkTransportMonitor()
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val initial = readCurrentNetworkSnapshot()
+        lastEmittedTransport = initial["transport"] as? String ?: ""
+        lastEmittedNetworkId = initial["networkId"] as? String ?: ""
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scheduleNetworkTransportDispatch()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                scheduleNetworkTransportDispatch()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                scheduleNetworkTransportDispatch()
+            }
+
+            override fun onLost(network: Network) {
+                scheduleNetworkTransportDispatch()
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, cb)
+            }
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "registerNetworkTransportMonitor failed", e)
+        }
+    }
+
+    private fun unregisterNetworkTransportMonitor() {
+        pendingNetworkDispatch?.let { mainHandler.removeCallbacks(it) }
+        pendingNetworkDispatch = null
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
     }
 
     private fun tryEnterPipMode(aspectW: Int, aspectH: Int): Boolean {

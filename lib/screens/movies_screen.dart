@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/cuevana_poseidon_service.dart';
+import '../services/adult_content_filter.dart';
+import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../theme/app_colors.dart';
@@ -49,17 +51,39 @@ class _MoviesScreenState extends State<MoviesScreen> {
   void initState() {
     super.initState();
     _scrollCtl.addListener(_onScroll);
+    ProfileService.instance.addListener(_onProfileChanged);
+    AdultContentFilter.instance.addListener(_onProfileChanged);
     _loadPage(page: 1, reset: true);
   }
 
   @override
   void dispose() {
+    ProfileService.instance.removeListener(_onProfileChanged);
+    AdultContentFilter.instance.removeListener(_onProfileChanged);
     _debounce?.cancel();
+    _scrollCtl.removeListener(_onScroll);
     _scrollCtl.dispose();
     _searchCtl.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
+
+  void _onProfileChanged() {
+    if (!mounted) return;
+    if (ProfileService.instance.isKidsMode &&
+        _selectedGenrePath.isNotEmpty &&
+        !ProfileService.instance.isGenreChipAllowed(_selectedGenreLabel)) {
+      _onSelectGenre('', 'Estrenos');
+      return;
+    }
+    setState(() {});
+  }
+
+  /// Modo Niños: se oculta SOLO contenido para adultos (hentai/ecchi/+18 o
+  /// marcado adulto por TMDB). Sin red en el render: 0 latencia.
+  List<VodItem> get _visibleItems => ProfileService.instance.isKidsMode
+      ? _items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
+      : _items;
 
   void _onScroll() {
     if (_scrollCtl.position.pixels >=
@@ -102,7 +126,8 @@ class _MoviesScreenState extends State<MoviesScreen> {
         _loading = false;
       } else {
         final existingIds = _items.map((i) => i.id).toSet();
-        final added = newItems.where((i) => !existingIds.contains(i.id)).toList();
+        final added =
+            newItems.where((i) => !existingIds.contains(i.id)).toList();
         _items.addAll(added);
         _hasMore = added.isNotEmpty;
         _loadingMore = false;
@@ -167,10 +192,11 @@ class _MoviesScreenState extends State<MoviesScreen> {
   }
 
   void _showDetails(VodItem item) {
-    final similar = _items
-        .where((m) => m.id != item.id)
-        .take(8)
-        .toList();
+    final similar = VodCatalogService.findSimilarItems(
+      item,
+      [..._items, ..._catalog.cachedAllVod],
+      limit: 8,
+    );
 
     VodDetailModal.show(
       context,
@@ -195,61 +221,62 @@ class _MoviesScreenState extends State<MoviesScreen> {
         else
           // Buscador sobrio estilo Inútil Music (en Smart TV se usa el botón Buscar del menú lateral)
           Padding(
-          padding: const EdgeInsets.fromLTRB(
-            appPagePaddingHorizontal,
-            12,
-            appPagePaddingHorizontal,
-            10,
-          ),
-          child: Container(
-            height: 44,
-            decoration: BoxDecoration(
-              color: AppColors.inputSurfaceFor(context),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: AppColors.cardBorderFor(context),
-                width: 0.8,
-              ),
+            padding: const EdgeInsets.fromLTRB(
+              appPagePaddingHorizontal,
+              12,
+              appPagePaddingHorizontal,
+              10,
             ),
-            child: TextField(
-              controller: _searchCtl,
-              focusNode: _searchFocus,
-              onChanged: _onSearchChanged,
-              style: TextStyle(
-                color: AppColors.contentHeadingFor(context),
-                fontSize: 13.5,
+            child: Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: AppColors.inputSurfaceFor(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppColors.cardBorderFor(context),
+                  width: 0.8,
+                ),
               ),
-              decoration: InputDecoration(
-                filled: false,
-                hintText: 'Buscar películas en HD...',
-                hintStyle: TextStyle(color: subColor, fontSize: 13),
-                prefixIcon: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: InutilIcon(
-                    InutilGlyph.search,
-                    size: 18,
-                    color: subColor,
+              child: TextField(
+                controller: _searchCtl,
+                focusNode: _searchFocus,
+                onChanged: _onSearchChanged,
+                style: TextStyle(
+                  color: AppColors.contentHeadingFor(context),
+                  fontSize: 13.5,
+                ),
+                decoration: InputDecoration(
+                  filled: false,
+                  hintText: 'Buscar películas en HD...',
+                  hintStyle: TextStyle(color: subColor, fontSize: 13),
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: InutilIcon(
+                      InutilGlyph.search,
+                      size: 18,
+                      color: subColor,
+                    ),
                   ),
+                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _searchCtl,
+                    builder: (_, val, __) {
+                      if (val.text.isEmpty) return const SizedBox.shrink();
+                      return IconButton(
+                        icon: Icon(Icons.close_rounded,
+                            color: subColor, size: 18),
+                        onPressed: () {
+                          _searchCtl.clear();
+                          _onSearchChanged('');
+                        },
+                      );
+                    },
+                  ),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
                 ),
-                suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _searchCtl,
-                  builder: (_, val, __) {
-                    if (val.text.isEmpty) return const SizedBox.shrink();
-                    return IconButton(
-                      icon: Icon(Icons.close_rounded, color: subColor, size: 18),
-                      onPressed: () {
-                        _searchCtl.clear();
-                        _onSearchChanged('');
-                      },
-                    );
-                  },
-                ),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 11),
               ),
             ),
           ),
-        ),
 
         // Chips de género limpios
         SizedBox(
@@ -267,18 +294,20 @@ class _MoviesScreenState extends State<MoviesScreen> {
                 onTap: () => _onSelectGenre('', 'Estrenos'),
               ),
               for (final g in CuevanaPoseidonService.genres)
+                if (ProfileService.instance.isGenreChipAllowed(g['label']!))
+                  _genreChip(
+                    context,
+                    label: g['label']!,
+                    selected: _selectedGenrePath == g['path'],
+                    onTap: () => _onSelectGenre(g['path']!, g['label']!),
+                  ),
+              if (ProfileService.instance.isGenreChipAllowed('Clásicos'))
                 _genreChip(
                   context,
-                  label: g['label']!,
-                  selected: _selectedGenrePath == g['path'],
-                  onTap: () => _onSelectGenre(g['path']!, g['label']!),
+                  label: 'Clásicos',
+                  selected: _selectedGenrePath == 'clasicos',
+                  onTap: () => _onSelectGenre('clasicos', 'Clásicos'),
                 ),
-              _genreChip(
-                context,
-                label: 'Clásicos',
-                selected: _selectedGenrePath == 'clasicos',
-                onTap: () => _onSelectGenre('clasicos', 'Clásicos'),
-              ),
             ],
           ),
         ),
@@ -300,7 +329,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
                 style: appListCardTitleStyle(context),
               ),
               Text(
-                '${_items.length} títulos',
+                '${_visibleItems.length} títulos',
                 style: TextStyle(
                   color: subColor,
                   fontSize: 11.5,
@@ -316,7 +345,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
         Expanded(
           child: _loading
               ? _buildSkeletonGrid(context, columns)
-              : _items.isEmpty
+              : _visibleItems.isEmpty
                   ? _buildEmptyState(context)
                   : RefreshIndicator(
                       color: accent,
@@ -327,7 +356,7 @@ class _MoviesScreenState extends State<MoviesScreen> {
                       },
                       child: GridView.builder(
                         controller: _scrollCtl,
-                        cacheExtent: 900,
+                        cacheExtent: isTv ? 240 : 650,
                         addAutomaticKeepAlives: false,
                         padding: const EdgeInsets.fromLTRB(
                           appPagePaddingHorizontal,
@@ -341,12 +370,13 @@ class _MoviesScreenState extends State<MoviesScreen> {
                           crossAxisSpacing: 10,
                           mainAxisSpacing: 14,
                         ),
-                        itemCount: _items.length + (_loadingMore ? columns : 0),
+                        itemCount:
+                            _visibleItems.length + (_loadingMore ? columns : 0),
                         itemBuilder: (context, index) {
-                          if (index >= _items.length) {
+                          if (index >= _visibleItems.length) {
                             return _buildShimmerItem(context);
                           }
-                          final item = _items[index];
+                          final item = _visibleItems[index];
                           return PosterCard(
                             key: ValueKey(item.id),
                             item: item,

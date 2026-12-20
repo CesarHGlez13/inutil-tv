@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'shared_http_pool.dart';
 
 import 'stream_validator.dart';
 
@@ -284,7 +285,11 @@ class SmartSkipService {
   }) async {
     await ensureLoaded();
     final jump = toSec - fromSec;
-    if (fromSec < 0 || fromSec > 210 || jump < 20 || jump > 150 || toSec > 320) {
+    if (fromSec < 0 ||
+        fromSec > 210 ||
+        jump < 20 ||
+        jump > 150 ||
+        toSec > 320) {
       return;
     }
     final normKey = _seriesNormKey(seriesKey);
@@ -295,9 +300,7 @@ class SmartSkipService {
     final learnedStart = prev == null
         ? fromSec.clamp(2.0, 120.0)
         : (prev.start * 0.4 + fromSec * 0.6).clamp(2.0, 120.0);
-    final learnedEnd = prev == null
-        ? toSec
-        : (prev.end * 0.4 + toSec * 0.6);
+    final learnedEnd = prev == null ? toSec : (prev.end * 0.4 + toSec * 0.6);
     if (learnedEnd <= learnedStart + 18) return;
 
     _learnedBySeries[normKey] = (start: learnedStart, end: learnedEnd);
@@ -342,19 +345,20 @@ class SmartSkipService {
     required double durationSec,
     http.Client? client,
   }) async {
-    final httpClient = client ?? http.Client();
-    final owns = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final malId = await _resolveMalId(title, httpClient);
       if (malId == null || malId <= 0) return const [];
 
-      final lenParam = durationSec > 60 ? '&episodeLength=${durationSec.round()}' : '&episodeLength=0';
+      final lenParam = durationSec > 60
+          ? '&episodeLength=${durationSec.round()}'
+          : '&episodeLength=0';
       final uri = Uri.parse(
         'https://api.aniskip.com/v2/skip-times/$malId/$episodeNumber?types=op&types=ed$lenParam',
       );
-      final res = await httpClient
-          .get(uri, headers: const {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 4));
+      final res = await httpClient.get(uri, headers: const {
+        'Accept': 'application/json'
+      }).timeout(const Duration(seconds: 4));
       if (res.statusCode != 200) return const [];
       final decoded = jsonDecode(res.body);
       if (decoded is! Map || decoded['found'] != true) return const [];
@@ -389,8 +393,6 @@ class SmartSkipService {
       return out;
     } catch (_) {
       return const [];
-    } finally {
-      if (owns) httpClient.close();
     }
   }
 
@@ -404,9 +406,9 @@ class SmartSkipService {
       final uri = Uri.parse(
         'https://api.jikan.moe/v4/anime?q=${Uri.encodeQueryComponent(clean)}&limit=3',
       );
-      final res = await httpClient
-          .get(uri, headers: const {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 4));
+      final res = await httpClient.get(uri, headers: const {
+        'Accept': 'application/json'
+      }).timeout(const Duration(seconds: 4));
       if (res.statusCode != 200) return null;
       final decoded = jsonDecode(res.body);
       final data = (decoded is Map ? decoded['data'] : null) as List?;
@@ -433,8 +435,14 @@ class SmartSkipService {
   static String _cleanAnimeQuery(String raw) {
     var s = raw
         .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
-        .replaceAll(RegExp(r'\b(temporada|season|parte|part)\s*\d+\b', caseSensitive: false), ' ')
-        .replaceAll(RegExp(r'\b(latino|sub\s*espa[nñ]ol|castellano|hd|1080p)\b', caseSensitive: false), ' ')
+        .replaceAll(
+            RegExp(r'\b(temporada|season|parte|part)\s*\d+\b',
+                caseSensitive: false),
+            ' ')
+        .replaceAll(
+            RegExp(r'\b(latino|sub\s*espa[nñ]ol|castellano|hd|1080p)\b',
+                caseSensitive: false),
+            ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (s.length > 60) s = s.substring(0, 60).trim();

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/app_info.dart';
 import 'remote_providers_config.dart';
+import 'shared_http_pool.dart';
 import 'tv_mode_service.dart';
 
 /// Evento ligero de diagnóstico/error (sin PII ni tokens).
@@ -147,8 +148,7 @@ class ErrorTelemetryService {
   }
 
   Future<bool> _postReport(TelemetryEvent ev) async {
-    final client = _testClient ?? http.Client();
-    final owns = _testClient == null;
+    final client = _testClient ?? SharedHttpPool.metadata.client;
     try {
       final uri = Uri.parse(
         '${RemoteProvidersConfig.instance.metaBaseUrl}/telemetry/error',
@@ -169,15 +169,17 @@ class ErrorTelemetryService {
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
       return false;
-    } finally {
-      if (owns) client.close();
     }
   }
 
   static String _sanitize(String raw, {required int maxLen}) {
     var s = raw
-        .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._-]+', caseSensitive: false), 'Bearer [REDACTED]')
-        .replaceAll(RegExp(r'(token|key|password|secret)=[^&\s]+', caseSensitive: false), r'$1=[REDACTED]')
+        .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._-]+', caseSensitive: false),
+            'Bearer [REDACTED]')
+        .replaceAll(
+            RegExp(r'(token|key|password|secret)=[^&\s]+',
+                caseSensitive: false),
+            r'$1=[REDACTED]')
         .replaceAll(RegExp(r'[\r\n]+'), ' | ')
         .trim();
     if (s.length > maxLen) s = '${s.substring(0, maxLen)}…';

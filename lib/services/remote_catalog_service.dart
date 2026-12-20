@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'shared_http_pool.dart';
 
 import '../models/models.dart';
 import 'remote_providers_config.dart';
@@ -238,8 +239,7 @@ class RemoteCatalogService {
     required bool force,
     http.Client? client,
   }) async {
-    final httpClient = client ?? http.Client();
-    final ownsClient = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final prefs = await SharedPreferences.getInstance();
       final lastTs = prefs.getInt(_kLiveFetchedAtKey) ?? 0;
@@ -263,7 +263,8 @@ class RemoteCatalogService {
       };
 
       final res = await httpClient
-          .get(Uri.parse('$_baseCatalogUrl/live_channels.json'), headers: headers)
+          .get(Uri.parse('$_baseCatalogUrl/live_channels.json'),
+              headers: headers)
           .timeout(const Duration(seconds: 12));
 
       if (res.statusCode == 304) {
@@ -304,8 +305,6 @@ class RemoteCatalogService {
     } catch (e) {
       debugPrint('[RemoteCatalogService] Refresh live omitido: $e');
       return null;
-    } finally {
-      if (ownsClient) httpClient.close();
     }
   }
 
@@ -337,8 +336,7 @@ class RemoteCatalogService {
     required bool force,
     http.Client? client,
   }) async {
-    final httpClient = client ?? http.Client();
-    final ownsClient = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final prefs = await SharedPreferences.getInstance();
       final lastTs = prefs.getInt(_kVodFetchedAtKey) ?? 0;
@@ -397,8 +395,6 @@ class RemoteCatalogService {
       );
     } catch (e) {
       debugPrint('[RemoteCatalogService] Refresh vod_health omitido: $e');
-    } finally {
-      if (ownsClient) httpClient.close();
     }
   }
 
@@ -495,7 +491,8 @@ class RemoteCatalogService {
     }
     // Si ya trae JWT firmado o es playout/v2 gestionado, respetar la URL intacta
     final qp = Map<String, String>.from(uri.queryParameters);
-    if (qp.containsKey('jwt') || uri.host.toLowerCase().contains('ipv4.pluto.tv')) {
+    if (qp.containsKey('jwt') ||
+        uri.host.toLowerCase().contains('ipv4.pluto.tv')) {
       return url;
     }
     if (!qp.containsKey('sid') && !qp.containsKey('deviceId')) {
@@ -503,10 +500,17 @@ class RemoteCatalogService {
     }
     final now = DateTime.now().microsecondsSinceEpoch;
     String pseudoUuid(int salt) {
-      final h = (now ^ (salt * 2654435761)).toUnsigned(64).toRadixString(16).padLeft(16, '0');
-      final h2 = ((now * 31) ^ (salt * 1103515245)).toUnsigned(64).toRadixString(16).padLeft(16, '0');
+      final h = (now ^ (salt * 2654435761))
+          .toUnsigned(64)
+          .toRadixString(16)
+          .padLeft(16, '0');
+      final h2 = ((now * 31) ^ (salt * 1103515245))
+          .toUnsigned(64)
+          .toRadixString(16)
+          .padLeft(16, '0');
       return '${h.substring(0, 8)}-${h.substring(8, 12)}-4${h.substring(13, 16)}-a${h2.substring(1, 4)}-${h2.substring(4, 16)}';
     }
+
     qp['sid'] = pseudoUuid(17);
     qp['deviceId'] = pseudoUuid(53);
     return uri.replace(queryParameters: qp).toString();

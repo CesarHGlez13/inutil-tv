@@ -260,7 +260,8 @@ class InutilVpnTunnel extends ChangeNotifier {
     );
     if (parsed == null || closed) {
       if (!closed) {
-        _tryWrite(client, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        _tryWrite(
+            client, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
       }
       closeBoth();
       return;
@@ -425,7 +426,8 @@ class InutilVpnTunnel extends ChangeNotifier {
       },
       onDone: () {
         if (!ackCompleter.isCompleted) {
-          ackCompleter.completeError(const SocketException('Túnel cerrado antes de ACK'));
+          ackCompleter.completeError(
+              const SocketException('Túnel cerrado antes de ACK'));
         }
         if (!outCtrl.isClosed) {
           outCtrl.close();
@@ -504,9 +506,10 @@ class InutilVpnTunnel extends ChangeNotifier {
       return current;
     }
     // Deduplicar refrescos concurrentes si varias peticiones abren al tiempo.
-    _refreshingToken ??= auth.ensureFreshIdToken(force: forceRefresh).whenComplete(
-      () => _refreshingToken = null,
-    );
+    _refreshingToken ??=
+        auth.ensureFreshIdToken(force: forceRefresh).whenComplete(
+              () => _refreshingToken = null,
+            );
     await _refreshingToken;
     return auth.currentUser?.idToken;
   }
@@ -516,8 +519,8 @@ class InutilVpnTunnel extends ChangeNotifier {
       final parts = jwt.split('.');
       if (parts.length != 3) return true;
       final normalized = base64Url.normalize(parts[1]);
-      final payload =
-          jsonDecode(utf8.decode(base64Url.decode(normalized))) as Map<String, dynamic>;
+      final payload = jsonDecode(utf8.decode(base64Url.decode(normalized)))
+          as Map<String, dynamic>;
       final exp = (payload['exp'] as num?)?.toInt() ?? 0;
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       return exp <= now + 45;

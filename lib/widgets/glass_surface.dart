@@ -56,10 +56,12 @@ class GlassSurface extends StatefulWidget {
   final Color? colorOverride;
   final Color? borderOverride;
   final bool forceGlass;
+
   /// Permite que el contenido (ej. la gota refractiva 1.22× de la barra de
   /// navegación) sobresalga sobre la cápsula sin recortar el efecto óptico,
   /// igual que `LiquidGlassSurface(allowContentOverflow: true)` en Inutix Music.
   final bool allowContentOverflow;
+
   /// Intensidad óptica y opacidad de material estilo Inutix Music
   /// (`chromeIntensity = 1.16`, `chromeOpacity = 0.68`).
   final double intensity;
@@ -224,9 +226,8 @@ class _GlassSurfaceState extends State<GlassSurface> {
     final isTv = TvModeService.of(context);
     final mode = AppColors.surfaceBackgroundModeFor(context);
     final accent = AppColors.accentSeedFor(context);
-    final visualBase = isDark
-        ? AppColors.visualThemeFor(context).surfaceDark
-        : Colors.white;
+    final visualBase =
+        isDark ? AppColors.visualThemeFor(context).surfaceDark : Colors.white;
 
     // En TV Box evitamos BackdropFilter/shader para garantizar fluidez total.
     final useBlur = !isTv && (widget.forceGlass || mode.usesBackdrop);
@@ -300,9 +301,8 @@ class _GlassSurfaceState extends State<GlassSurface> {
                       Colors.transparent,
                       Colors.black.withValues(alpha: isDark ? 0.14 : 0.03),
                     ],
-              stops: widget.useMusicOptics
-                  ? const [0.0, 0.34, 0.74, 1.0]
-                  : null,
+              stops:
+                  widget.useMusicOptics ? const [0.0, 0.34, 0.74, 1.0] : null,
             )
           : null,
       boxShadow: widget.allowContentOverflow
@@ -383,9 +383,8 @@ class _GlassSurfaceState extends State<GlassSurface> {
         borderRadius: widget.borderRadius,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final size = constraints.biggest.isFinite
-                ? constraints.biggest
-                : Size.zero;
+            final size =
+                constraints.biggest.isFinite ? constraints.biggest : Size.zero;
             return BackdropFilter(
               filter: _buildFilter(context, size, useRefraction),
               child: box,

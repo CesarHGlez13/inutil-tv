@@ -1,12 +1,12 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_info.dart';
 import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
+import 'shared_http_pool.dart';
 
 enum InutilPopupKind {
   support,
@@ -33,8 +33,7 @@ class InutilPopupCampaign {
     required this.primaryCta,
     required this.secondaryCta,
     required this.actionUrl,
-    this.footnote =
-        '100 % voluntario · Sin suscripciones · Directo al creador',
+    this.footnote = '100 % voluntario · Sin suscripciones · Directo al creador',
   });
 
   final String id;
@@ -200,13 +199,15 @@ class InutilPromoPopupService {
 
   Future<InutilPopupCampaign?> _fetchDocCampaign(String docPath) async {
     try {
-      final response = await InutilFirestoreService.instance
-          .sendWithRelayFallback(
+      final response =
+          await InutilFirestoreService.instance.sendWithRelayFallback(
         label: 'GET $docPath',
         urlBuilder: () => Uri.parse(
           '${FirebaseConfig.firestoreBaseUrl}/$docPath?${FirebaseConfig.keyParam}',
         ),
-        send: (uri) => http.get(uri).timeout(const Duration(seconds: 4)),
+        send: (uri) => SharedHttpPool.metadata.client
+            .get(uri)
+            .timeout(const Duration(seconds: 4)),
       );
       if (response.statusCode != 200) return null;
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));

@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/play_target.dart';
+import '../services/adult_content_filter.dart';
 import '../services/profile_service.dart';
 import '../services/remote_catalog_service.dart';
 import '../services/series_health_service.dart';
 import '../services/stream_validator.dart';
+import '../services/tmdb_enrichment_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../services/tv_taste_profile_service.dart';
@@ -25,8 +27,82 @@ import '../widgets/vod_detail_modal.dart';
 import 'player_screen.dart';
 
 /// Búsqueda global unificada de InútilTV v3.0 (Cine, Series, Anime y TV en Vivo).
+/// Normalización sin tildes + coincidencia tolerante a 1 error tipográfico
+/// (Levenshtein ≤ 1 en palabras de ≥ 4 letras, estilo Netflix) con costo 0 MB.
+bool fuzzyMatchesSearch(String text, String rawQuery) {
+  final normText = _foldAccentsLower(text);
+  final normQuery = _foldAccentsLower(rawQuery).trim();
+  if (normQuery.isEmpty) return true;
+  if (normText.contains(normQuery)) return true;
+
+  final qTokens =
+      normQuery.split(RegExp(r'\s+')).where((t) => t.length >= 2).toList();
+  if (qTokens.isEmpty) return false;
+  final tWords =
+      normText.split(RegExp(r'[^a-z0-9]+')).where((w) => w.isNotEmpty).toList();
+
+  for (final qt in qTokens) {
+    if (normText.contains(qt)) continue;
+    if (qt.length < 4) return false;
+    final matched = tWords.any((w) {
+      if ((w.length - qt.length).abs() > 1) return false;
+      return _levenshteinAtMostOne(w, qt);
+    });
+    if (!matched) return false;
+  }
+  return true;
+}
+
+String _foldAccentsLower(String input) {
+  return input
+      .toLowerCase()
+      .replaceAll('á', 'a')
+      .replaceAll('é', 'e')
+      .replaceAll('í', 'i')
+      .replaceAll('ó', 'o')
+      .replaceAll('ú', 'u')
+      .replaceAll('ü', 'u')
+      .replaceAll('ñ', 'n');
+}
+
+bool _levenshteinAtMostOne(String a, String b) {
+  if (a == b) return true;
+  final la = a.length;
+  final lb = b.length;
+  if ((la - lb).abs() > 1) return false;
+  var i = 0;
+  var j = 0;
+  var edits = 0;
+  while (i < la && j < lb) {
+    if (a.codeUnitAt(i) == b.codeUnitAt(j)) {
+      i++;
+      j++;
+      continue;
+    }
+    edits++;
+    if (edits > 1) return false;
+    if (la > lb) {
+      i++;
+    } else if (lb > la) {
+      j++;
+    } else {
+      i++;
+      j++;
+    }
+  }
+  if (i < la || j < lb) edits++;
+  return edits <= 1;
+}
+
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  final String? initialQuery;
+  final String? initialFilter;
+
+  const SearchScreen({
+    super.key,
+    this.initialQuery,
+    this.initialFilter,
+  });
 
   /// Inyecta texto en el buscador activo desde el control remoto del celular.
   static void injectText(String text) => _SearchScreenState.injectText(text);
@@ -104,6 +180,9 @@ class _SearchScreenState extends State<SearchScreen> {
   Timer? _debounce;
 
   String _selectedFilter = 'Todos';
+  String _audioFilter = 'Todos'; // 'Todos' | 'Latino' | 'Sub'
+  bool _onlyAiring = false;
+  String _sortMode = 'Relevancia'; // 'Relevancia' | 'Recientes' | 'Rating'
   _BrowseCategory? _activeCategory;
   final Map<String, String> _categoryArtwork = {};
   static const List<String> _filters = [
@@ -222,8 +301,8 @@ class _SearchScreenState extends State<SearchScreen> {
     for (final cat in _browseCategories) {
       if (_categoryArtwork.containsKey(cat.id)) continue;
       if (cat.channelGroup != null) {
-        final matchCh = _allChannels.where((c) =>
-            c.group == cat.channelGroup && c.logo.startsWith('http'));
+        final matchCh = _allChannels.where(
+            (c) => c.group == cat.channelGroup && c.logo.startsWith('http'));
         if (matchCh.isNotEmpty) {
           _categoryArtwork[cat.id] = matchCh.first.logo;
         }
@@ -273,7 +352,9 @@ class _SearchScreenState extends State<SearchScreen> {
       _scrollController.jumpTo(0);
     }
 
+    final token = ++_requestToken;
     if (cat.channelGroup != null) {
+      _searchingNotifier.value = false;
       final grp = cat.channelGroup!.toLowerCase();
       final sports = _allChannels
           .where((c) => c.group.toLowerCase().contains(grp))
@@ -283,6 +364,7 @@ class _SearchScreenState extends State<SearchScreen> {
         _activeCategory = cat;
         _selectedFilter = 'Canales TV';
         _matchedChannels = sports;
+        _matchedVod = [];
         _loadingMore = false;
         _catMovieHasMore = false;
         _catSeriesHasMore = false;
@@ -291,7 +373,6 @@ class _SearchScreenState extends State<SearchScreen> {
       return;
     }
 
-    final token = ++_requestToken;
     _searchingNotifier.value = true;
     _catSeenIds.clear();
     setState(() {
@@ -423,12 +504,15 @@ class _SearchScreenState extends State<SearchScreen> {
       }
     }
 
-    final cleanNew = SeriesHealthService.instance.filterAndRankItems(interleaved);
+    final cleanNew =
+        SeriesHealthService.instance.filterAndRankItems(interleaved);
     _searchingNotifier.value = false;
     setState(() {
       _loadingMore = false;
       _matchedVod = initial ? cleanNew : [..._matchedVod, ...cleanNew];
-      if (initial && cleanNew.isNotEmpty && cleanNew.first.poster.startsWith('http')) {
+      if (initial &&
+          cleanNew.isNotEmpty &&
+          cleanNew.first.poster.startsWith('http')) {
         _categoryArtwork[cat.id] = cleanNew.first.poster;
       }
     });
@@ -445,94 +529,102 @@ class _SearchScreenState extends State<SearchScreen> {
     if (!wantMovies && !wantSeries && !wantAnime) return;
 
     setState(() => _loadingMore = true);
-    final nextM = _trendMoviePage + 1;
-    final nextS = _trendSeriesPage + 1;
-    final nextA = _trendAnimePage + 1;
+    try {
+      final nextM = _trendMoviePage + 1;
+      final nextS = _trendSeriesPage + 1;
+      final nextA = _trendAnimePage + 1;
 
-    final results = await Future.wait<List<VodItem>>([
-      if (wantMovies)
-        _catalog
-            .getMovies(
-              page: nextM,
-              genre: _trendMovieFallbackGeneral ? null : 'tendencias',
-            )
-            .catchError((_) => <VodItem>[])
-      else
-        Future.value(const <VodItem>[]),
-      if (wantSeries)
-        _catalog
-            .getSeries(page: nextS, category: 'populares')
-            .catchError((_) => <VodItem>[])
-      else
-        Future.value(const <VodItem>[]),
-      if (wantAnime)
-        _catalog.getAnime(page: nextA).catchError((_) => <VodItem>[])
-      else
-        Future.value(const <VodItem>[]),
-    ]);
+      final results = await Future.wait<List<VodItem>>([
+        if (wantMovies)
+          _catalog
+              .getMovies(
+                page: nextM,
+                genre: _trendMovieFallbackGeneral ? null : 'tendencias',
+              )
+              .catchError((_) => <VodItem>[])
+        else
+          Future.value(const <VodItem>[]),
+        if (wantSeries)
+          _catalog
+              .getSeries(page: nextS, category: 'populares')
+              .catchError((_) => <VodItem>[])
+        else
+          Future.value(const <VodItem>[]),
+        if (wantAnime)
+          _catalog.getAnime(page: nextA).catchError((_) => <VodItem>[])
+        else
+          Future.value(const <VodItem>[]),
+      ]);
 
-    if (!mounted || token != _requestToken) return;
-
-    var mRaw = results[0];
-    if (wantMovies && mRaw.isEmpty && !_trendMovieFallbackGeneral) {
-      // Si terminó tendencias, continuar con el catálogo general de películas
-      _trendMovieFallbackGeneral = true;
-      _trendMoviePage = 0;
-      mRaw = await _catalog.getMovies(page: 1).catchError((_) => <VodItem>[]);
       if (!mounted || token != _requestToken) return;
-    }
 
-    final seenM = _trendingMovies.map((e) => e.id).toSet();
-    final newM = SeriesHealthService.instance
-        .filterAndRankItems(mRaw)
-        .where((e) => seenM.add(e.id))
-        .toList();
-    final seenS = _trendingSeries.map((e) => e.id).toSet();
-    final newS = SeriesHealthService.instance
-        .filterAndRankItems(results[1])
-        .where((e) => seenS.add(e.id))
-        .toList();
-    final seenA = _trendingAnime.map((e) => e.id).toSet();
-    final newA = SeriesHealthService.instance
-        .filterAndRankItems(results[2])
-        .where((e) => seenA.add(e.id))
-        .toList();
+      var mRaw = results[0];
+      if (wantMovies && mRaw.isEmpty && !_trendMovieFallbackGeneral) {
+        // Si terminó tendencias, continuar con el catálogo general de películas
+        _trendMovieFallbackGeneral = true;
+        _trendMoviePage = 0;
+        mRaw = await _catalog.getMovies(page: 1).catchError((_) => <VodItem>[]);
+        if (!mounted || token != _requestToken) return;
+      }
 
-    if (wantMovies) {
-      if (newM.isEmpty) {
-        _trendMovieHasMore = false;
-      } else {
-        _trendMoviePage = _trendMoviePage + 1;
-      }
-    }
-    if (wantSeries) {
-      if (newS.isEmpty) {
-        _trendSeriesHasMore = false;
-      } else {
-        _trendSeriesPage = nextS;
-      }
-    }
-    if (wantAnime) {
-      if (newA.isEmpty) {
-        _trendAnimeHasMore = false;
-      } else {
-        _trendAnimePage = nextA;
-      }
-    }
+      final seenM = _trendingMovies.map((e) => e.id).toSet();
+      final newM = SeriesHealthService.instance
+          .filterAndRankItems(mRaw)
+          .where((e) => seenM.add(e.id))
+          .toList();
+      final seenS = _trendingSeries.map((e) => e.id).toSet();
+      final newS = SeriesHealthService.instance
+          .filterAndRankItems(results[1])
+          .where((e) => seenS.add(e.id))
+          .toList();
+      final seenA = _trendingAnime.map((e) => e.id).toSet();
+      final newA = SeriesHealthService.instance
+          .filterAndRankItems(results[2])
+          .where((e) => seenA.add(e.id))
+          .toList();
 
-    setState(() {
-      _loadingMore = false;
-      if (newM.isNotEmpty) _trendingMovies = [..._trendingMovies, ...newM];
-      if (newS.isNotEmpty) _trendingSeries = [..._trendingSeries, ...newS];
-      if (newA.isNotEmpty) _trendingAnime = [..._trendingAnime, ...newA];
-      if (_activeQuery.isEmpty && _activeCategory == null) {
-        _matchedVod = _buildInterleavedTrending();
+      if (wantMovies) {
+        if (newM.isEmpty) {
+          _trendMovieHasMore = false;
+        } else {
+          _trendMoviePage = _trendMoviePage + 1;
+        }
       }
-    });
+      if (wantSeries) {
+        if (newS.isEmpty) {
+          _trendSeriesHasMore = false;
+        } else {
+          _trendSeriesPage = nextS;
+        }
+      }
+      if (wantAnime) {
+        if (newA.isEmpty) {
+          _trendAnimeHasMore = false;
+        } else {
+          _trendAnimePage = nextA;
+        }
+      }
+
+      setState(() {
+        _loadingMore = false;
+        if (newM.isNotEmpty) _trendingMovies = [..._trendingMovies, ...newM];
+        if (newS.isNotEmpty) _trendingSeries = [..._trendingSeries, ...newS];
+        if (newA.isNotEmpty) _trendingAnime = [..._trendingAnime, ...newA];
+        if (_activeQuery.isEmpty && _activeCategory == null) {
+          _matchedVod = _buildInterleavedTrending();
+        }
+      });
+    } finally {
+      if (mounted && _loadingMore && token == _requestToken) {
+        setState(() => _loadingMore = false);
+      }
+    }
   }
 
   bool get _canLoadMoreForCurrentView {
-    if (_bootstrapping || _searchingNotifier.value || _selectedFilter == 'Canales TV') {
+    if (_bootstrapping ||
+        _searchingNotifier.value ||
+        _selectedFilter == 'Canales TV') {
       return false;
     }
     if (_activeQuery.isNotEmpty) return false;
@@ -619,10 +711,11 @@ class _SearchScreenState extends State<SearchScreen> {
     } else {
       switch (_selectedFilter) {
         case 'Películas':
-          items = _matchedVod.where((it) => !it.isSeries && !it.isAnime).toList();
+          items = _matchedVod.where((it) => !it.isSeries).toList();
           break;
         case 'Series':
-          items = _matchedVod.where((it) => it.isSeries && !it.isAnime).toList();
+          items =
+              _matchedVod.where((it) => it.isSeries && !it.isAnime).toList();
           break;
         case 'Anime':
           items = _matchedVod.where((it) => it.isAnime).toList();
@@ -634,10 +727,52 @@ class _SearchScreenState extends State<SearchScreen> {
           break;
       }
     }
-    if (ProfileService.instance.isKidsMode) {
-      return items.where(ProfileService.instance.isVodAllowed).toList();
+    // Modo Niños: solo se oculta lo marcado adulto por la BD.
+    var out = ProfileService.instance.isKidsMode
+        ? items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
+        : List<VodItem>.of(items);
+
+    // Filtros avanzados combinables (Audio, En emisión, Orden)
+    if (_audioFilter == 'Latino') {
+      out = out.where((it) {
+        final g = it.genre.toLowerCase();
+        final t = it.title.toLowerCase();
+        return g.contains('latino') ||
+            t.contains('latino') ||
+            it.provider == 'pelisflix' ||
+            it.provider == 'cuevana' ||
+            it.provider == 'verhdlink' ||
+            it.provider == 'latino_series';
+      }).toList();
+    } else if (_audioFilter == 'Sub') {
+      out = out.where((it) {
+        final g = it.genre.toLowerCase();
+        return g.contains('sub') ||
+            it.provider == 'jkanime' ||
+            it.provider == 'tioanime' ||
+            it.isAnime;
+      }).toList();
     }
-    return items;
+
+    if (_onlyAiring) {
+      out = out.where((it) => it.isAiring).toList();
+    }
+
+    if (_sortMode == 'Recientes') {
+      int parseYear(String y) {
+        final m = RegExp(r'(19|20)\d{2}').firstMatch(y);
+        return m != null ? (int.tryParse(m.group(0)!) ?? 0) : 0;
+      }
+
+      out.sort((a, b) => parseYear(b.year).compareTo(parseYear(a.year)));
+    } else if (_sortMode == 'Rating') {
+      double parseRating(String r) =>
+          double.tryParse(r.replaceAll(',', '.').trim()) ?? 0.0;
+      out.sort(
+          (a, b) => parseRating(b.rating).compareTo(parseRating(a.rating)));
+    }
+
+    return out;
   }
 
   List<Channel> get _filteredChannels {
@@ -660,6 +795,13 @@ class _SearchScreenState extends State<SearchScreen> {
     return list;
   }
 
+  List<_BrowseCategory> get _visibleBrowseCategories =>
+      ProfileService.instance.isKidsMode
+          ? _browseCategories
+              .where((c) => ProfileService.instance.isGenreChipAllowed(c.label))
+              .toList()
+          : _browseCategories;
+
   void _onProfileChanged() {
     if (mounted) setState(() {});
   }
@@ -668,14 +810,30 @@ class _SearchScreenState extends State<SearchScreen> {
   void initState() {
     super.initState();
     ProfileService.instance.addListener(_onProfileChanged);
+    AdultContentFilter.instance.addListener(_onProfileChanged);
     _scrollController.addListener(_onScroll);
-    _bootstrap();
+    if (widget.initialFilter != null &&
+        _filters.contains(widget.initialFilter)) {
+      _selectedFilter = widget.initialFilter!;
+    }
+    final initQ = widget.initialQuery?.trim() ?? '';
+    if (initQ.isNotEmpty) {
+      _controller.text = initQ;
+      _hasText.value = true;
+      _bootstrapping = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _runSearchNow(initQ);
+      });
+    } else {
+      _bootstrap();
+    }
     _SearchScreenState._activeInstance = this;
   }
 
   @override
   void dispose() {
     ProfileService.instance.removeListener(_onProfileChanged);
+    AdultContentFilter.instance.removeListener(_onProfileChanged);
     _debounce?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -826,16 +984,107 @@ class _SearchScreenState extends State<SearchScreen> {
     _activeCategory = null;
     _loadingMore = false;
     _searchingNotifier.value = true;
-    final lower = q.toLowerCase();
+    final profile = ProfileService.instance;
     final matchedCh = _allChannels
         .where((c) =>
-            c.name.toLowerCase().contains(lower) ||
-            c.group.toLowerCase().contains(lower))
+            profile.isChannelAllowed(c) &&
+            (fuzzyMatchesSearch(c.name, q) || fuzzyMatchesSearch(c.group, q)))
         .take(120)
         .toList();
 
-    final vodResults = SeriesHealthService.instance
-        .filterAndRankItems(await _catalog.search(q));
+    // Búsqueda instantánea local (0 ms, tolerante a acentos y errores
+    // tipográficos) para pintar resultados al vuelo mientras los scrapers
+    // remotos terminan de responder.
+    List<VodItem> computeLocalFuzzyHits() {
+      if (q.length < 2) return const <VodItem>[];
+      final pool = <VodItem>[
+        ..._trendingMovies,
+        ..._trendingSeries,
+        ..._trendingAnime,
+        ..._catalog.cachedAllVod,
+        ..._xuper.getLiveMovies(),
+        ..._xuper.getSeries(),
+        ..._xuper.getAnime(),
+        for (final rail in XuperService().getVodCategories().values) ...rail,
+      ];
+      final seen = <String>{};
+      final hits = <VodItem>[];
+      for (final it in pool) {
+        if (!seen.add(it.id)) continue;
+        if (profile.isKidsMode && ProfileService.isExplicitAdult(it)) continue;
+        if (fuzzyMatchesSearch('${it.title} ${it.genre}', q)) {
+          hits.add(it);
+        }
+      }
+      return hits.isEmpty
+          ? const <VodItem>[]
+          : SeriesHealthService.instance.filterAndRankItems(
+              VodCatalogService.filterAndRankSearchResults(hits, q),
+              preserveOrder: true,
+            );
+    }
+
+    final localInstantHits = computeLocalFuzzyHits();
+    if (mounted && (localInstantHits.isNotEmpty || matchedCh.isNotEmpty)) {
+      _activeQuery = q;
+      setState(() {
+        _matchedChannels = matchedCh;
+        _matchedVod = localInstantHits;
+      });
+    }
+
+    var vodResults = SeriesHealthService.instance
+        .filterAndRankItems(
+          await _catalog.search(q),
+          preserveOrder: true,
+        )
+        .where((v) => !profile.isKidsMode || !ProfileService.isExplicitAdult(v))
+        .toList();
+    // Rescate tolerante a errores tipográficos si el buscador remoto devolvió
+    // vacío o no incluyó algún título ya cargado en caché local.
+    if (vodResults.isEmpty && localInstantHits.isNotEmpty) {
+      vodResults = localInstantHits;
+    } else if (localInstantHits.isNotEmpty) {
+      final seenKeys =
+          vodResults.map(VodCatalogService.canonicalShowKey).toSet();
+      for (final hit in localInstantHits) {
+        if (seenKeys.add(VodCatalogService.canonicalShowKey(hit))) {
+          vodResults.add(hit);
+        }
+      }
+    }
+    // Rescate editorial por Actor / Director / Estudio (TMDB): si el usuario
+    // tocó un chip de Reparto o Estudio (ej. "MAPPA", "Studio Ghibli",
+    // "Denis Villeneuve") y los scrapers de títulos devolvieron <2 resultados,
+    // traducimos el nombre a sus títulos reales y los buscamos en el catálogo.
+    if (vodResults.length < 2 && q.length >= 3) {
+      final creditTitles = await TmdbEnrichmentService.instance
+          .resolveTitlesForPersonOrStudio(q, limit: 3);
+      if (!mounted || token != _requestToken) return;
+      if (creditTitles.isNotEmpty) {
+        final extraBatches = await Future.wait(
+          creditTitles.map(
+            (t) => _catalog.search(t).catchError((_) => <VodItem>[]),
+          ),
+        );
+        if (!mounted || token != _requestToken) return;
+        final seenKeys =
+            vodResults.map(VodCatalogService.canonicalShowKey).toSet();
+        for (final batch in extraBatches) {
+          final filtered = SeriesHealthService.instance
+              .filterAndRankItems(batch, preserveOrder: true)
+              .where(
+                (v) =>
+                    !profile.isKidsMode || !ProfileService.isExplicitAdult(v),
+              );
+          for (final item in filtered.take(4)) {
+            if (seenKeys.add(VodCatalogService.canonicalShowKey(item))) {
+              vodResults.add(item);
+            }
+          }
+        }
+      }
+    }
     if (!mounted || token != _requestToken) return;
 
     _activeQuery = q;
@@ -870,7 +1119,20 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _showDetails(VodItem item) {
-    VodDetailModal.show(context, item);
+    final pool = <VodItem>[
+      ..._matchedVod,
+      ..._trendingMovies,
+      ..._trendingSeries,
+      ..._trendingAnime,
+      ..._catalog.cachedAllVod,
+    ];
+    final similar = VodCatalogService.findSimilarItems(item, pool, limit: 8);
+    VodDetailModal.show(
+      context,
+      item,
+      recommendations: similar,
+      onSelectSimilar: _showDetails,
+    );
   }
 
   void _playChannel(Channel ch) {
@@ -1122,7 +1384,8 @@ class _SearchScreenState extends State<SearchScreen> {
                           _matchedChannels = _allChannels.take(12).toList();
                         }
                       });
-                      if (_filteredVod.length < 18 && _canLoadMoreForCurrentView) {
+                      if (_filteredVod.length < 18 &&
+                          _canLoadMoreForCurrentView) {
                         unawaited(_loadMore());
                       }
                     },
@@ -1155,6 +1418,98 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
           ),
+          // Barra compacta de filtros combinables (Audio, En emisión, Orden)
+          if (_selectedFilter != 'Canales TV')
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: appPagePaddingHorizontal,
+                    vertical: 3,
+                  ),
+                  children: [
+                    _buildCompactToggleChip(
+                      context,
+                      key: const ValueKey('search-filter-audio'),
+                      icon: Icons.translate_rounded,
+                      label: _audioFilter == 'Todos'
+                          ? 'Audio: Todos'
+                          : 'Audio: $_audioFilter',
+                      active: _audioFilter != 'Todos',
+                      accent: accent,
+                      surface: surface,
+                      border: border,
+                      subColor: subColor,
+                      onTap: () {
+                        setState(() {
+                          _audioFilter = _audioFilter == 'Todos'
+                              ? 'Latino'
+                              : (_audioFilter == 'Latino' ? 'Sub' : 'Todos');
+                        });
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _buildCompactToggleChip(
+                      context,
+                      key: const ValueKey('search-filter-airing'),
+                      icon: Icons.podcasts_rounded,
+                      label: 'En emisión',
+                      active: _onlyAiring,
+                      accent: const Color(0xFF10B981),
+                      surface: surface,
+                      border: border,
+                      subColor: subColor,
+                      onTap: () => setState(() => _onlyAiring = !_onlyAiring),
+                    ),
+                    const SizedBox(width: 8),
+                    _buildCompactToggleChip(
+                      context,
+                      key: const ValueKey('search-filter-sort'),
+                      icon: Icons.sort_rounded,
+                      label: 'Orden: $_sortMode',
+                      active: _sortMode != 'Relevancia',
+                      accent: accent,
+                      surface: surface,
+                      border: border,
+                      subColor: subColor,
+                      onTap: () {
+                        setState(() {
+                          _sortMode = _sortMode == 'Relevancia'
+                              ? 'Recientes'
+                              : (_sortMode == 'Recientes'
+                                  ? 'Rating'
+                                  : 'Relevancia');
+                        });
+                      },
+                    ),
+                    if (_audioFilter != 'Todos' ||
+                        _onlyAiring ||
+                        _sortMode != 'Relevancia') ...[
+                      const SizedBox(width: 8),
+                      _buildCompactToggleChip(
+                        context,
+                        icon: Icons.close_rounded,
+                        label: 'Limpiar',
+                        active: false,
+                        accent: accent,
+                        surface: surface,
+                        border: border,
+                        subColor: subColor,
+                        onTap: () {
+                          setState(() {
+                            _audioFilter = 'Todos';
+                            _onlyAiring = false;
+                            _sortMode = 'Relevancia';
+                          });
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
           if (_activeCategory != null)
             SliverToBoxAdapter(
               child: Padding(
@@ -1175,10 +1530,13 @@ class _SearchScreenState extends State<SearchScreen> {
                           vertical: 6,
                         ),
                         decoration: BoxDecoration(
-                          color: _activeCategory!.start.withValues(alpha: 0.24),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? _activeCategory!.start.withValues(alpha: 0.24)
+                              : _activeCategory!.start.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(18),
                           border: Border.all(
-                            color: _activeCategory!.start.withValues(alpha: 0.65),
+                            color:
+                                _activeCategory!.start.withValues(alpha: 0.65),
                             width: 0.9,
                           ),
                         ),
@@ -1188,22 +1546,32 @@ class _SearchScreenState extends State<SearchScreen> {
                             Icon(
                               _activeCategory!.icon,
                               size: 15,
-                              color: Colors.white,
+                              color: Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? Colors.white
+                                  : _activeCategory!.end,
                             ),
                             const SizedBox(width: 6),
                             Text(
                               _activeCategory!.label,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: Theme.of(context).brightness ==
+                                        Brightness.dark
+                                    ? Colors.white
+                                    : _activeCategory!.end,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
                             const SizedBox(width: 6),
-                            const Icon(
+                            Icon(
                               Icons.close_rounded,
                               size: 15,
-                              color: Colors.white70,
+                              color: Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? Colors.white70
+                                  : _activeCategory!.end
+                                      .withValues(alpha: 0.72),
                             ),
                           ],
                         ),
@@ -1241,9 +1609,9 @@ class _SearchScreenState extends State<SearchScreen> {
                   crossAxisSpacing: 10,
                   mainAxisSpacing: 10,
                 ),
-                itemCount: _browseCategories.length,
+                itemCount: _visibleBrowseCategories.length,
                 itemBuilder: (context, idx) {
-                  final cat = _browseCategories[idx];
+                  final cat = _visibleBrowseCategories[idx];
                   final radius = AppColors.cardRadiusFor(context);
                   final artUrl = _categoryArtwork[cat.id];
                   return TvFocusable(
@@ -1335,7 +1703,8 @@ class _SearchScreenState extends State<SearchScreen> {
                                     width: 30,
                                     height: 30,
                                     decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.28),
+                                      color:
+                                          Colors.black.withValues(alpha: 0.28),
                                       borderRadius: BorderRadius.circular(9),
                                       border: Border.all(
                                         color:
@@ -1650,7 +2019,8 @@ class _SearchScreenState extends State<SearchScreen> {
                   child: Center(
                     child: Column(
                       children: [
-                        InutilIcon(InutilGlyph.search, size: 42, color: subColor),
+                        InutilIcon(InutilGlyph.search,
+                            size: 42, color: subColor),
                         const SizedBox(height: 12),
                         Text(
                           _activeQuery.isEmpty
@@ -1730,6 +2100,59 @@ class _SearchScreenState extends State<SearchScreen> {
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 24)),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCompactToggleChip(
+    BuildContext context, {
+    Key? key,
+    required IconData icon,
+    required String label,
+    required bool active,
+    required Color accent,
+    required Color surface,
+    required Color border,
+    required Color subColor,
+    required VoidCallback onTap,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = active ? (isDark ? Colors.white : accent) : subColor;
+    return TvFocusable(
+      key: key,
+      onTap: () {
+        if (!TvModeService.instance.isTv) {
+          HapticFeedback.selectionClick();
+        }
+        onTap();
+      },
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.18) : surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: active ? accent.withValues(alpha: 0.72) : border,
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: fg),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                color: fg,
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

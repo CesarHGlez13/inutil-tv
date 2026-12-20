@@ -1,5 +1,70 @@
 # Changelog — Inutix TV
 
+## 3.3.88 — 2026-12-20
+- **Películas y continuidad de la saga:** en la ficha de series y anime ahora ves las películas y especiales en orden recomendado (como *Antes de T1* o *Después de T1*), con aviso al final de cada temporada, marca automática `✓ Vista` y acceso directo a la serie principal desde cualquier película.
+- **Vista previa en miniatura al adelantar:** al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando al segundo preciso sin reinicios al soltar.
+- **Idioma original con subtítulos en español y nuevo panel de Audio:** cambia al instante entre Español Latino e idioma original sin perder tu minuto, ahora con nombres claros de idioma, calidad de audio y búsqueda directa de subtítulos.
+- **Tráilers integrados, Calendario de Anime y más formas de descubrir:** reproduce tráilers oficiales en HD sin salir de la app, consulta qué animes estrenan capítulo cada día, explora el Top 10, toca cualquier actor o estudio para ver sus obras y filtra búsquedas por idioma o emisión.
+- **Perfil Niños más seguro y fluido:** bloquea contenido para adultos y terror sin vaciar el catálogo infantil, con navegación rápida y sin tirones.
+- **Temporadas, episodios y búsqueda siempre en orden:** capítulos organizados de principio a fin sin títulos duplicados, mayor estabilidad al reproducir episodios recientes y lectura más limpia en fichas de series y anime.
+
+## 3.3.87 — 2026-12-20
+- **Películas y continuidad de la saga en la ficha (móvil y Smart TV):** ahora al abrir una serie o anime aparece la nueva sección **«Películas y continuidad de la saga»** justo arriba de *Títulos Similares*, ordenada cronológicamente con etiquetas claras de dónde encaja cada película (como *Precuela · Ver antes de T1*, *Canon · Después de T1*, *Canon · Después de T4* o *Secuela · Después de T5*), marca `✓ Vista` automática al completarla y cero duplicados con *Títulos Similares*.
+- **Tarjeta puente al final de la temporada:** al explorar una temporada cuya historia continúa en una película canon (por ejemplo T1 y T4 de *Kimetsu no Yaiba*, T2 de *Jujutsu Kaisen* o T5 de *Breaking Bad*), aparece al final de los episodios un acceso directo con el contexto exacto para no perder el hilo de la historia.
+- **Enlace inverso desde películas hacia la serie principal:** al abrir una película perteneciente a una saga se muestra la sección **«Serie y saga completa»** con acceso inmediato a la serie principal y sus temporadas.
+
+## 3.3.86 — 2026-12-19
+- **Idioma original con subtítulos en español reparado en películas, series y anime:** ahora al elegir «Idioma original (Subtitulado)» el reproductor reconoce pistas en japonés, inglés o coreano, cambia al instante cuando el video ya incluye varias pistas embebidas y activa automáticamente subtítulos en español cuando el video no los trae integrados, conservando exactamente el segundo en el que ibas.
+- **Sección de Audio y Subtítulos rediseñada y clara:** se eliminaron nombres confusos como «Pista 1 / Pista 2 / Pista 3» y pistas fantasma; ahora cada pista muestra su idioma real en español, canales (`Estéreo`, `5.1`, `7.1`) y formato (`AAC`, `Dolby Digital+`), el panel aprovecha mejor la pantalla horizontal y el botón de subtítulos en línea aparece directo en la sección de Subtítulos.
+- **Reproducción más confiable en capítulos de series y anime:** se amplió el respaldo automático entre fuentes por temporada exacta (evitando caídas en episodios recientes como T3 Ep. 12 o saltos accidentales a la Temporada 1) y se corrigieron condiciones de carrera al cambiar rápido de capítulo o servidor.
+- **Búsqueda y catálogo sin resultados duplicados:** ahora las películas con título bilingüe o japonés/español (como *Kaigyoku/Gyokusetsu* y *El tesoro escondido / El tesoro perdido*) o que comparten exactamente la misma portada se fusionan en una sola tarjeta limpia con sus idiomas disponibles.
+
+## 3.3.85 — 2026-12-19
+- **Corrección universal al adelantar y soltar en Cine, Series y Anime:** se eliminaron los reinicios a `0:00` al soltar la barra de progreso en películas y series. Ahora el salto y la reanudación se ejecutan de forma serializada y segura, el proxy local ya no trunca archivos grandes de video al leer el inicio, se libera la conexión de vista previa al soltar para no saturar servidores lentos y un guardián post-salto corrige automáticamente cualquier rebote al segundo `0:00` (conservando tu minuto exacto incluso si cambia de servidor).
+
+## 3.3.84 — 2026-12-19
+- **Reproductor y vista previa de miniaturas optimizados:** el video queda en pausa y congelado mientras arrastras la barra de reproducción; las miniaturas de vista previa se extraen en un decodificador independiente ligero sin saturar ni recargar el reproductor principal, y al soltar se ejecuta un único salto preciso al segundo elegido.
+- **Reanudación y cambio de servidor sin pérdida de progreso:** al cambiar a un servidor de respaldo tras un corte o al pasar de capítulo, el reproductor conserva exactamente el minuto en el que ibas y muestra los episodios ordenados por temporada con selector rápido.
+- **Perfil Niños blindado y fluido:** se indexa el catálogo completo de géneros adultos y terror (por título y enlace) junto con las clasificaciones oficiales por edad (`TV-MA`, `R`, `NC-17`, `18+`, `C`, `D`), se eliminan tirones al desplazarse, se corrigen bucles al abrir fichas sin clasificación y se ocultan categorías restringidas en Búsqueda, Cine, Series y Anime.
+- **Temporadas y capítulos siempre organizados:** las temporadas y arcos se ordenan cronológicamente sin números fantasma (como T22 o T99), los capítulos se deduplican y ordenan de forma estricta de principio a fin y se evitan episodios repetidos al combinar audio Latino con versión original.
+- **Estabilidad de streaming e historial:** mejor control de memoria en caché local de video, cierre limpio de precargas y preservación de capítulos vistos al unificar fichas de la misma serie.
+
+## 3.3.83 — 2026-12-17
+- **Vista previa de miniaturas al arrastrar (scrubbing preview):** la burbuja sobre la barra ahora muestra el **fotograma real** del punto que se está arrastrando, igual que Netflix/YouTube. El video queda **en pausa mientras arrastras** y se reanuda al soltar en el punto elegido; los fotogramas se pre-generan mientras reproducís y se capturan con reintentos en zonas sin buffer, para que la miniatura aparezca sin depender de que la película cargue esa sección.
+
+## 3.3.82 — 2026-12-16
+- **Modo Niños sin tirones (perf):** la regex de filtrado adulto (~200 alternancias) ya no se re-evalúa por título en cada rebuild del scroll; se memoiza por instancia, eliminando los tirones de la interfaz al navegar el catálogo infantil.
+- **Modo Niños filtra también terror/crimen/suspenso:** además del contenido sexual explícito, ahora se ocultan por su género del catálogo las películas/series de terror, crimen y suspenso (cumpliendo «filtra terror y +18») sin esconder acción familiar ni shounen.
+- **Arrastre del reproductor más estable:** durante el scrub no se dispara el failover/rebuffer automático ni el cambio de servidor (los seeks rápidos a keyframe de la vista previa ya no cuentan como stall), por lo que la vista previa del fotograma se mantiene visible sin cortes.
+- **Filtro adulto por BD robusto:** la clasificación de slugs de JKAnime (hentai/ecchi/yaoi/yuri) se consulta sin cachear, reflejándose en cuanto la base termina de descargarse (aunque un título se haya evaluado antes).
+
+## 3.3.80 — 2026-12-16
+- **Modo Niños con base de datos real de anime adulto:** se descarga y cachea la clasificación de JKAnime (`hentai`/`ecchi`/`yaoi`/`yuri`) para ocultar esos títulos sin vaciar el catálogo ni tocar el shounen. Caché persistente: la próxima apertura es instantánea.
+- **Vista previa de fotograma al adelantar:** se oculta el spinner de re-buffering durante el arrastre para que se vea el fotograma en el punto exacto.
+
+## 3.3.79 — 2026-12-16
+- **Modo Niños corregido de raíz:** filtra SOLO contenido para adultos (hentai/ecchi/erótico/+18/NC-17/TV-MA y lo que TMDB marca `adult`), sin vaciar el catálogo ni ocultar shounen de acción (Jujutsu Kaisen, Chainsaw Man, Kimetsu no Yaiba…).
+- **Modo Niños sin latencia:** se eliminó la recarga/red en cada render; el filtro ahora es síncrono y local (0 ms), corrigiendo la interfaz lenta.
+- **Vista previa del fotograma al adelantar:** seek rápido a keyframe mientras arrastras + seek exacto al soltar.
+
+## 3.3.78 — 2026-12-16
+- **Modo Niños por base de datos (TMDB):** el catálogo infantil ya no se vacía; solo se oculta lo que TMDB marca explícitamente para adultos. Inicio, Cine, Series, Anime y Búsqueda muestran todo lo demás.
+- **Vista previa del fotograma al adelantar:** al arrastrar la barra se muestra el fotograma real (seek rápido a keyframe) y al soltar el seek exacto; el globo muestra tiempo y delta sin pósters engañosos.
+- **Servidor más rápido antes de reproducir:** carrera de medición previa que arranca siempre en el servidor más rápido del idioma preferido; la hoja de Servidores marca «⚡ Más rápido» con latencia/velocidad.
+- **Tráilers sin cambio de servidor:** los tráilers ya no muestran «Cambiando a un servidor más rápido...».
+- **Controles en vertical:** la barra superior se reacomoda (título arriba, acciones deslizables) y el pill de ajuste se compacta.
+
+## 3.3.76 — 2026-12-15
+- **Tráilers integrados 1080p sin anuncios:** reproduce tráilers oficiales directamente dentro del reproductor de Inutix TV (móvil y Smart TV) sin salir a YouTube ni ver anuncios.
+- **Calendario Simulcast de Anime, Top 10, Hubs y Reparto clickable:** consulta qué animes estrenan capítulo cada día (Lunes–Domingo) desde la pestaña Anime, explora **Top 10 hoy en Inutix** y **Colecciones y Estudios** (MAPPA, Ghibli, Marvel, DC, Shōnen) en Inicio, toca cualquier actor, director, estudio o saga en la ficha para descubrir más obras, y entrena tus recomendaciones con **Me gusta / No es para mí**.
+- **Filtros combinables en Búsqueda:** filtra resultados al instante por idioma de audio (`Latino` / `Sub`), `En emisión` y orden (`Relevancia` / `Recientes` / `Rating`).
+- **Idiomas unificados (Español Latino / Idioma original Sub):** 1 sola tarjeta por película o serie (sin duplicados tipo *Jujutsu Kaisen 0* / *0 Movie*), selector de audio directo en la ficha y dentro de «Audio y Subtítulos» del reproductor manteniendo tu segundo exacto y la temporada correcta (T1/T2/T3).
+- **Navegación y continuidad nivel plataforma:** botón Atrás en móvil regresa a Inicio sin cerrar la app, «Títulos Similares» reales por género (también en Búsqueda y respetando Modo Niños en TV), «Omitir créditos» marca el episodio como visto, e historial/Mi Lista unificados entre pestañas y aislados por perfil.
+- **Auditoría general de reproducción y catálogo:** estabilidad reforzada en TV Box (decodificador hardware, watchdog de arranque y segmentos HLS) y franquicias organizadas con temporadas y estado de emisión veraz.
+
+## 3.3.75 — 2026-12-09
+- **Selección de servidor optimizada:** al adelantar, retroceder o reanudar la reproducción, la app se mantiene en el servidor más rápido y estable que ya estabas usando, en lugar de cambiar a otro; la conexión sigue siendo más ágil y sin cortes.
+
 ## 3.3.74 — 2026-12-07
 - **Decoraciones de temporada siempre visibles:** Incorpora el motor vectorial de 17 temas estacionales de Inutix (nieve en diciembre, Año Nuevo, Día de Muertos, Fiestas Patrias y más) en la pantalla de Inicio y acceso, ahora funcionando también en teléfonos Xiaomi/HyperOS, Samsung o Motorola con animaciones del sistema desactivadas (`0x`), con interruptor dedicado en Ajustes → Apariencia.
 - **Seguridad reforzada (actualización obligatoria):** Integra verificación de integridad oficial de la aplicación, fijación TLS/SPKI para proteger la comunicación con el servidor, renovación automática de sesiones y controles reforzados de licencia con compatibilidad total en Smart TV y TV Boxes.

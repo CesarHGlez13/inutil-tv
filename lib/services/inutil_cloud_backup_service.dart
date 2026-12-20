@@ -6,11 +6,13 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_settings_service.dart';
+import 'cloud_profile_avatar_service.dart';
 import 'firebase_auth_service.dart';
 import 'license_guard.dart';
 import 'firebase_firestore_service.dart';
 import 'inutil_wrapped_service.dart';
 import 'my_list_service.dart';
+import 'network_config_service.dart';
 import 'profile_service.dart';
 import 'tv_daily_usage_service.dart';
 import 'tv_taste_profile_service.dart';
@@ -37,10 +39,13 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       InutilTvCloudBackupService._();
 
   static const int schemaVersion = 2;
-  static const Duration _pushDebounce = Duration(seconds: 20);
   static const Duration _autoPushInterval = Duration(minutes: 30);
 
+  Duration get _adaptivePushDebounce =>
+      NetworkConfigService.instance.cloudWriteDebounce;
+
   static const String _myListKey = 'inutiltv_my_list_v1';
+  static const String _myListDeletedKey = MyListService.deletedKey;
   static const String _historyKey = 'inutiltv_watch_history_v1';
   static const String _watchedEpsKey = 'inutiltv_watched_episodes_v1';
   static const String _favChannelsKey = 'inutiltv_favorite_channels';
@@ -57,17 +62,22 @@ class InutilTvCloudBackupService extends ChangeNotifier {
     'inutiltv_appearance_surface_v3',
     'inutiltv_appearance_theme_v3',
     'inutiltv_preferred_audio_lang_v1',
+    'inutiltv_audio_normalize_v1',
+    'inutiltv_spatial_audio_v1',
     'inutix_profiles_v1',
     'inutix_active_profile_v1',
+    'inutix_parental_pin_hash_v1',
   };
 
   final _auth = InutilAuthService.instance;
   Timer? _debounce;
   Timer? _interval;
   bool _pushing = false;
+  bool _pendingPushAfterCurrent = false;
   bool _pulling = false;
   bool _initialPullCompleted = false;
   DateTime? _lastPushAt;
+  DateTime? _lastPushFailedAt;
   DateTime? _lastRestoreAt;
   String _lastError = '';
 
@@ -82,7 +92,24 @@ class InutilTvCloudBackupService extends ChangeNotifier {
   void schedulePush() {
     if (!canSync) return;
     _debounce?.cancel();
-    _debounce = Timer(_pushDebounce, () => unawaited(pushNow()));
+    var delay = _adaptivePushDebounce;
+    final failedAt = _lastPushFailedAt;
+    if (failedAt != null) {
+      final elapsed = DateTime.now().difference(failedAt);
+      const cooldown = Duration(seconds: 20);
+      if (elapsed < cooldown) {
+        delay = cooldown - elapsed;
+      }
+    }
+    _debounce = Timer(delay, () {
+      _debounce = null;
+      if (_pushing) {
+        // Lock de 1 escritura en vuelo: colapsa cambios intermedios al último estado.
+        _pendingPushAfterCurrent = true;
+        return;
+      }
+      unawaited(pushNow());
+    });
   }
 
   void startAutoSync() {
@@ -116,6 +143,7 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       final sp = await SharedPreferences.getInstance();
 
       final myListRaw = sp.getString(_myListKey) ?? '[]';
+      final myListDeletedRaw = sp.getString(_myListDeletedKey) ?? '{}';
       final histRaw = sp.getString(_historyKey) ?? '[]';
       final epsRaw = sp.getString(_watchedEpsKey) ?? '{}';
       final tasteRaw = sp.getString(_tasteKey) ?? '';
@@ -131,11 +159,14 @@ class InutilTvCloudBackupService extends ChangeNotifier {
           favChannels.isNotEmpty ||
           hasTaste;
 
-      // Protección anti-borrado tras reinstalar (igual que Inútil Music):
-      if (!force && !_initialPullCompleted && !hasLocalData) {
+      // Protección anti-borrado tras reinstalar o tras pull sin datos:
+      // jamás subir un documento vacío de forma automática sobre un respaldo real.
+      if (!force && !hasLocalData) {
         await InutilTvWrappedService.instance.persistNow();
         await InutilTvWrappedService.instance.syncCurrentYearToCloud();
-        return 'Esperando restauración inicial antes de respaldar.';
+        return _initialPullCompleted
+            ? 'Sin datos nuevos que respaldar.'
+            : 'Esperando restauración inicial antes de respaldar.';
       }
 
       final settings = <String, dynamic>{};
@@ -147,6 +178,7 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       final payload = <String, dynamic>{
         'schemaVersion': schemaVersion,
         'myListJson': myListRaw,
+        'myListDeletedJson': myListDeletedRaw,
         'watchHistoryJson': histRaw,
         'watchedEpisodesJson': epsRaw,
         'tasteProfileJson': tasteRaw,
@@ -164,20 +196,27 @@ class InutilTvCloudBackupService extends ChangeNotifier {
 
       await InutilTvWrappedService.instance.persistNow();
       await InutilTvWrappedService.instance.syncCurrentYearToCloud();
+      unawaited(CloudProfileAvatarService.instance.pushToCloudIfConfigured());
       unawaited(TvDailyUsageService.instance.flushRichAnalytics());
 
       _lastPushAt = DateTime.now();
+      _lastPushFailedAt = ok ? null : DateTime.now();
       _lastError = ok ? '' : 'No se pudo completar el respaldo en Firestore.';
       return ok
           ? 'Respaldo guardado: ${myList.length} en Mi Lista, ${favChannels.length} canales fav, ${history.length} en historial.'
           : _lastError;
     } catch (e) {
+      _lastPushFailedAt = DateTime.now();
       _lastError = 'Error al respaldar: $e';
       debugPrint('[TvCloudBackup] Push err: $e');
       return 'No se pudo respaldar (¿sin conexión?).';
     } finally {
       _pushing = false;
       notifyListeners();
+      if (_pendingPushAfterCurrent && canSync) {
+        _pendingPushAfterCurrent = false;
+        schedulePush();
+      }
     }
   }
 
@@ -195,6 +234,8 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       final sp = await SharedPreferences.getInstance();
 
       await InutilTvWrappedService.instance.pullYearFromCloud();
+      unawaited(
+          CloudProfileAvatarService.instance.pullFromCloud(overrideUid: uid));
 
       final doc = await InutilFirestoreService.instance.getDocument(
         'users/$uid/data/tv_backup',
@@ -206,24 +247,77 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       }
 
       var restoredCount = 0;
-      final localHistBefore = _safeDecodeList(sp.getString(_historyKey) ?? '[]');
-      final localMyListBefore = _safeDecodeList(sp.getString(_myListKey) ?? '[]');
+      final localHistBefore =
+          _safeDecodeList(sp.getString(_historyKey) ?? '[]');
+      final localMyListBefore =
+          _safeDecodeList(sp.getString(_myListKey) ?? '[]');
       final localFavsBefore =
           sp.getStringList(_favChannelsKey) ?? const <String>[];
       final isFreshInstall = localHistBefore.isEmpty &&
           localMyListBefore.isEmpty &&
           localFavsBefore.isEmpty;
 
-      // 1. Mi Lista (fusión por ID sin perder elementos locales ni remotos)
+      // 1. Mi Lista (fusión por ID respetando tombstones de borrado y tope de 80)
       final remoteMyList =
           _safeDecodeList((doc['myListJson'] ?? '').toString());
-      if (remoteMyList.isNotEmpty) {
-        final merged = _mergeById(localMyListBefore, remoteMyList);
+      final localDeleted = _safeDecodeIntMap(
+        sp.getString(_myListDeletedKey) ?? '{}',
+      );
+      final remoteDeleted = _safeDecodeIntMap(
+        (doc['myListDeletedJson'] ?? '').toString(),
+      );
+      final mergedDeleted = <String, int>{...localDeleted};
+      final localPresentIds = localMyListBefore
+          .map((e) => (e['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      for (final e in remoteDeleted.entries) {
+        // Si el usuario re-agregó el título localmente (está presente y sin
+        // tombstone local), respetamos el re-agregado y no lo borramos.
+        if (localPresentIds.contains(e.key) &&
+            !localDeleted.containsKey(e.key)) {
+          continue;
+        }
+        final prev = mergedDeleted[e.key] ?? 0;
+        if (e.value > prev) mergedDeleted[e.key] = e.value;
+      }
+      if (mergedDeleted.length > 120) {
+        final top = mergedDeleted.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+        mergedDeleted
+          ..clear()
+          ..addEntries(top.take(120));
+      }
+      if (mergedDeleted.isNotEmpty) {
+        await sp.setString(_myListDeletedKey, jsonEncode(mergedDeleted));
+      }
+
+      if (remoteMyList.isNotEmpty || mergeOverwrite) {
+        final localIds = localMyListBefore
+            .map((e) => (e['id'] ?? '').toString())
+            .where((id) => id.isNotEmpty)
+            .toSet();
+        final merged = mergeOverwrite
+            ? remoteMyList
+                .where((m) =>
+                    !mergedDeleted.containsKey((m['id'] ?? '').toString()))
+                .take(80)
+                .toList()
+            : _mergeById(
+                localMyListBefore,
+                remoteMyList,
+                deletedIds: mergedDeleted.keys.toSet(),
+              ).take(80).toList();
+        final newCount = merged
+            .where((m) => !localIds.contains((m['id'] ?? '').toString()))
+            .length;
         if (merged.length != localMyListBefore.length ||
+            newCount > 0 ||
             mergeOverwrite ||
             localMyListBefore.isEmpty) {
           await sp.setString(_myListKey, jsonEncode(merged));
-          restoredCount += remoteMyList.length;
+          restoredCount +=
+              newCount > 0 ? newCount : (mergeOverwrite ? merged.length : 0);
         }
       }
 
@@ -389,16 +483,42 @@ class InutilTvCloudBackupService extends ChangeNotifier {
     return [];
   }
 
+  static Map<String, int> _safeDecodeIntMap(String raw) {
+    if (raw.trim().length <= 2) return {};
+    try {
+      final d = jsonDecode(raw);
+      if (d is Map) {
+        return {
+          for (final e in d.entries)
+            if (e.value is num) e.key.toString(): (e.value as num).toInt(),
+        };
+      }
+    } catch (_) {}
+    return {};
+  }
+
   static List<Map<String, dynamic>> _mergeById(
     List<Map<String, dynamic>> local,
-    List<Map<String, dynamic>> remote,
-  ) {
+    List<Map<String, dynamic>> remote, {
+    Set<String> deletedIds = const <String>{},
+  }) {
     final out = <Map<String, dynamic>>[];
-    final seen = <String>{};
+    final indexById = <String, int>{};
     for (final m in [...local, ...remote]) {
       final id = (m['id'] ?? '').toString();
-      if (id.isEmpty || seen.add(id)) {
+      if (id.isEmpty) continue;
+      if (deletedIds.contains(id)) continue;
+      final existingIdx = indexById[id];
+      if (existingIdx == null) {
+        indexById[id] = out.length;
         out.add(m);
+      } else {
+        // Conserva metadatos más ricos si la copia remota trae póster/género faltantes.
+        final prev = out[existingIdx];
+        if ((prev['poster'] ?? '').toString().isEmpty &&
+            (m['poster'] ?? '').toString().isNotEmpty) {
+          out[existingIdx] = m;
+        }
       }
     }
     return out;
@@ -431,8 +551,7 @@ class InutilTvCloudBackupService extends ChangeNotifier {
       final rTs = tsOf(m);
       final lTs = tsOf(cur);
       if (rTs > lTs ||
-          (rTs == lTs &&
-              (preferRemoteOnTie || posOf(m) > posOf(cur)))) {
+          (rTs == lTs && (preferRemoteOnTie || posOf(m) > posOf(cur)))) {
         byId[id] = m;
       }
     }

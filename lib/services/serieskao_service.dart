@@ -2,12 +2,14 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+import 'shared_http_pool.dart';
 import 'package:pointycastle/export.dart' as pc;
 
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'cuevana_poseidon_service.dart';
+import 'pelisflix_service.dart';
+import 'profile_service.dart';
 import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
@@ -127,7 +129,7 @@ class SeriesKaoService {
     bool onlyAnime = false,
   }) async {
     try {
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
           .timeout(const Duration(seconds: 9));
       if (res.statusCode != 200) return [];
@@ -219,6 +221,29 @@ class SeriesKaoService {
     return out;
   }
 
+  static final RegExp _reSkJsonLdGenre = RegExp(r'"genre":\[([^\]]+)\]');
+  static final RegExp _reSkHeroGenre = RegExp(r'detail-hero__genre">([^<]+)<');
+
+  /// Extrae los géneros reales de la ficha de SeriesKao (JSON-LD o chips).
+  @visibleForTesting
+  static List<String> parseDetailGenres(String html) {
+    final out = <String>[];
+    final ld = _reSkJsonLdGenre.firstMatch(html);
+    if (ld != null) {
+      for (final m in RegExp(r'"([^"]+)"').allMatches(ld.group(1)!)) {
+        final g = m.group(1)!.trim();
+        if (g.isNotEmpty && !out.contains(g)) out.add(g);
+      }
+    }
+    if (out.isEmpty) {
+      for (final m in _reSkHeroGenre.allMatches(html)) {
+        final g = m.group(1)!.trim();
+        if (g.isNotEmpty && !out.contains(g)) out.add(g);
+      }
+    }
+    return out;
+  }
+
   /// Obtiene detalle enriquecido (sinopsis real en español + póster HD + lista
   /// completa de temporadas y episodios con títulos reales). Soporta tanto
   /// `/serie/<slug>` como `/anime/<slug>`.
@@ -233,13 +258,13 @@ class SeriesKaoService {
     }
 
     try {
-      var res = await http
+      var res = await SharedHttpPool.scrapers.client
           .get(Uri.parse('$baseUrl/$kind/$slug'), headers: _headers)
           .timeout(const Duration(seconds: 9));
       var effectiveKind = kind;
       if (res.statusCode != 200) {
         effectiveKind = kind == 'anime' ? 'serie' : 'anime';
-        res = await http
+        res = await SharedHttpPool.scrapers.client
             .get(Uri.parse('$baseUrl/$effectiveKind/$slug'), headers: _headers)
             .timeout(const Duration(seconds: 9));
       }
@@ -274,6 +299,10 @@ class SeriesKaoService {
       }
       final seasonsCount = episodes.map((e) => e.seasonNumber).toSet().length;
 
+      // Géneros REALES de la serie/anime (JSON-LD `"genre":[...]` y chips
+      // `detail-hero__genre`) para el filtro del Perfil Niños.
+      final realGenres = parseDetailGenres(html);
+
       final enriched = VodItem(
         id: item.id,
         title: item.title,
@@ -281,11 +310,13 @@ class SeriesKaoService {
         backdrop: backdrop,
         overview: overview.isNotEmpty ? overview : item.overview,
         year: item.year.isNotEmpty ? item.year : (yearMatch?.group(1) ?? ''),
-        genre: item.genre.isNotEmpty
-            ? item.genre
-            : (effectiveKind == 'anime'
-                ? 'Anime · Latino / Sub'
-                : 'Serie · Latino / Sub'),
+        genre: realGenres.isNotEmpty
+            ? realGenres.join(' · ')
+            : (item.genre.isNotEmpty
+                ? item.genre
+                : (effectiveKind == 'anime'
+                    ? 'Anime · Latino / Sub'
+                    : 'Serie · Latino / Sub')),
         rating: item.rating,
         isSeries: true,
         isAnime: item.isAnime || effectiveKind == 'anime',
@@ -295,6 +326,11 @@ class SeriesKaoService {
         episodes: episodes,
         seasonCount: seasonsCount > 0 ? seasonsCount : item.seasonCount,
         episodeCount: episodes.length,
+        kidsAllowed: realGenres.isNotEmpty
+            ? !ProfileService.isExplicitAdult(
+                item.copyWith(genre: realGenres.join(' · ')),
+              )
+            : null,
       );
       _detailCache[cacheKey] = enriched;
       return enriched;
@@ -323,25 +359,34 @@ class SeriesKaoService {
     required String slug,
   }) {
     final episodes = <VodEpisode>[];
-    final seen = <String>{};
-
-    final epMatches = RegExp(
-      r'''<a[^>]+data-season="(\d+)"[^>]+data-episode="(\d+)"[^>]*>(.*?)</a>''',
+    final anchorRe = RegExp(
+      r'''<a\b([^>]*)>(.*?)</a>''',
       dotAll: true,
-    ).allMatches(html);
+      caseSensitive: false,
+    );
+    final seasonAttrRe = RegExp(r'''data-season\s*=\s*["'](\d+)["']''');
+    final episodeAttrRe = RegExp(r'''data-episode\s*=\s*["'](\d+)["']''');
 
-    for (final m in epMatches) {
-      final sNum = int.tryParse(m.group(1)!) ?? 1;
-      final eNum = int.tryParse(m.group(2)!) ?? 1;
-      if (!seen.add('${sNum}x$eNum')) continue;
+    for (final m in anchorRe.allMatches(html)) {
+      final attrs = m.group(1) ?? '';
+      if (!attrs.contains('data-season') || !attrs.contains('data-episode')) {
+        continue;
+      }
+      final sMatch = seasonAttrRe.firstMatch(attrs);
+      final eMatch = episodeAttrRe.firstMatch(attrs);
+      if (sMatch == null || eMatch == null) continue;
+      final sNum = VodEpisode.parseStrictInt(sMatch.group(1));
+      final eNum = VodEpisode.parseStrictInt(eMatch.group(1));
+      if (sNum == null || sNum <= 0 || eNum == null || eNum <= 0) continue;
 
-      final inner = m.group(3)!;
+      final inner = m.group(2) ?? '';
       final titleMatch = RegExp(
         r'''episode-item__title[^>]*>([^<]+)<''',
       ).firstMatch(inner);
-      final epTitle = _decodeHtmlEntities(
+      final rawEpTitle = _decodeHtmlEntities(
         (titleMatch?.group(1) ?? 'Episodio $eNum').trim(),
       );
+      final epTitle = VodEpisode.sanitizeEpisodeTitle(rawEpTitle, eNum);
 
       episodes.add(VodEpisode(
         id: 'sk_ep_${slug}_${sNum}x$eNum',
@@ -357,13 +402,7 @@ class SeriesKaoService {
       ));
     }
 
-    episodes.sort((a, b) {
-      if (a.seasonNumber != b.seasonNumber) {
-        return a.seasonNumber.compareTo(b.seasonNumber);
-      }
-      return a.episodeNumber.compareTo(b.episodeNumber);
-    });
-    return episodes;
+    return VodEpisode.normalizeList(episodes);
   }
 
   /// Resuelve fuentes HD verificadas por bytes reales para un episodio específico
@@ -381,8 +420,9 @@ class SeriesKaoService {
     final desired = AudioLanguagePriority.resolveDesiredAudioLang(
       activeSessionLang: preferredAudioLang,
     );
+    final kind = item.isAnime ? 'anime' : 'serie';
     final cacheKey =
-        '${slug}_${episode.seasonNumber}x${episode.episodeNumber}_$desired';
+        '${kind}_${slug}_${episode.seasonNumber}x${episode.episodeNumber}_$desired';
     final cached = _streamCache[cacheKey];
     if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
       onStatus?.call('Preparando reproducción...');
@@ -393,23 +433,20 @@ class SeriesKaoService {
     }
 
     try {
-      final kind = item.isAnime ? 'anime' : 'serie';
       onStatus?.call(
         'Buscando servidores (T${episode.seasonNumber}·E${episode.episodeNumber})...',
       );
       final apiUrl =
           '$baseUrl/api/episodio/$kind/${Uri.encodeComponent(slug)}/${episode.seasonNumber}/${episode.episodeNumber}';
       final referer = '$baseUrl/$kind/$slug';
-      final apiRes = await http
-          .get(
-            Uri.parse(apiUrl),
-            headers: {
-              ..._headers,
-              'Accept': 'application/json',
-              'Referer': referer,
-            },
-          )
-          .timeout(const Duration(seconds: 9));
+      final apiRes = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(apiUrl),
+        headers: {
+          ..._headers,
+          'Accept': 'application/json',
+          'Referer': referer,
+        },
+      ).timeout(const Duration(seconds: 9));
       if (apiRes.statusCode != 200) return [];
 
       final decoded = jsonDecode(apiRes.body);
@@ -423,15 +460,13 @@ class SeriesKaoService {
 
       final vidUrl = '$baseUrl${vidUrlMatch.group(1)!}';
       onStatus?.call('Preparando señal HD...');
-      final vidRes = await http
-          .get(
-            Uri.parse(vidUrl),
-            headers: {
-              ..._headers,
-              'Referer': referer,
-            },
-          )
-          .timeout(const Duration(seconds: 9));
+      final vidRes = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(vidUrl),
+        headers: {
+          ..._headers,
+          'Referer': referer,
+        },
+      ).timeout(const Duration(seconds: 9));
       if (vidRes.statusCode != 200) return [];
 
       final embeds = extractDecryptedEmbeds(vidRes.body);
@@ -457,7 +492,9 @@ class SeriesKaoService {
       const batchSize = 3;
       for (final tier in languageTiers) {
         if (verifiedScored.isNotEmpty) break;
-        for (var i = 0; i < tier.length && verifiedScored.isEmpty; i += batchSize) {
+        for (var i = 0;
+            i < tier.length && verifiedScored.isEmpty;
+            i += batchSize) {
           final batch = tier.skip(i).take(batchSize).toList();
           onStatus?.call(
             'Verificando servidor (${batch.first.langLabel})...',
@@ -484,6 +521,23 @@ class SeriesKaoService {
                   label: 'HD · ${e.langLabel}',
                 );
                 if (s != null) extracted = [s];
+              } else if (e.server == 'voe') {
+                final voeStream = await PelisflixService().decryptVoe(
+                  e.url,
+                  referer: referer,
+                );
+                if (voeStream != null && voeStream.isNotEmpty) {
+                  extracted = [
+                    StreamSource(
+                      url: voeStream,
+                      quality: 'HD · ${e.langLabel}',
+                      server: 'voe',
+                      headers: const {
+                        'User-Agent': StreamValidator.defaultUserAgent,
+                      },
+                    ),
+                  ];
+                }
               }
               if (extracted.isEmpty) {
                 return (null as StreamSource?, StreamValidationStatus.invalid);
@@ -494,7 +548,7 @@ class SeriesKaoService {
                 final probe = await StreamValidator.probeUrl(
                   src.url,
                   headers: src.headers,
-                  timeout: const Duration(seconds: 7),
+                  timeout: const Duration(seconds: 5),
                   server: src.server,
                 );
                 if (probe.isValid) {
@@ -546,6 +600,14 @@ class SeriesKaoService {
         return b.score.compareTo(a.score);
       });
       final verified = verifiedScored.map((e) => e.source).toList();
+      // Nunca devolver únicamente URLs que ya dieron timeout en la sonda:
+      // devolver lista vacía permite que VodCatalogService haga failover
+      // inmediato a un proveedor sano (p. ej. JKAnime / PoseidonHD2 / TioAnime)
+      // en lugar de congelar el reproductor contra un host caído.
+      if (verified.isEmpty) {
+        return [];
+      }
+
       final orderedFallbacks = AudioLanguagePriority.prioritizeSources(
         timeoutFallbacks,
         desiredLang: desired,
@@ -556,12 +618,10 @@ class SeriesKaoService {
         if (verified.length < 2) ...orderedFallbacks,
       ];
 
-      if (verified.isNotEmpty) {
-        _streamCache[cacheKey] = _CachedSkStreams(
-          resolved,
-          DateTime.now().add(const Duration(hours: 2)),
-        );
-      }
+      _streamCache[cacheKey] = _CachedSkStreams(
+        resolved,
+        DateTime.now().add(const Duration(hours: 2)),
+      );
       return resolved;
     } catch (e) {
       debugPrint('[SeriesKao] resolveEpisode err ($slug): $e');
@@ -570,17 +630,21 @@ class SeriesKaoService {
   }
 
   /// Respaldo cross-provider por título + temporada + episodio (usado cuando
-  /// otro proveedor como PoseidonHD2 falla en el capítulo 2 o 3).
+  /// otro proveedor como PoseidonHD2 o JKAnime falla en un capítulo).
   Future<List<StreamSource>> resolveByTitleAndEpisode(
     String title,
     int seasonNumber,
     int episodeNumber, {
     void Function(String status)? onStatus,
     String? preferredAudioLang,
+    bool isAnime = false,
   }) async {
     onStatus
         ?.call('Buscando servidor alterno (T$seasonNumber·E$episodeNumber)...');
-    final hits = await searchSeries(title);
+    var hits = isAnime ? await searchAnimes(title) : await searchSeries(title);
+    if (hits.isEmpty && isAnime) {
+      hits = await searchSeries(title);
+    }
     if (hits.isEmpty) return [];
 
     final targetNorm = StreamValidator.normalizeTitle(title);
@@ -591,13 +655,18 @@ class SeriesKaoService {
         break;
       }
     }
-    match ??= hits.firstWhere(
-      (h) {
+    if (match == null) {
+      for (final h in hits) {
         final nt = StreamValidator.normalizeTitle(h.title);
-        return nt.contains(targetNorm) || targetNorm.contains(nt);
-      },
-      orElse: () => hits.first,
-    );
+        if (nt.isNotEmpty &&
+            targetNorm.isNotEmpty &&
+            (nt.contains(targetNorm) || targetNorm.contains(nt))) {
+          match = h;
+          break;
+        }
+      }
+    }
+    if (match == null) return [];
 
     return resolveEpisodeSources(
       match,
@@ -636,7 +705,12 @@ class SeriesKaoService {
       crypto.sha256.convert(utf8.encode('$challenge$salt')).bytes,
     );
 
-    final rawList = jsonDecode(dataLinkMatch.group(1)!);
+    dynamic rawList;
+    try {
+      rawList = jsonDecode(dataLinkMatch.group(1)!);
+    } catch (_) {
+      return [];
+    }
     if (rawList is! List) return [];
 
     final out = <DecryptedEmbed>[];
@@ -651,7 +725,8 @@ class SeriesKaoService {
         final server = (e['servername'] ?? '').toString().toLowerCase().trim();
         if (server != 'vidhide' &&
             server != 'streamwish' &&
-            server != 'vidara') {
+            server != 'vidara' &&
+            server != 'voe') {
           continue;
         }
         final encrypted = (e['link'] ?? '').toString().trim();
@@ -745,8 +820,9 @@ class SeriesKaoService {
   static int _hostPriority(String host) => switch (host) {
         'vidhide' => 0,
         'streamwish' => 1,
-        'vidara' => 2,
-        _ => 3,
+        'voe' => 2,
+        'vidara' => 3,
+        _ => 4,
       };
 
   static String _cleanSlug(VodItem item) {

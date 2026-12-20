@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'hls_stream_proxy.dart';
+import 'network_config_service.dart';
 import 'stream_validator.dart';
 import 'vod_catalog_service.dart';
 
@@ -65,7 +66,12 @@ class PreloadedEpisodeBundle {
 /// terminar la cuenta regresiva, la reproducción arranca de forma instantánea
 /// (<300 ms) sin volver a raspar servidores ni sufrir buffering en frío.
 class NextEpisodePreloader {
-  NextEpisodePreloader._();
+  NextEpisodePreloader._() {
+    NetworkConfigService.instance.registerIpCacheInvalidator(
+      'next_episode_preloader',
+      cancel,
+    );
+  }
   static final NextEpisodePreloader instance = NextEpisodePreloader._();
 
   final ValueNotifier<NextEpisodePreloadState> state =
@@ -89,6 +95,8 @@ class NextEpisodePreloader {
     final key = _keyFor(item.id, nextEpisode);
     final desired = AudioLanguagePriority.resolveDesiredAudioLang(
       activeSessionLang: preferredAudioLang,
+      preferActiveSession:
+          preferredAudioLang != null && preferredAudioLang.trim().isNotEmpty,
     );
 
     // Si ya está listo o cargándose exactamente el mismo episodio con el mismo
@@ -96,6 +104,11 @@ class NextEpisodePreloader {
     if (_readyKey == key &&
         _readyBundle != null &&
         _readyAudioLang == desired) {
+      return;
+    }
+    // Prioridad total al stream activo en datos móviles: no lanzar precargas
+    // especulativas N+1 sobre LTE (conserva hits ya precargados en 0 ms arriba).
+    if (NetworkConfigService.instance.isCellular) {
       return;
     }
     if (state.value.matches(item.id, nextEpisode) &&
@@ -146,10 +159,19 @@ class NextEpisodePreloader {
         return;
       }
 
-      final sources = AudioLanguagePriority.prioritizeSources(
-        rawSources,
-        desiredLang: desired,
+      final sources = await ServerRace.reorderTopGroup<StreamSource>(
+        AudioLanguagePriority.prioritizeSources(
+          rawSources,
+          desiredLang: desired,
+        ),
+        urlOf: (s) => s.url,
+        headersOf: (s) =>
+            Map<String, String>.of(s.headers)..remove('X-Inutix-Audio-Url'),
+        rankOf: (s) =>
+            AudioLanguagePriority.rankForLabel(s.quality, desiredLang: desired),
+        serverOf: (s) => s.server,
       );
+      if (cancelled()) return;
 
       // 2. Registrar la fuente ganadora en el proxy local y pre-bufferizar 2–3 min
       final primary = sources.first;
@@ -163,89 +185,119 @@ class NextEpisodePreloader {
         episodeLabel: epLabel,
       );
 
-      final reg = isHls
-          ? await HlsStreamProxy.instance.registerHlsSession(
-              upstreamUrl: primary.url,
-              headers: primary.headers,
-              tag: key,
-            )
-          : await HlsStreamProxy.instance.registerMp4Session(
-              upstreamUrl: primary.url,
-              headers: primary.headers,
-              tag: key,
+      String? registeredSessionId;
+      try {
+        final fallbackMirrors = <HlsMirrorSource>[];
+        if (isHls && sources.length > 1) {
+          final primaryLang =
+              AudioLanguagePriority.normalizeLanguage(primary.quality);
+          for (var i = 1; i < sources.length; i++) {
+            final other = sources[i];
+            if (!StreamValidator.needsLocalHlsProxy(other.url)) continue;
+            final otherLang =
+                AudioLanguagePriority.normalizeLanguage(other.quality);
+            if (primaryLang.isNotEmpty &&
+                otherLang.isNotEmpty &&
+                otherLang != primaryLang) {
+              continue;
+            }
+            fallbackMirrors.add(
+              HlsMirrorSource(url: other.url, headers: other.headers),
             );
+          }
+        }
+        final reg = isHls
+            ? await HlsStreamProxy.instance.registerHlsSession(
+                upstreamUrl: primary.url,
+                headers: primary.headers,
+                tag: key,
+                fallbackMirrors: fallbackMirrors,
+              )
+            : await HlsStreamProxy.instance.registerMp4Session(
+                upstreamUrl: primary.url,
+                headers: primary.headers,
+                tag: key,
+              );
+        registeredSessionId = reg.sessionId;
 
-      if (cancelled()) {
-        HlsStreamProxy.instance.releaseSession(reg.sessionId);
-        return;
+        if (cancelled()) {
+          HlsStreamProxy.instance.releaseSession(reg.sessionId);
+          return;
+        }
+
+        final stats = isHls
+            ? await HlsStreamProxy.instance.preloadHlsSession(
+                reg.sessionId,
+                maxSegments: 22, // ~2.5 - 3.5 minutos de video HD
+                maxBytes: 16 * 1024 * 1024,
+                isCancelled: cancelled,
+                onProgress: (done, target, bytes) {
+                  if (cancelled()) return;
+                  state.value = NextEpisodePreloadState(
+                    phase: PreloadPhase.buffering,
+                    itemId: item.id,
+                    seasonNumber: nextEpisode.seasonNumber,
+                    episodeNumber: nextEpisode.episodeNumber,
+                    episodeLabel: epLabel,
+                    segmentsCached: done,
+                    targetSegments: target,
+                    bytesCached: bytes,
+                  );
+                },
+              )
+            : await HlsStreamProxy.instance.preloadMp4Session(
+                reg.sessionId,
+                maxBytes: 10 * 1024 * 1024,
+                isCancelled: cancelled,
+                onProgress: (done, target, bytes) {
+                  if (cancelled()) return;
+                  state.value = NextEpisodePreloadState(
+                    phase: PreloadPhase.buffering,
+                    itemId: item.id,
+                    seasonNumber: nextEpisode.seasonNumber,
+                    episodeNumber: nextEpisode.episodeNumber,
+                    episodeLabel: epLabel,
+                    segmentsCached: done,
+                    targetSegments: target,
+                    bytesCached: bytes,
+                  );
+                },
+              );
+
+        if (cancelled()) {
+          HlsStreamProxy.instance.releaseSession(reg.sessionId);
+          return;
+        }
+
+        // Incluso si el servidor no permitió prefetch completo, conservamos los
+        // enlaces ya resueltos + proxy listo para cero tiempo de raspado.
+        _readyKey = key;
+        _readyAudioLang = desired;
+        _readyBundle = PreloadedEpisodeBundle(
+          sessionId: reg.sessionId,
+          localProxyUrl: reg.localUrl,
+          sources: sources,
+          segmentsCached: stats.segmentsCached,
+          bytesCached: stats.bytesCached,
+        );
+
+        state.value = NextEpisodePreloadState(
+          phase: PreloadPhase.ready,
+          itemId: item.id,
+          seasonNumber: nextEpisode.seasonNumber,
+          episodeNumber: nextEpisode.episodeNumber,
+          episodeLabel: epLabel,
+          segmentsCached: stats.segmentsCached,
+          targetSegments: stats.segmentsCached,
+          bytesCached: stats.bytesCached,
+        );
+      } catch (e) {
+        if (registeredSessionId != null &&
+            _readyBundle?.sessionId != registeredSessionId) {
+          HlsStreamProxy.instance.releaseSession(registeredSessionId);
+        }
+        rethrow;
       }
-
-      final stats = isHls
-          ? await HlsStreamProxy.instance.preloadHlsSession(
-              reg.sessionId,
-              maxSegments: 22, // ~2.5 - 3.5 minutos de video HD
-              maxBytes: 16 * 1024 * 1024,
-              isCancelled: cancelled,
-              onProgress: (done, target, bytes) {
-                if (cancelled()) return;
-                state.value = NextEpisodePreloadState(
-                  phase: PreloadPhase.buffering,
-                  itemId: item.id,
-                  seasonNumber: nextEpisode.seasonNumber,
-                  episodeNumber: nextEpisode.episodeNumber,
-                  episodeLabel: epLabel,
-                  segmentsCached: done,
-                  targetSegments: target,
-                  bytesCached: bytes,
-                );
-              },
-            )
-          : await HlsStreamProxy.instance.preloadMp4Session(
-              reg.sessionId,
-              maxBytes: 10 * 1024 * 1024,
-              isCancelled: cancelled,
-              onProgress: (done, target, bytes) {
-                if (cancelled()) return;
-                state.value = NextEpisodePreloadState(
-                  phase: PreloadPhase.buffering,
-                  itemId: item.id,
-                  seasonNumber: nextEpisode.seasonNumber,
-                  episodeNumber: nextEpisode.episodeNumber,
-                  episodeLabel: epLabel,
-                  segmentsCached: done,
-                  targetSegments: target,
-                  bytesCached: bytes,
-                );
-              },
-            );
-
-      if (cancelled()) {
-        HlsStreamProxy.instance.releaseSession(reg.sessionId);
-        return;
-      }
-
-      // Incluso si el servidor no permitió prefetch completo, conservamos los
-      // enlaces ya resueltos + proxy listo para cero tiempo de raspado.
-      _readyKey = key;
-      _readyAudioLang = desired;
-      _readyBundle = PreloadedEpisodeBundle(
-        sessionId: reg.sessionId,
-        localProxyUrl: reg.localUrl,
-        sources: sources,
-        segmentsCached: stats.segmentsCached,
-        bytesCached: stats.bytesCached,
-      );
-
-      state.value = NextEpisodePreloadState(
-        phase: PreloadPhase.ready,
-        itemId: item.id,
-        seasonNumber: nextEpisode.seasonNumber,
-        episodeNumber: nextEpisode.episodeNumber,
-        episodeLabel: epLabel,
-        segmentsCached: stats.segmentsCached,
-        targetSegments: stats.segmentsCached,
-        bytesCached: stats.bytesCached,
-      );
     } catch (e) {
       debugPrint('[NextEpisodePreloader] Preload err: $e');
       if (!cancelled()) {

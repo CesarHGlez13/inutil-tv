@@ -191,7 +191,8 @@ class _InutilGlyphPainter extends CustomPainter {
       );
     } else {
       canvas.drawPath(house, stroke);
-      canvas.drawLine(const Offset(9.5, 16.0), const Offset(14.5, 16.0), stroke);
+      canvas.drawLine(
+          const Offset(9.5, 16.0), const Offset(14.5, 16.0), stroke);
     }
   }
 
@@ -251,11 +252,13 @@ class _InutilGlyphPainter extends CustomPainter {
       canvas.drawRRect(frame, stroke);
       // Perforaciones cinematográficas laterales
       canvas.drawLine(const Offset(7.2, 4.6), const Offset(7.2, 19.4), stroke);
-      canvas.drawLine(const Offset(16.8, 4.6), const Offset(16.8, 19.4), stroke);
+      canvas.drawLine(
+          const Offset(16.8, 4.6), const Offset(16.8, 19.4), stroke);
       canvas.drawLine(const Offset(3.4, 9.5), const Offset(7.0, 9.5), stroke);
       canvas.drawLine(const Offset(3.4, 14.5), const Offset(7.0, 14.5), stroke);
       canvas.drawLine(const Offset(17.0, 9.5), const Offset(20.6, 9.5), stroke);
-      canvas.drawLine(const Offset(17.0, 14.5), const Offset(20.6, 14.5), stroke);
+      canvas.drawLine(
+          const Offset(17.0, 14.5), const Offset(20.6, 14.5), stroke);
     }
   }
 
@@ -269,12 +272,16 @@ class _InutilGlyphPainter extends CustomPainter {
     if (filled) {
       canvas.drawRRect(mainCard, softFill);
       canvas.drawRRect(mainCard, stroke);
-      canvas.drawLine(const Offset(7.2, 12.2), const Offset(16.8, 12.2), stroke);
-      canvas.drawLine(const Offset(7.2, 15.8), const Offset(13.2, 15.8), stroke);
+      canvas.drawLine(
+          const Offset(7.2, 12.2), const Offset(16.8, 12.2), stroke);
+      canvas.drawLine(
+          const Offset(7.2, 15.8), const Offset(13.2, 15.8), stroke);
     } else {
       canvas.drawRRect(mainCard, stroke);
-      canvas.drawLine(const Offset(7.5, 12.4), const Offset(16.5, 12.4), stroke);
-      canvas.drawLine(const Offset(7.5, 15.8), const Offset(13.0, 15.8), stroke);
+      canvas.drawLine(
+          const Offset(7.5, 12.4), const Offset(16.5, 12.4), stroke);
+      canvas.drawLine(
+          const Offset(7.5, 15.8), const Offset(13.0, 15.8), stroke);
     }
   }
 
@@ -492,7 +499,8 @@ class _InutilGlyphPainter extends CustomPainter {
     canvas.drawPath(p, stroke);
   }
 
-  void _paintSleepTimer(Canvas canvas, Paint stroke, Paint fill, Paint softFill) {
+  void _paintSleepTimer(
+      Canvas canvas, Paint stroke, Paint fill, Paint softFill) {
     // Luna creciente geométrica + destello
     final moon = Path()
       ..moveTo(14.5, 4.2)

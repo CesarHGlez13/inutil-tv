@@ -8,7 +8,8 @@ import 'firebase_auth_service.dart';
 import 'license_guard.dart';
 import 'firebase_firestore_service.dart';
 
-typedef WatchPartyDocGetter = Future<Map<String, dynamic>?> Function(String path);
+typedef WatchPartyDocGetter = Future<Map<String, dynamic>?> Function(
+    String path);
 typedef WatchPartyDocSetter = Future<bool> Function(
   String path,
   Map<String, dynamic> data, {
@@ -112,7 +113,8 @@ class WatchPartyMedia {
 
   VodEpisode toVodEpisode() => VodEpisode(
         id: '${vodId}_s${seasonNumber}e$episodeNumber',
-        title: episodeTitle.isNotEmpty ? episodeTitle : 'Episodio $episodeNumber',
+        title:
+            episodeTitle.isNotEmpty ? episodeTitle : 'Episodio $episodeNumber',
         episodeNumber: episodeNumber,
         seasonNumber: seasonNumber,
         slug: episodeSlug,
@@ -290,7 +292,8 @@ class WatchPartyState {
 
   /// Posición estimada compensando el tiempo transcurrido desde el último push.
   int estimatedPositionMs([DateTime? now]) {
-    if (!isPlaying || playbackUpdatedAtMs <= 0) return positionMs.clamp(0, 86400000);
+    if (!isPlaying || playbackUpdatedAtMs <= 0)
+      return positionMs.clamp(0, 86400000);
     final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final elapsed = (nowMs - playbackUpdatedAtMs).clamp(0, 60000);
     return (positionMs + (elapsed * speed).round()).clamp(0, 86400000);
@@ -431,7 +434,14 @@ class WatchPartyService extends ChangeNotifier {
   static const int _heartbeatEveryMs = 12000;
   static const int _roomTtlMs = 12 * 3600 * 1000;
 
-  static const List<String> quickReactions = ['🍿', '😂', '🔥', '😱', '❤️', '👏'];
+  static const List<String> quickReactions = [
+    '🍿',
+    '😂',
+    '🔥',
+    '😱',
+    '❤️',
+    '👏'
+  ];
 
   final Random _random = Random.secure();
 
@@ -476,8 +486,7 @@ class WatchPartyService extends ChangeNotifier {
     return 'Usuario Inutix';
   }
 
-  bool get isHost =>
-      _room != null && myUid != null && _room!.hostUid == myUid;
+  bool get isHost => _room != null && myUid != null && _room!.hostUid == myUid;
 
   int get memberCount => _room?.activeMembers(_clock()).length ?? 0;
 
@@ -494,7 +503,8 @@ class WatchPartyService extends ChangeNotifier {
     bool merge = true,
   }) {
     if (_docSetter != null) return _docSetter!(path, data, merge: merge);
-    return InutilFirestoreService.instance.setDocument(path, data, merge: merge);
+    return InutilFirestoreService.instance
+        .setDocument(path, data, merge: merge);
   }
 
   Future<bool> _deleteDoc(String path) {
@@ -830,8 +840,9 @@ class WatchPartyService extends ChangeNotifier {
     );
 
     final list = [...current.messages, msg];
-    final trimmed =
-        list.length > _maxMessages ? list.sublist(list.length - _maxMessages) : list;
+    final trimmed = list.length > _maxMessages
+        ? list.sublist(list.length - _maxMessages)
+        : list;
 
     _seenMessageIds.add(msg.id);
     _room = current.copyWith(messages: trimmed, updatedAtMs: nowMs);

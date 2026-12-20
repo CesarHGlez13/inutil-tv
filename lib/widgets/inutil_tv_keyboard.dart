@@ -327,8 +327,9 @@ class _InutilTvKeyboardState extends State<InutilTvKeyboard> {
     if (key == LogicalKeyboardKey.arrowUp) {
       if (r - 1 >= 0) {
         final prevRow = _rows[r - 1];
-        final targetCol =
-            ((c / _rows[r].length) * prevRow.length).floor().clamp(0, prevRow.length - 1);
+        final targetCol = ((c / _rows[r].length) * prevRow.length)
+            .floor()
+            .clamp(0, prevRow.length - 1);
         _nodeFor(r - 1, targetCol).requestFocus();
         return KeyEventResult.handled;
       }
@@ -338,8 +339,9 @@ class _InutilTvKeyboardState extends State<InutilTvKeyboard> {
     if (key == LogicalKeyboardKey.arrowDown) {
       if (r + 1 < _rows.length) {
         final nextRow = _rows[r + 1];
-        final targetCol =
-            ((c / _rows[r].length) * nextRow.length).floor().clamp(0, nextRow.length - 1);
+        final targetCol = ((c / _rows[r].length) * nextRow.length)
+            .floor()
+            .clamp(0, nextRow.length - 1);
         _nodeFor(r + 1, targetCol).requestFocus();
         return KeyEventResult.handled;
       }
@@ -492,9 +494,7 @@ class _InutilTvKeyboardState extends State<InutilTvKeyboard> {
                       : elevated.withValues(alpha: 0.65)));
           final fg = focused
               ? onAccent
-              : (spec.isAccent
-                  ? accent
-                  : (spec.isAction ? sub : heading));
+              : (spec.isAccent ? accent : (spec.isAction ? sub : heading));
 
           return Container(
             height: 36,
@@ -506,9 +506,7 @@ class _InutilTvKeyboardState extends State<InutilTvKeyboard> {
               border: Border.all(
                 color: focused
                     ? accent
-                    : (spec.isAccent
-                        ? accent.withValues(alpha: 0.55)
-                        : border),
+                    : (spec.isAccent ? accent.withValues(alpha: 0.55) : border),
                 width: focused ? 1.6 : 0.7,
               ),
             ),
@@ -528,8 +526,9 @@ class _InutilTvKeyboardState extends State<InutilTvKeyboard> {
                     style: TextStyle(
                       color: fg,
                       fontSize: spec.isAction ? 11 : 13,
-                      fontWeight:
-                          focused || spec.isAccent ? FontWeight.w900 : FontWeight.w700,
+                      fontWeight: focused || spec.isAccent
+                          ? FontWeight.w900
+                          : FontWeight.w700,
                       letterSpacing: spec.isAction ? 0.2 : 0,
                     ),
                   ),
@@ -670,8 +669,9 @@ class _InutilTvKeyboardDialogState extends State<_InutilTvKeyboardDialog> {
                             style: TextStyle(
                               color: raw.isEmpty ? sub : heading,
                               fontSize: 15,
-                              fontWeight:
-                                  raw.isEmpty ? FontWeight.w500 : FontWeight.w700,
+                              fontWeight: raw.isEmpty
+                                  ? FontWeight.w500
+                                  : FontWeight.w700,
                             ),
                           ),
                         ),

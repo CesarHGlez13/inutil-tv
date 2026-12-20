@@ -48,8 +48,7 @@ class SignedStreamUrlService {
     String scope = '',
   }) {
     final uri = Uri.parse(rawUrl);
-    final exp =
-        _clock().toUtc().add(ttl).millisecondsSinceEpoch ~/ 1000;
+    final exp = _clock().toUtc().add(ttl).millisecondsSinceEpoch ~/ 1000;
     final sig = _computeSignature(
       path: uri.path,
       exp: exp,
@@ -74,8 +73,7 @@ class SignedStreamUrlService {
     if (exp == null || exp <= 0) return false;
 
     final nowSec =
-        (_clock().toUtc().millisecondsSinceEpoch ~/ 1000) -
-            clockSkew.inSeconds;
+        (_clock().toUtc().millisecondsSinceEpoch ~/ 1000) - clockSkew.inSeconds;
     if (exp < nowSec) return false;
 
     final expected = _computeSignature(
@@ -150,7 +148,8 @@ class SignedStreamUrlService {
     if (expRaw.isEmpty || sig.isEmpty) return false;
     final exp = int.tryParse(expRaw);
     if (exp == null || exp <= 0) return false;
-    final nowSec = (now ?? DateTime.now().toUtc()).millisecondsSinceEpoch ~/ 1000;
+    final nowSec =
+        (now ?? DateTime.now().toUtc()).millisecondsSinceEpoch ~/ 1000;
     return exp >= nowSec;
   }
 }

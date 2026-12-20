@@ -1,11 +1,16 @@
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+
+import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import 'adult_content_filter.dart';
+import 'firebase_auth_service.dart';
 import 'inutil_cloud_backup_service.dart';
+import 'my_list_service.dart';
+import 'watch_history.dart';
 
 /// Perfil de visualización dentro de una misma cuenta Inutix (Principal, Niños, etc.).
 @immutable
@@ -69,8 +74,145 @@ class ProfileService extends ChangeNotifier {
     ),
   ];
 
-  static final RegExp _blockedKidsGenresRe = RegExp(
-    r'\b(terror|horror|crimen|crime|adulto|adult|er[oó]tic|xxx|\+18|gore|thriller|suspenso)\b',
+  /// Nivel 1 — contenido sexual/explícito: se bloquea SIEMPRE en Modo Niños,
+  /// aunque el título coincida con una franquicia infantil.
+  static final RegExp _hardAdultRe = RegExp(
+    r'(hentai|ecchi|er[oó]tic|eroge|doujin|xxx|\+18|18\+|r-?18|nc-17|tv-ma|'
+    r'nsfw|uncensored|sin\s*censura|adulto|adult|porno?|softcore|playboy|'
+    r'brazzers|hustler|penthouse|prostitu|escort|stripper|lujuria|seducc|'
+    r'harem|yuri|yaoi|boys?\s*love|girls?\s*love|shoujo\s*ai|shounen\s*ai|'
+    r'oppai|milf|incest|fetish|bdsm|futanari|netorare|\bntr\b|ahegao|loli|'
+    r'shota|succubus|s[uú]cubo|desnud|nudis|\bsex\b|\bsexy\b|sexual|bragas|'
+    r'panties|cincuenta\s*sombras|fifty\s*shades|365\s*d[ií]as|365\s*days|'
+    r'overflow|redo\s*of\s*healer|kaifuku\s*jutsushi|high\s*school\s*dxd|'
+    r'highschool\s*of\s*the\s*dead|ishuzoku|interspecies\s*reviewers|'
+    r'bible\s*black|boku\s*no\s*pico|kiss\s*x\s*sis|yosuga\s*no\s*sora|'
+    r'school\s*days|prison\s*school|shimoneta|keijo|to\s*love[\s-]*ru|'
+    r'monster\s*musume|sekirei|valkyrie\s*drive|queen.?s\s*blade|qwaser|'
+    r'isekai\s*meikyuu|mahou\s*shoujo\s*ni\s*akogarete|gushing\s*over|'
+    r'mato\s*seihei|chained\s*soldier|shuumatsu\s*no\s*harem|'
+    r'world.?s\s*end\s*harem|parallel\s*paradise|futoku\s*no\s*guild|'
+    r'immoral\s*guild|peter\s*grill|vermeil|ayakashi\s*triangle|kuroinu|'
+    r'mankitsu|bitch|yarichin|nu:\s*carnival|domestic\s*girlfriend|'
+    r'kuzu\s*no\s*honkai|plus[\s-]*sized\s*elf|esclav|slave)',
+    caseSensitive: false,
+  );
+
+  /// Nivel 2 — temas maduros (violencia, terror, crimen, drogas, títulos
+  /// adultos conocidos). Bloqueados salvo franquicia infantil verificada.
+  static final RegExp _matureThemesRe = RegExp(
+    r'(terror|horror|crimen|crime|gore|thriller|suspens[eo]|slasher|seinen|'
+    r'josei|16\+|mature|narco|cartel|c[aá]rtel|mafia|sicario|asesin|'
+    r'homicidi|masacre|cad[aá]ver|suicidi|tortur|violaci[oó]n|drogas|sangre|'
+    r'sangrient|violencia|gore|exorcis|satan|sat[aá]nic|poses[ií]on|'
+    r'conjuring|conjuro|ann?abelle|chucky|terrifier|scream|viernes\s*13|'
+    r'zombi|psicol[oó]gic|psychological|psicop|murder|killer|殺人|venganza|'
+    r'sinister|insidious|resident\s*evil|silent\s*hill|breaking\s*bad|'
+    r'euphoria|the\s*boys|rick\s*y\s*morty|rick\s*and\s*morty|south\s*park|'
+    r'padre\s*de\s*familia|family\s*guy|american\s*dad|big\s*mouth|'
+    r'hazbin\s*hotel|helluva\s*boss|invincible|invencible|castlevania|'
+    r'cyberpunk|deadpool|joker|dahmer|squid\s*game|juego\s*del\s*calamar|'
+    r'game\s*of\s*thrones|juego\s*de\s*tronos|house\s*of\s*the\s*dragon|'
+    r'casa\s*del\s*drag[oó]n|walking\s*dead|peaky\s*blinders|hannibal|'
+    r'dexter|bojack|\bsaw\b|se[ñn]or\s*de\s*los\s*cielos|reina\s*del\s*sur|'
+    r'sin\s*senos|rosario\s*tijeras|pablo\s*escobar|scarface|john\s*wick|'
+    r'pulp\s*fiction|kill\s*bill|fight\s*club|american\s*psycho|'
+    r'wolf\s*of\s*wall\s*street|lobo\s*de\s*wall|berserk|goblin\s*slayer|'
+    r'chainsaw\s*man|tokyo\s*ghoul|elfen\s*lied|attack\s*on\s*titan|'
+    r'shingeki|death\s*note|parasyte|kiseijuu|higurashi|corpse\s*party|'
+    r'devilman|hellsing|akame\s*ga\s*kill|mirai\s*nikki|future\s*diary|'
+    r'made\s*in\s*abyss|dorohedoro|vinland|jujutsu\s*kaisen|kimetsu|'
+    r'demon\s*slayer|solo\s*leveling|mushoku\s*tensei|re:?\s*zero|overlord|'
+    r'youjo\s*senki|baki\b|kengan|shuumatsu\s*no\s*valkyrie|ragnarok|'
+    r'dandadan|jigokuraku|hell.?s\s*paradise|claymore|gantz|psycho[\s-]*pass|'
+    r'ergo\s*proxy|evangelion|perfect\s*blue|akira\b|blood[\s+-]*c\b|'
+    r'deadman\s*wonderland|kakegurui|classroom\s*of\s*the\s*elite|'
+    r'kanojo\s*okarishimasu|bisque\s*doll|dress[\s-]*up\s*darling|franxx|'
+    r'gleipnir|platinum\s*end|tomodachi\s*game|tenkuu\s*shinpan|btooom|'
+    r'inuyashiki|banana\s*fish|kill\s*la\s*kill|shokugeki|food\s*wars|'
+    r'shinmai\s*maou|tales\s*of\s*wedding\s*rings|ufc|wwe)',
+    caseSensitive: false,
+  );
+
+  /// Géneros que por sí solos acreditan un título como apto (familia/infantil).
+  /// Política *fail-closed*: si no hay género infantil ni franquicia verificada,
+  /// el título NO se muestra en Modo Niños.
+  static final RegExp _kidsSafeGenreRe = RegExp(
+    r'(infantil|ni[ñn]os|kids|familia|familiar|family|animaci[oó]n|'
+    r'animation|caricatura|cartoon|kodomo|documental|naturaleza)',
+    caseSensitive: false,
+  );
+
+  /// Para anime solo vale una etiqueta explícitamente infantil/familiar
+  /// (JKAnime entrega `genre: "Serie · Sub Español"` sin géneros reales).
+  static final RegExp _kidsSafeAnimeGenreRe = RegExp(
+    r'(infantil|ni[ñn]os|kids|familia|familiar|family|kodomo)',
+    caseSensitive: false,
+  );
+
+  /// Franquicias/títulos infantiles y familiares verificados (se evalúa sólo
+  /// contra el TÍTULO para que una sinopsis con "monstruo" o "vampiro" no
+  /// bloquee Hotel Transylvania, Monsters Inc. o Coco).
+  static final RegExp _kidsSafeFranchiseRe = RegExp(
+    r'(disney|pixar|dreamworks|illumination|ghibli|totoro|ponyo|chihiro|'
+    r'kiki|howl|arrietty|pok[eé]mon|digimon|doraemon|dragon\s*ball|'
+    r'one\s*piece|naruto|boruto|sailor\s*moon|cardcaptor|beyblade|'
+    r'yu[\s-]*gi[\s-]*oh|inazuma\s*eleven|captain\s*tsubasa|'
+    r'super\s*campeones|sonic|mario|minecraft|bob\s*esponja|spongebob|peppa|'
+    r'bluey|paw\s*patrol|patrulla\s*canina|pocoy[oó]|masha|miraculous|'
+    r'ladybug|ben\s*10|hora\s*de\s*aventura|adventure\s*time|gumball|'
+    r'gravity\s*falls|steven\s*universe|phineas|scooby|tom\s*y\s*jerry|'
+    r'tom\s*and\s*jerry|looney\s*tunes|bugs\s*bunny|mickey|minnie|'
+    r'pato\s*donald|goofy|garfield|snoopy|peanuts|pitufos|smurfs|barbie|'
+    r'my\s*little\s*pony|hello\s*kitty|kirby|yo[\s-]*kai\s*watch|bakugan|'
+    r'hamtaro|heidi|astro\s*boy|power\s*rangers|transformers|lego|'
+    r'teen\s*titans|j[oó]venes\s*titanes|avatar:?\s*la\s*leyenda|'
+    r'avatar:?\s*the\s*last|korra|toy\s*story|\bcars\b|frozen|\bcoco\b|'
+    r'encanto|shrek|kung\s*fu\s*panda|madagascar|minions|villano\s*favorito|'
+    r'despicable\s*me|hotel\s*transylvania|era\s*de\s*hielo|ice\s*age|'
+    r'zootopia|intensamente|inside\s*out|moana|vaiana|\bluca\b|\bsoul\b|'
+    r'ratatouille|wall[\s-]*e|nemo|dory|incre[ií]bles|incredibles|'
+    r'monsters\s*inc|monsters\s*university|enredados|tangled|aladd?in|'
+    r'rey\s*le[oó]n|lion\s*king|bella\s*y\s*la\s*bestia|beauty\s*and\s*the\s*beast|'
+    r'cenicienta|cinderella|blancanieves|snow\s*white|pinocho|pinocchio|'
+    r'dumbo|bambi|tarz[aá]n|mulan|h[eé]rcules|stitch|ralph|big\s*hero\s*6|'
+    r'grandes\s*h[eé]roes|elemental|trolls|ven\s*y\s*canta|\bsing\b|'
+    r'mascotas|secret\s*life\s*of\s*pets|jefe\s*en\s*pa[ñn]ales|boss\s*baby|'
+    r'croods|entrenar\s*a\s*tu\s*drag[oó]n|how\s*to\s*train|gato\s*con\s*botas|'
+    r'puss\s*in\s*boots|paddington|wonka|matilda|harry\s*potter|narnia|'
+    r'jumanji|mi\s*pobre\s*angelito|home\s*alone|spy\s*kids|rugrats|'
+    r'hey\s*arnold|danny\s*phantom|padrinos\s*m[aá]gicos|fairly\s*odd|'
+    r'jimmy\s*neutron|chicas\s*superpoderosas|powerpuff|escandalosos|'
+    r'we\s*bare\s*bears|plaza\s*s[eé]samo|sesame\s*street|dora\s*la\s*exploradora|'
+    r'backyardigans|octonauts|pj\s*masks|h[eé]roes\s*en\s*pijamas|cocomelon|'
+    r'plim\s*plim|grinch|lorax|\bklaus\b|megamente|megamind|ferdinand|'
+    r'pollitos\s*en\s*fuga|chicken\s*run|peter\s*rabbit|angry\s*birds|winx|'
+    r'hot\s*wheels|winnie|pooh|muppets|spy\s*x\s*family|haikyuu|slam\s*dunk|'
+    r'my\s*hero\s*academia|boku\s*no\s*hero|black\s*clover|dr\.?\s*stone|'
+    r'little\s*witch\s*academia|precure|pretty\s*cure|yuru\s*camp|bocchi|'
+    r'detective\s*conan|saint\s*seiya|caballeros\s*del\s*zodiaco|keroro|'
+    r'medabots|chi.?s\s*sweet\s*home|moomin|barakamon)',
+    caseSensitive: false,
+  );
+
+  /// Allowlist de canales en vivo para Modo Niños (grupos/marcas infantiles,
+  /// familiares, educativos y documentales de naturaleza).
+  static final RegExp _kidsSafeChannelRe = RegExp(
+    r'(infantil|kids|ni[ñn]os|caricatura|dibujos|animad|familia|familiar|'
+    r'disney|cartoon|cartoonito|nickelodeon|nick\s*jr|nicktoons|'
+    r'discovery\s*kids|boomerang|baby\s*tv|babytv|\bclan\b|pakapaka|'
+    r'once\s*ni[ñn]os|semillitas|tooncast|zoomoo|nat\s*geo\s*kids|educativ|'
+    r'animal\s*planet|nat\s*geo\s*wild|naturaleza|plim\s*plim|peppa|'
+    r'cocomelon|pocoy[oó]|dreamworks|moonbug|ducktv|babyfirst|da\s*vinci)',
+    caseSensitive: false,
+  );
+
+  /// Chips de género visibles en la UI con el Perfil Niños activo.
+  static final RegExp _kidsAllowedChipRe = RegExp(
+    r'^(animaci[oó]n|familia|familiar|infantil|kids|aventura|comedia|'
+    r'fantas[ií]a|deportes|m[uú]sica|magia|documentales?|para\s*ti|'
+    r'populares(\s*hd)?|recientes|estrenos|tendencias|audio\s*latino|'
+    r'cl[aá]sicos\s*latino)$',
     caseSensitive: false,
   );
 
@@ -78,6 +220,7 @@ class ProfileService extends ChangeNotifier {
   String _activeId = 'main';
   String _pinHash = '';
   bool _loaded = false;
+  Future<void>? _loadFuture;
 
   List<UserProfile> get profiles => List.unmodifiable(_profiles);
   UserProfile get activeProfile => _profiles.firstWhere(
@@ -87,9 +230,15 @@ class ProfileService extends ChangeNotifier {
   bool get isKidsMode => activeProfile.isKids;
   bool get hasPin => _pinHash.isNotEmpty;
 
-  Future<void> load({bool force = false}) async {
-    if (_loaded && !force) return;
-    _loaded = true;
+  Future<void> load({bool force = false}) {
+    if (!force && _loadFuture != null) return _loadFuture!;
+    if (_loaded && !force) return Future<void>.value();
+    final future = _loadInternal();
+    _loadFuture = future;
+    return future;
+  }
+
+  Future<void> _loadInternal() async {
     try {
       final sp = await SharedPreferences.getInstance();
       final raw = sp.getString(_kProfilesKey);
@@ -107,26 +256,41 @@ class ProfileService extends ChangeNotifier {
       }
       _activeId = sp.getString(_kActiveIdKey) ?? _profiles.first.id;
       _pinHash = sp.getString(_kPinHashKey) ?? '';
-    } catch (_) {}
+      await Future.wait([
+        WatchHistory().switchProfile(_activeId),
+        MyListService.instance.switchProfile(_activeId),
+      ]);
+      _loaded = true;
+    } catch (_) {
+      _loaded = true;
+    }
     notifyListeners();
   }
 
-  static String _hashPin(String pin) =>
-      sha256.convert(utf8.encode('$_kPinSalt:${pin.trim()}')).toString();
+  static String _hashPin(String pin, {String? uid}) {
+    final cleanUid = (uid ?? '').trim();
+    final salt = cleanUid.isNotEmpty ? '${_kPinSalt}_$cleanUid' : _kPinSalt;
+    return sha256.convert(utf8.encode('$salt:${pin.trim()}')).toString();
+  }
 
   bool verifyPin(String pin) {
     if (!hasPin) return true;
+    final uid = InutilAuthService.instance.currentUser?.uid ?? '';
+    if (uid.isNotEmpty && _hashPin(pin, uid: uid) == _pinHash) return true;
+    // Retrocompatibilidad con hashes guardados antes de la sal por UID.
     return _hashPin(pin) == _pinHash;
   }
 
   Future<bool> setPin(String newPin) async {
     final clean = newPin.trim();
     if (!RegExp(r'^\d{4}$').hasMatch(clean)) return false;
-    _pinHash = _hashPin(clean);
+    final uid = InutilAuthService.instance.currentUser?.uid ?? '';
+    _pinHash = _hashPin(clean, uid: uid);
     notifyListeners();
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_kPinHashKey, _pinHash);
+      InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
     return true;
   }
@@ -138,11 +302,13 @@ class ProfileService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.remove(_kPinHashKey);
+      InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
     return true;
   }
 
   /// Cambia de perfil. Si se intenta salir de Modo Niños y hay PIN, exige [pin].
+  /// Recarga el historial y Mi Lista aislados para el perfil seleccionado.
   Future<bool> switchProfile(String profileId, {String pin = ''}) async {
     final target = _profiles.where((p) => p.id == profileId).firstOrNull;
     if (target == null) return false;
@@ -150,11 +316,20 @@ class ProfileService extends ChangeNotifier {
       return false;
     }
     _activeId = target.id;
-    notifyListeners();
+    debugPrint(
+        '[ProfileService] switchProfile -> ${target.id} (kids=${target.isKids})');
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_kActiveIdKey, _activeId);
+      // Cambiar historial y Mi Lista ANTES de notificar a la UI para evitar
+      // mostrar un destello con títulos del perfil anterior al entrar a Niños.
+      await Future.wait([
+        WatchHistory().switchProfile(_activeId),
+        MyListService.instance.switchProfile(_activeId),
+      ]);
+      InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
+    notifyListeners();
     return true;
   }
 
@@ -175,28 +350,116 @@ class ProfileService extends ChangeNotifier {
     return true;
   }
 
-  Future<bool> deleteProfile(String id) async {
+  Future<bool> deleteProfile(String id, {String pin = ''}) async {
     if (id == 'main' || _profiles.length <= 1) return false;
+    // Evita bypass de control parental borrando el perfil infantil activo.
+    if ((isKidsMode || _activeId == id) && hasPin && !verifyPin(pin)) {
+      return false;
+    }
     _profiles = _profiles.where((p) => p.id != id).toList();
-    if (_activeId == id) _activeId = _profiles.first.id;
+    if (_activeId == id) {
+      _activeId = _profiles.first.id;
+      await Future.wait([
+        WatchHistory().switchProfile(_activeId),
+        MyListService.instance.switchProfile(_activeId),
+      ]);
+    }
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.remove('inutiltv_watch_history_v1_$id');
+      await sp.remove('inutiltv_watched_episodes_v1_$id');
+      await sp.remove('inutiltv_my_list_v1_$id');
+      await sp.remove('inutiltv_my_list_deleted_v1_$id');
+    } catch (_) {}
     notifyListeners();
     await _persistProfiles();
     return true;
   }
 
   /// Verifica si un título VOD es apto para el perfil activo.
+  ///
+  /// Política de 3 capas (fail-closed) en Modo Niños:
+  /// 1. Contenido sexual/explícito → bloqueado siempre.
+  /// 2. Franquicia infantil verificada en el título → permitido.
+  /// 3. Temas maduros → bloqueado; si no, exige género familiar/infantil
+  ///    explícito (para anime sólo `infantil`/`familia`/`kodomo`).
   bool isVodAllowed(VodItem item) {
     if (!isKidsMode) return true;
-    final combined = '${item.genre} ${item.title}';
-    return !_blockedKidsGenresRe.hasMatch(combined);
+    return isVodAllowedForKids(item);
   }
 
-  /// Verifica si un canal en vivo es apto para el perfil activo.
+  /// Evaluación pura del filtro infantil (independiente del perfil activo).
+  static bool isVodAllowedForKids(VodItem item) {
+    // 0. Bloqueo absoluto de contenido adulto explícito (BD JKAnime + TMDB + regex).
+    if (isExplicitAdult(item)) return false;
+    final db = item.kidsAllowed ?? AdultContentFilter.instance.tmdbKidsAllowed(item);
+    if (db != null) return db;
+    final combined = '${item.genre} ${item.title} ${item.overview}';
+    if (_kidsSafeFranchiseRe.hasMatch(item.title)) return true;
+    if (_matureThemesRe.hasMatch(combined)) return false;
+    if (item.isAnime) return _kidsSafeAnimeGenreRe.hasMatch(item.genre);
+    return _kidsSafeGenreRe.hasMatch(item.genre);
+  }
+
+  /// Contenido para adultos (hentai, ecchi, yaoi, yuri, +18, NSFW, erótico,
+  /// certificaciones TMDB TV-MA/R/NC-17/18+, y géneros terror/crimen/suspenso).
+  ///
+  /// Es el filtro unificado que el Perfil Niños aplica en TODAS las listas y
+  /// superficies: rápido (O(1) por clave de contenido, 0 tirones en scroll),
+  /// respaldado por la BD real de JKAnime + TMDB persistente y sin vaciar el
+  /// catálogo familiar ni el shounen mainstream.
+  static bool isExplicitAdult(VodItem item) {
+    if (item.kidsAllowed == false) return true;
+    // 1. Veredicto TMDB persistido (content_ratings TV-MA/18+, release_dates R/NC-17/C/D, adult).
+    if (AdultContentFilter.instance.tmdbKidsAllowed(item) == false) return true;
+    // 2. BD real de JKAnime (hentai, ecchi, yaoi, yuri, shounen-ai, shoujo-ai, terror)
+    //    consultada SIN cachear porque se puebla en background al arrancar.
+    if (AdultContentFilter.instance.isAdultSlug(item)) return true;
+    // 3. Géneros para adultos en la etiqueta del catálogo (corta y fiable).
+    if (_kidsBlockedGenreRe.hasMatch(item.genre)) return true;
+    // 4. Memoización por clave de contenido (no por identidad de objeto, para
+    //    que `toVodItem()` en Home/Seguir viendo también acierte en O(1)).
+    final cacheKey =
+        '${item.id}|${item.title}|${item.genre}|${item.overview.length}';
+    final cached = _hardAdultByKey[cacheKey];
+    if (cached != null) return cached;
+    final combined = '${item.genre} ${item.title} ${item.overview}';
+    final hit = _hardAdultRe.hasMatch(combined);
+    _hardAdultByKey[cacheKey] = hit;
+    if (_hardAdultByKey.length > 512) {
+      _hardAdultByKey.remove(_hardAdultByKey.keys.first);
+    }
+    return hit;
+  }
+
+  /// Géneros que por sí solos acreditan contenido NO apto para el Perfil Niños:
+  /// terror/horror, crimen, suspenso/thriller y etiquetas sexuales/adultas.
+  static final RegExp _kidsBlockedGenreRe = RegExp(
+    r'\b(terror|horror|gore|slasher|thriller|suspense|suspenso|crimen|crime|'
+    r'hentai|ecchi|er[oó]tic[oa]?|yaoi|yuri|adulto?s?)\b',
+    caseSensitive: false,
+  );
+
+  /// Caché LRU acotada por clave de contenido (máx. 512 entradas) para no
+  /// re-evaluar `_hardAdultRe` en cada frame del scroll ni en reconstrucciones
+  /// de `WatchProgress.toVodItem()`.
+  static final Map<String, bool> _hardAdultByKey = <String, bool>{};
+
+  /// Verifica si un canal en vivo es apto para el perfil activo (allowlist).
   bool isChannelAllowed(Channel channel) {
     if (!isKidsMode) return true;
     if (channel.nsfw) return false;
     final combined = '${channel.group} ${channel.name}';
-    return !_blockedKidsGenresRe.hasMatch(combined);
+    if (_hardAdultRe.hasMatch(combined) || _matureThemesRe.hasMatch(combined)) {
+      return false;
+    }
+    return _kidsSafeChannelRe.hasMatch(combined);
+  }
+
+  /// Indica si un chip/categoría de género debe mostrarse en la UI.
+  bool isGenreChipAllowed(String label) {
+    if (!isKidsMode) return true;
+    return _kidsAllowedChipRe.hasMatch(label.trim());
   }
 
   Future<void> _persistProfiles() async {
@@ -217,6 +480,8 @@ class ProfileService extends ChangeNotifier {
     _activeId = 'main';
     _pinHash = '';
     _loaded = false;
+    _loadFuture = null;
+    _hardAdultByKey.clear();
     notifyListeners();
   }
 }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../firebase_config.dart';
+import '../network_config_service.dart';
 import 'visual_track_identity.dart';
 
 /// Winning visual media kind returned by the Inutix Media Vault cascade.
@@ -43,9 +44,10 @@ class MediaVaultBlob {
     if (raw is! Map) return null;
     final rawUrl = (raw['url'] ?? '').toString().trim();
     if (rawUrl.isEmpty) return null;
-    final resolvedUrl = rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
-        ? Uri.tryParse(rawUrl)
-        : baseUri.resolve(rawUrl);
+    final resolvedUrl =
+        rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
+            ? Uri.tryParse(rawUrl)
+            : baseUri.resolve(rawUrl);
     if (resolvedUrl == null) return null;
     return MediaVaultBlob(
       sha256: (raw['sha256'] ?? '').toString().trim(),
@@ -147,7 +149,7 @@ class MediaVaultVisualEntry {
     } else if (canvasBlob != null) {
       final isAppleLegacy =
           canvasBlob.sourceKind.toLowerCase().contains('apple') &&
-          animatedBlob == null;
+              animatedBlob == null;
       winner = isAppleLegacy
           ? MediaVaultVisualWinner.animated
           : MediaVaultVisualWinner.canvas;
@@ -196,7 +198,8 @@ class MediaVaultTrackQuery {
 /// Computes the canonical track key shared byte-for-byte with
 /// `inutix_media_vault/identity.py` (`HANDOFF_CONTRACT.md`).
 String canonicalVisualTrackKey(String title, String artist) {
-  final t = normalVisualText(withoutFeaturedTitle(cleanVisualTrackTitle(title)));
+  final t =
+      normalVisualText(withoutFeaturedTitle(cleanVisualTrackTitle(title)));
   final a = normalVisualText(primaryVisualArtist(artist));
   if (t.isEmpty || a.isEmpty) return '';
   return '$t|$a';
@@ -241,20 +244,18 @@ String? canonicalVisualAssetUriKey(Uri? uri) {
   return key.isEmpty ? null : key;
 }
 
-typedef VaultHttpGet =
-    Future<({int statusCode, String body})?> Function(
-      Uri uri,
-      Map<String, String> headers,
-      Duration timeout,
-    );
+typedef VaultHttpGet = Future<({int statusCode, String body})?> Function(
+  Uri uri,
+  Map<String, String> headers,
+  Duration timeout,
+);
 
-typedef VaultHttpPost =
-    Future<({int statusCode, String body})?> Function(
-      Uri uri,
-      Map<String, String> headers,
-      String jsonBody,
-      Duration timeout,
-    );
+typedef VaultHttpPost = Future<({int statusCode, String body})?> Function(
+  Uri uri,
+  Map<String, String> headers,
+  String jsonBody,
+  Duration timeout,
+);
 
 /// Client for the private Inutix Media Vault (`HANDOFF_CONTRACT.md`).
 ///
@@ -274,11 +275,11 @@ class InutixMediaVaultClient {
     DateTime Function()? clock,
     this.requestTimeout = const Duration(milliseconds: 1800),
     this.circuitCooldown = const Duration(minutes: 5),
-  }) : _explicitBaseUrls = baseUrls,
-       _bearerTokenProvider = bearerTokenProvider ?? _defaultTokenProvider,
-       _httpGet = httpGet ?? _defaultHttpGet,
-       _httpPost = httpPost ?? _defaultHttpPost,
-       _clock = clock ?? DateTime.now;
+  })  : _explicitBaseUrls = baseUrls,
+        _bearerTokenProvider = bearerTokenProvider ?? _defaultTokenProvider,
+        _httpGet = httpGet ?? _defaultHttpGet,
+        _httpPost = httpPost ?? _defaultHttpPost,
+        _clock = clock ?? DateTime.now;
 
   static const int _maxCacheEntries = 300;
   static const int _maxAlbumCacheEntries = 180;
@@ -289,12 +290,29 @@ class InutixMediaVaultClient {
   static final RegExp _youtubeVideoIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
   static HttpClient? _sharedHttpClient;
+  static bool _resetterRegistered = false;
 
   static HttpClient _client() {
+    if (!_resetterRegistered) {
+      _resetterRegistered = true;
+      NetworkConfigService.instance.registerHttpClientResetter(
+        'media_vault_client',
+        resetHttpClient,
+      );
+    }
     return _sharedHttpClient ??= (HttpClient()
-      ..connectionTimeout = const Duration(milliseconds: 1800)
-      ..idleTimeout = const Duration(seconds: 20)
-      ..maxConnectionsPerHost = 4);
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = 2);
+  }
+
+  /// Cierra y recrea el cliente HTTP keep-alive compartido (p. ej. handoff Wi-Fi ↔ Datos).
+  static void resetHttpClient() {
+    final stale = _sharedHttpClient;
+    _sharedHttpClient = null;
+    try {
+      stale?.close(force: true);
+    } catch (_) {}
   }
 
   /// Resolves active Media Vault hosts dynamically so builds without explicit
@@ -325,9 +343,9 @@ class InutixMediaVaultClient {
   final Duration circuitCooldown;
 
   final Map<String, ({MediaVaultVisualEntry? entry, DateTime expiresAt})>
-  _cache = {};
+      _cache = {};
   final Map<String, ({MediaVaultVisualEntry? entry, DateTime expiresAt})>
-  _albumCache = {};
+      _albumCache = {};
   final Map<String, Future<MediaVaultVisualEntry?>> _inFlight = {};
 
   int _consecutiveFailures = 0;
@@ -850,8 +868,7 @@ class InutixMediaVaultClient {
     if (canonicalKey.isEmpty) return null;
     final albumKey = canonicalVisualAlbumKey(cleanAlbum, cleanArtist);
 
-    final dedupeSubject =
-        (kind == MediaVaultContributeKind.animated ||
+    final dedupeSubject = (kind == MediaVaultContributeKind.animated ||
                 kind == MediaVaultContributeKind.cover) &&
             albumKey.isNotEmpty
         ? albumKey
@@ -919,9 +936,8 @@ class InutixMediaVaultClient {
       if (resp == null) continue;
       if (resp.statusCode == 200 || resp.statusCode == 202) {
         final decoded = _tryDecodeJson(resp.body);
-        final status = decoded is Map
-            ? (decoded['status'] ?? '').toString().trim()
-            : '';
+        final status =
+            decoded is Map ? (decoded['status'] ?? '').toString().trim() : '';
         return status.isNotEmpty
             ? status
             : (resp.statusCode == 200 ? 'exists' : 'accepted');

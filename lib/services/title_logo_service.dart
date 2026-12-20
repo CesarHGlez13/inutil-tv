@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 import 'remote_providers_config.dart';
+import 'shared_http_pool.dart';
 
 /// Servicio de resolución y caché de logos tipográficos transparentes (PNG)
 /// para carátulas y cabeceras de títulos estilo Crunchyroll 2026.
@@ -26,7 +27,9 @@ class TitleLogoService {
   final Map<String, Future<String?>> _inFlight = {};
 
   http.Client? _httpClient;
-  http.Client get _client => _httpClient ??= http.Client();
+  http.Client get _client => _httpClient ?? SharedHttpPool.metadata.client;
+
+  static void resetHttpClient() => SharedHttpPool.metadata.resetHttpClient();
 
   @visibleForTesting
   set testClient(http.Client? client) => _httpClient = client;
@@ -189,9 +192,9 @@ class TitleLogoService {
 
     try {
       final uri = Uri.parse('$base/logo').replace(queryParameters: params);
-      final resp = await _client
-          .get(uri, headers: const {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 5));
+      final resp = await _client.get(uri, headers: const {
+        'Accept': 'application/json'
+      }).timeout(const Duration(seconds: 5));
       if (resp.statusCode != 200) return (handled: false, logoUrl: null);
 
       final decoded = jsonDecode(resp.body);

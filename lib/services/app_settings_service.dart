@@ -27,6 +27,7 @@ class AppSettingsService extends ChangeNotifier {
   static const _kShapeStyle = 'inutiltv_appearance_shape_style_v1';
   static const _kPreferredAudio = 'inutiltv_preferred_audio_lang_v1';
   static const _kAudioNormalize = 'inutiltv_audio_normalize_v1';
+  static const _kSpatialAudio = 'inutiltv_spatial_audio_v1';
   static const _kSeasonalDecorations = 'inutiltv_seasonal_decorations_v1';
 
   bool _loaded = false;
@@ -35,6 +36,7 @@ class AppSettingsService extends ChangeNotifier {
   bool _autoNextEpisode = true;
   bool _preloadNextEpisode = true;
   bool _audioNormalize = false;
+  bool _spatialAudio = false;
   bool _seasonalDecorationsEnabled = true;
   int _skipIntroSeconds = 85;
   String _preferredAudioLang = 'auto';
@@ -54,6 +56,7 @@ class AppSettingsService extends ChangeNotifier {
   bool get autoNextEpisode => _autoNextEpisode;
   bool get preloadNextEpisode => _preloadNextEpisode;
   bool get audioNormalize => _audioNormalize;
+  bool get spatialAudio => _spatialAudio;
   bool get seasonalDecorationsEnabled => _seasonalDecorationsEnabled;
   SeasonalEffectMode get seasonalEffectMode => _seasonalDecorationsEnabled
       ? SeasonalEffectMode.auto
@@ -81,14 +84,17 @@ class AppSettingsService extends ChangeNotifier {
       _autoNextEpisode = sp.getBool(_kAutoNext) ?? true;
       _preloadNextEpisode = sp.getBool(_kPreloadNext) ?? true;
       _audioNormalize = sp.getBool(_kAudioNormalize) ?? false;
+      _spatialAudio = sp.getBool(_kSpatialAudio) ?? false;
       _seasonalDecorationsEnabled = sp.getBool(_kSeasonalDecorations) ?? true;
       _skipIntroSeconds = (sp.getInt(_kSkipIntroSec) ?? 85).clamp(30, 150);
       _accent = AppAccent.fromCode(sp.getString(_kAccent));
-      _surfaceMode = SurfaceBackgroundMode.fromCode(sp.getString(_kSurfaceMode));
+      _surfaceMode =
+          SurfaceBackgroundMode.fromCode(sp.getString(_kSurfaceMode));
       _themeMode = AppThemeMode.fromCode(sp.getString(_kThemeMode));
       _visualTheme = AppVisualTheme.fromCode(sp.getString(_kVisualTheme));
       _shapeStyle = AppShapeStyle.fromCode(sp.getString(_kShapeStyle));
-      final rawLang = (sp.getString(_kPreferredAudio) ?? 'auto').trim().toLowerCase();
+      final rawLang =
+          (sp.getString(_kPreferredAudio) ?? 'auto').trim().toLowerCase();
       _preferredAudioLang =
           const {'auto', 'latino', 'sub', 'espanol'}.contains(rawLang)
               ? rawLang
@@ -236,6 +242,17 @@ class AppSettingsService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setBool(_kAudioNormalize, value);
+      InutilTvCloudBackupService.instance.schedulePush();
+    } catch (_) {}
+  }
+
+  Future<void> setSpatialAudio(bool value) async {
+    if (_spatialAudio == value) return;
+    _spatialAudio = value;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setBool(_kSpatialAudio, value);
       InutilTvCloudBackupService.instance.schedulePush();
     } catch (_) {}
   }

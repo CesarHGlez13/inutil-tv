@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
+import 'cuevana_poseidon_service.dart';
+import 'pelisflix_service.dart';
 import 'remote_providers_config.dart';
+import 'shared_http_pool.dart';
 import 'stream_validator.dart';
 import 'tioanime_service.dart';
 
@@ -49,10 +52,14 @@ class JkAnimeService {
     final headers = Map<String, String>.from(_headers);
     if (extra != null) headers.addAll(extra);
     final uri = Uri.parse(url);
+    final client = SharedHttpPool.scrapers.client;
     return method == 'POST'
-        ? await http.post(uri, headers: headers, body: body).timeout(timeout)
-        : await http.get(uri, headers: headers).timeout(timeout);
+        ? await client.post(uri, headers: headers, body: body).timeout(timeout)
+        : await client.get(uri, headers: headers).timeout(timeout);
   }
+
+  /// Cierra el pool HTTP keep-alive compartido de scrapers (handoff de red).
+  static void resetHttpClient() => SharedHttpPool.scrapers.resetHttpClient();
 
   /// Limpia las cachés del servicio (no la memoria de red, que es del proceso).
   @visibleForTesting
@@ -73,10 +80,11 @@ class JkAnimeService {
   /// así que cada slug aquí fue medido con lista distinta al control).
   /// `tipo:` es el parámetro separado de tipo (peliculas/especiales/animes).
   static const List<Map<String, String>> genres = [
+    {'path': 'estado:emision', 'label': 'En Emisión'},
     {'path': '', 'label': 'Populares'},
-    {'path': 'sk:populares', 'label': 'Latino HD'},
-    {'path': 'sk:recientes', 'label': 'Recientes Latino'},
-    {'path': 'tio:populares', 'label': 'TioAnime'},
+    {'path': 'estado:recientes', 'label': 'Estrenos'},
+    {'path': 'sk:populares', 'label': 'Audio Latino'},
+    {'path': 'cat:latino', 'label': 'Clásicos Latino'},
     {'path': 'accion', 'label': 'Acción'},
     {'path': 'aventura', 'label': 'Aventura'},
     {'path': 'comedia', 'label': 'Comedia'},
@@ -123,12 +131,14 @@ class JkAnimeService {
     try {
       final res =
           await _send('GET', baseUrl, timeout: const Duration(seconds: 8));
-      if (res == null) return;
+      if (res == null || res.statusCode != 200) return;
+      final tokenMatch = RegExp(r'''name="csrf-token"\s+content="([^"]+)"''')
+          .firstMatch(res.body);
+      final token = tokenMatch?.group(1)?.trim() ?? '';
+      if (token.isEmpty) return;
       final rawCookie = res.headers['set-cookie'] ?? '';
       _sessionCookie = _formatCookieHeader(rawCookie);
-      final tokenMatch =
-          RegExp(r'''name="csrf-token"\s+content="([^"]+)"''').firstMatch(res.body);
-      _csrfToken = tokenMatch?.group(1) ?? '';
+      _csrfToken = token;
       _sessionExpiry = DateTime.now().add(const Duration(minutes: 30));
     } catch (e) {
       debugPrint('[JkAnimeService] Error obtaining session: $e');
@@ -150,14 +160,23 @@ class JkAnimeService {
   Future<List<VodItem>> fetchDirectory({int page = 1, String? genre}) async {
     try {
       final String url;
-      if (genre != null && genre.startsWith('tipo:')) {
+      if (genre == 'estado:emision') {
+        url =
+            '$baseUrl/directorio?p=$page&estado=emision&filtro=popularidad&tipo=animes';
+      } else if (genre == 'estado:recientes') {
+        url = '$baseUrl/directorio?p=$page&estado=emision&tipo=animes';
+      } else if (genre != null && genre.startsWith('cat:')) {
+        url =
+            '$baseUrl/directorio?p=$page&categoria=${genre.substring(4)}&filtro=popularidad';
+      } else if (genre != null && genre.startsWith('tipo:')) {
         // Parámetro `tipo` del formulario (peliculas/especiales/animes).
         url =
             '$baseUrl/directorio?p=$page&tipo=${genre.substring(5)}&filtro=popularidad';
       } else if (genre != null && genre.isNotEmpty) {
-        url = '$baseUrl/directorio?p=$page&genero=$genre&filtro=popularidad';
+        url =
+            '$baseUrl/directorio?p=$page&genero=$genre&filtro=popularidad&tipo=animes';
       } else {
-        url = '$baseUrl/directorio?p=$page';
+        url = '$baseUrl/directorio?p=$page&filtro=popularidad&tipo=animes';
       }
 
       final res = await _send(
@@ -181,30 +200,46 @@ class JkAnimeService {
       final list = j['data'] as List? ?? [];
 
       final items = <VodItem>[];
+      final defaultAiring = genre == 'estado:emision';
       for (final a in list) {
-        final slug = a['slug'] as String? ?? '';
-        final title = a['title'] as String? ?? slug;
-        final img = a['image'] as String? ?? '';
-        final syn = a['synopsis'] as String? ?? '';
-        final tipo = a['tipo'] as String? ?? 'Anime';
+        if (a is! Map) continue;
+        try {
+          final slug = a['slug']?.toString().trim() ?? '';
+          final title = a['title']?.toString().trim() ?? slug;
+          final img = a['image']?.toString().trim() ?? '';
+          final syn = a['synopsis']?.toString().trim() ?? '';
+          final tipo = a['tipo']?.toString().trim() ?? 'Anime';
+          final rawType = a['type']?.toString().trim() ?? '';
+          final status = a['status']?.toString().trim() ?? '';
+          final estado = a['estado']?.toString().trim() ?? '';
 
-        if (slug.isEmpty) continue;
-        final hdPoster = upgradePosterUrl(img, slug);
+          if (slug.isEmpty) continue;
+          final hdPoster = upgradePosterUrl(img, slug);
+          final isMovie = isMovieType(tipo) || isMovieType(rawType);
+          final airing = isAiringStatus(status, estado) ||
+              (defaultAiring &&
+                  !status.toLowerCase().contains('finished') &&
+                  !estado.toLowerCase().contains('conclu'));
+          if (airing) _airingSlugs.add(slug);
 
-        items.add(VodItem(
-          id: 'jk_$slug',
-          title: title,
-          poster: hdPoster,
-          backdrop: hdPoster,
-          overview: syn,
-          genre: '$tipo · Sub Español',
-          rating: '',
-          isSeries: true,
-          isAnime: true,
-          slug: slug,
-          provider: 'jkanime',
-          quality: 'HD',
-        ));
+          items.add(VodItem(
+            id: 'jk_$slug',
+            title: title.isNotEmpty ? title : slug,
+            poster: hdPoster,
+            backdrop: hdPoster,
+            overview: syn,
+            genre: '$tipo · Sub Español',
+            rating: '',
+            isSeries: !isMovie,
+            isAnime: true,
+            slug: slug,
+            provider: 'jkanime',
+            quality: 'HD',
+            isAiring: airing,
+          ));
+        } catch (_) {
+          continue;
+        }
       }
       return items;
     } catch (e) {
@@ -218,7 +253,8 @@ class JkAnimeService {
     final cleanSlug = slug.replaceAll('jk_', '').trim();
     if (rawUrl.isNotEmpty) {
       if (rawUrl.contains('/animes/image/thumbnail/')) {
-        return rawUrl.replaceFirst('/animes/image/thumbnail/', '/animes/image/');
+        return rawUrl.replaceFirst(
+            '/animes/image/thumbnail/', '/animes/image/');
       }
       if (rawUrl.contains('/thumbnail/')) {
         // El payload de ajax_search usa .../animes/thumbnail/<slug>.jpg; la ruta
@@ -247,10 +283,10 @@ class JkAnimeService {
     final prequels = <({String slug, String title})>[];
     final sequels = <({String slug, String title})>[];
 
-    final h1Match =
-        RegExp(r'<h1[^>]*>([^<]+)</h1>', caseSensitive: false).firstMatch(html) ??
-            RegExp(r'<meta\s+property="og:title"\s+content="([^"]+)"')
-                .firstMatch(html);
+    final h1Match = RegExp(r'<h1[^>]*>([^<]+)</h1>', caseSensitive: false)
+            .firstMatch(html) ??
+        RegExp(r'<meta\s+property="og:title"\s+content="([^"]+)"')
+            .firstMatch(html);
     final rawPageTitle = (h1Match?.group(1) ?? '')
         .replaceAll(
           RegExp(r'\s*-\s*(?:anime|ver|jkanime).*$', caseSensitive: false),
@@ -295,9 +331,11 @@ class JkAnimeService {
             lower.contains('(serie)') || lower.contains('(ona)');
         if (!isSeriesType) continue;
         final cleanTitle = rawText
-            .replaceAll(RegExp(r'\s*\((?:Serie|ONA)\)\s*$', caseSensitive: false), '')
+            .replaceAll(
+                RegExp(r'\s*\((?:Serie|ONA)\)\s*$', caseSensitive: false), '')
             .trim();
-        final entry = (slug: slug, title: cleanTitle.isEmpty ? slug : cleanTitle);
+        final entry =
+            (slug: slug, title: cleanTitle.isEmpty ? slug : cleanTitle);
         if (isPrequel) {
           prequels.add(entry);
         } else {
@@ -307,6 +345,68 @@ class JkAnimeService {
     }
     return (prequels: prequels, sequels: sequels, pageTitle: rawPageTitle);
   }
+
+  // IMPORTANTE: JKAnime incluye `class="enemision"` en TODAS sus fichas
+  // (incluso animes concluidos como Naruto o Jujutsu Kaisen). Solo
+  // `data-status="currently"` y `Estado: En emision` reflejan emisión real.
+  static final RegExp _reHtmlAiring = RegExp(
+    r'data-status="currently"|Estado:\s*</span>\s*<[^>]*>\s*En\s+emisi',
+    caseSensitive: false,
+  );
+
+  static final RegExp _reFranchiseStopWords = RegExp(
+    r'\b(?:\d+(?:st|nd|rd|th)|season|part|parte|cour|tv|movie|film|special|ova|ona|final|the)\b',
+    caseSensitive: false,
+  );
+
+  static String _normFranchiseText(String raw) =>
+      StreamValidator.stripAccents(raw)
+          .toLowerCase()
+          .replaceAll(RegExp(r'[\(\)\[\]]'), ' ')
+          .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+
+  /// Valida que una precuela/secuela enlazada por JKAnime pertenezca a la MISMA
+  /// serie/franquicia principal y no sea un spin-off distinto (p. ej. rechaza
+  /// `Boruto: Naruto Next Generations` dentro de `Naruto`, o `Vigilante: Boku
+  /// no Hero Academia Illegals` dentro de `Boku no Hero Academia`).
+  @visibleForTesting
+  static bool isSameFranchiseSeason(String baseTitle, String candidateTitle) {
+    final baseHeadRaw =
+        baseTitle.contains(':') ? baseTitle.split(':').first : baseTitle;
+    final candHeadRaw = candidateTitle.contains(':')
+        ? candidateTitle.split(':').first
+        : candidateTitle;
+    final b = _normFranchiseText(baseHeadRaw)
+        .replaceAll(_reFranchiseStopWords, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final cHead = _normFranchiseText(candHeadRaw)
+        .replaceAll(_reFranchiseStopWords, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (b.isEmpty || cHead.isEmpty) return false;
+    if (cHead == b) return true;
+    return cHead.startsWith('$b ') || b.startsWith('$cHead ');
+  }
+
+  final Set<String> _airingSlugs = <String>{};
+
+  static bool isAiringStatus(String status, [String estado = '']) {
+    final s = '${status.toLowerCase()} ${estado.toLowerCase()}';
+    return s.contains('currently') ||
+        s.contains('emision') ||
+        s.contains('emisión');
+  }
+
+  static bool isMovieType(String rawType) {
+    final t = StreamValidator.stripAccents(rawType).toLowerCase().trim();
+    return t.contains('pelicula') || t.contains('movie');
+  }
+
+  bool isSlugAiring(String slug) =>
+      _airingSlugs.contains(slug.replaceAll('jk_', '').trim());
 
   Future<String?> _fetchAnimePageHtml(String slug) async {
     final cleanSlug = slug.replaceAll('jk_', '').trim();
@@ -319,13 +419,16 @@ class JkAnimeService {
       if (res == null || res.statusCode != 200) return null;
       final html = res.body;
       _pageHtmlCache[cleanSlug] = html;
+      if (_reHtmlAiring.hasMatch(html)) {
+        _airingSlugs.add(cleanSlug);
+      }
 
       // Hidratar _metaCache de paso para no hacer doble GET al cargar episodios
       final idMatch =
           RegExp(r'''/ajax/(?:search_)?episodes/(\d+)/''').firstMatch(html);
       if (idMatch != null) {
-        final csrfMatch =
-            RegExp(r'''name="csrf-token"\s+content="([^"]+)"''').firstMatch(html);
+        final csrfMatch = RegExp(r'''name="csrf-token"\s+content="([^"]+)"''')
+            .firstMatch(html);
         final cookie = _formatCookieHeader(res.headers['set-cookie'] ?? '');
         _metaCache[cleanSlug] = _JkAnimeMeta(
           ajaxId: idMatch.group(1)!,
@@ -348,9 +451,21 @@ class JkAnimeService {
     String fallbackTitle = '',
     List<VodSeasonRef> seedRefs = const [],
   }) async {
-    final startSlug = slug.replaceAll('jk_', '').trim();
+    final startSlug = slug.replaceAll('jk_', '').trim().toLowerCase();
     if (startSlug.isEmpty) return seedRefs;
-    if (_seasonChainCache.containsKey(startSlug)) {
+    final seedKey = seedRefs
+        .where((s) => s.provider.isEmpty || s.provider == 'jkanime')
+        .map((s) => s.slug.replaceAll('jk_', '').trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    final cacheKey =
+        seedKey.isEmpty ? startSlug : '$startSlug|${seedKey.join(",")}';
+    if (_seasonChainCache.containsKey(cacheKey)) {
+      return _seasonChainCache[cacheKey]!;
+    }
+    if (seedKey.isEmpty && _seasonChainCache.containsKey(startSlug)) {
       return _seasonChainCache[startSlug]!;
     }
 
@@ -371,50 +486,83 @@ class JkAnimeService {
     final startRel = parseRelatedSeasons(startHtml);
     final currentTitle =
         startRel.pageTitle.isNotEmpty ? startRel.pageTitle : fallbackTitle;
+    final franchiseAnchor =
+        currentTitle.isNotEmpty ? currentTitle : startSlug.replaceAll('-', ' ');
 
-    // Caminar hacia atrás (Precuelas, máx 5 saltos)
+    // Caminar hacia atrás (Precuelas, máx 12 saltos; filtra spin-offs ajenos).
     final visited = <String>{startSlug};
     final before = <({String slug, String title})>[];
+    var chainComplete = true;
     var curRel = startRel;
-    for (var hop = 0; hop < 5; hop++) {
+    for (var hop = 0; hop < 12; hop++) {
       final nextPre = curRel.prequels
-          .where((p) => !visited.contains(p.slug))
+          .where((p) =>
+              !visited.contains(p.slug.toLowerCase()) &&
+              isSameFranchiseSeason(franchiseAnchor, p.title))
           .firstOrNull;
       if (nextPre == null) break;
-      visited.add(nextPre.slug);
+      visited.add(nextPre.slug.toLowerCase());
       before.insert(0, nextPre);
       final html = await _fetchAnimePageHtml(nextPre.slug);
-      if (html == null) break;
+      if (html == null) {
+        chainComplete = false;
+        break;
+      }
       curRel = parseRelatedSeasons(html);
     }
 
-    // Caminar hacia adelante (Secuelas, máx 6 saltos)
+    // Caminar hacia adelante (Secuelas, máx 16 saltos; frena en spin-offs como Boruto).
     final after = <({String slug, String title})>[];
     curRel = startRel;
-    for (var hop = 0; hop < 6; hop++) {
+    for (var hop = 0; hop < 16; hop++) {
       final nextSeq = curRel.sequels
-          .where((s) => !visited.contains(s.slug))
+          .where((s) =>
+              !visited.contains(s.slug.toLowerCase()) &&
+              isSameFranchiseSeason(franchiseAnchor, s.title))
           .firstOrNull;
       if (nextSeq == null) break;
-      visited.add(nextSeq.slug);
+      visited.add(nextSeq.slug.toLowerCase());
       after.add(nextSeq);
       final html = await _fetchAnimePageHtml(nextSeq.slug);
-      if (html == null) break;
+      if (html == null) {
+        chainComplete = false;
+        break;
+      }
       curRel = parseRelatedSeasons(html);
     }
 
     final ordered = <({String slug, String title})>[
       ...before,
-      (slug: startSlug, title: currentTitle.isNotEmpty ? currentTitle : startSlug),
+      (
+        slug: startSlug,
+        title: currentTitle.isNotEmpty ? currentTitle : startSlug
+      ),
       ...after,
     ];
 
-    // Anexar cualquier referencia semilla de JKAnime agrupada desde el grid
+    // Anexar referencias semilla extra solo si no existen ya en la cadena
+    // cronológica real, ordenadas por su número cronológico (sin pisar una T1 real
+    // descubierta por precuelas).
+    final extraSeeds = <({String slug, String title, int seasonNum})>[];
     for (final seed in seedRefs) {
       if (seed.provider.isNotEmpty && seed.provider != 'jkanime') continue;
       final clean = seed.slug.replaceAll('jk_', '').trim();
-      if (clean.isNotEmpty && visited.add(clean)) {
-        ordered.add((slug: clean, title: seed.title));
+      final norm = clean.toLowerCase();
+      if (norm.isNotEmpty && visited.add(norm)) {
+        extraSeeds.add((
+          slug: clean,
+          title: seed.title,
+          seasonNum: seed.seasonNumber,
+        ));
+      }
+    }
+    extraSeeds.sort((a, b) =>
+        VodItem.compareSeasonChrono(a.seasonNum, b.seasonNum));
+    for (final seed in extraSeeds) {
+      if (seed.seasonNum <= 1 && before.isEmpty && ordered.isNotEmpty) {
+        ordered.insert(0, (slug: seed.slug, title: seed.title));
+      } else {
+        ordered.add((slug: seed.slug, title: seed.title));
       }
     }
 
@@ -428,27 +576,47 @@ class JkAnimeService {
         ),
     ];
 
-    for (final r in refs) {
-      _seasonChainCache[r.slug] = refs;
+    if (chainComplete) {
+      _seasonChainCache[cacheKey] = refs;
+      if (seedKey.isEmpty) {
+        for (final r in refs) {
+          _seasonChainCache[r.slug.toLowerCase()] = refs;
+        }
+      }
     }
     return refs;
   }
 
-  /// Obtiene la sinopsis real en español y póster HD desde la ficha del anime.
-  Future<({String overview, String poster})> fetchAnimeMetaDetails(
+  /// Obtiene la sinopsis real en español, póster HD y estado de emisión desde la ficha del anime.
+  Future<({String overview, String poster, bool isAiring, List<String> genres})>
+      fetchAnimeMetaDetails(
     String slug,
   ) async {
     final cleanSlug = slug.replaceAll('jk_', '').trim();
-    if (cleanSlug.isEmpty) return (overview: '', poster: '');
+    if (cleanSlug.isEmpty) {
+      return (
+        overview: '',
+        poster: '',
+        isAiring: false,
+        genres: const <String>[]
+      );
+    }
     try {
       final html = await _fetchAnimePageHtml(cleanSlug);
-      if (html == null) return (overview: '', poster: '');
+      if (html == null) {
+        return (
+          overview: '',
+          poster: '',
+          isAiring: false,
+          genres: const <String>[]
+        );
+      }
 
-      final synMatch =
-          RegExp(r'<p\s+class="[^"]*sinopsis[^"]*"[^>]*>(.*?)</p>', dotAll: true)
-                  .firstMatch(html) ??
-              RegExp(r'<meta\s+name="description"\s+content="([^"]+)"')
-                  .firstMatch(html);
+      final synMatch = RegExp(r'<p\s+class="[^"]*sinopsis[^"]*"[^>]*>(.*?)</p>',
+                  dotAll: true)
+              .firstMatch(html) ??
+          RegExp(r'<meta\s+name="description"\s+content="([^"]+)"')
+              .firstMatch(html);
       var syn = (synMatch?.group(1) ?? '')
           .replaceAll(RegExp(r'<[^>]+>'), ' ')
           .replaceAll(RegExp(r'\s+'), ' ')
@@ -461,9 +629,25 @@ class JkAnimeService {
           .firstMatch(html)
           ?.group(1);
       final poster = upgradePosterUrl(ogImg ?? '', cleanSlug);
-      return (overview: syn, poster: poster);
+      final airing =
+          _airingSlugs.contains(cleanSlug) || _reHtmlAiring.hasMatch(html);
+      if (airing) _airingSlugs.add(cleanSlug);
+      // Géneros reales del anime (la ficha los expone en `Generos:`); se usan
+      // para el filtro del Perfil Niños en lugar de la etiqueta genérica.
+      final genres = _parseDetailGenres(html);
+      return (
+        overview: syn,
+        poster: poster,
+        isAiring: airing,
+        genres: genres,
+      );
     } catch (_) {
-      return (overview: '', poster: upgradePosterUrl('', cleanSlug));
+      return (
+        overview: '',
+        poster: upgradePosterUrl('', cleanSlug),
+        isAiring: _airingSlugs.contains(cleanSlug),
+        genres: const <String>[],
+      );
     }
   }
 
@@ -485,7 +669,7 @@ class JkAnimeService {
     for (final q in queriesToTry) {
       final hits = await _performAjaxSearch(q);
       for (final it in hits) {
-        if (seen.add(it.slug)) {
+        if (seen.add(it.slug.toLowerCase())) {
           merged.add(it);
         }
       }
@@ -554,6 +738,9 @@ class JkAnimeService {
 
         if (slug.isEmpty) continue;
         final hdPoster = upgradePosterUrl(thumb, slug);
+        final isMovie = isMovieType(type);
+        final airing = isAiringStatus(status);
+        if (airing) _airingSlugs.add(slug);
 
         items.add(VodItem(
           id: 'jk_$slug',
@@ -563,11 +750,12 @@ class JkAnimeService {
           overview: status.isNotEmpty ? 'Estado: $status' : '',
           genre: '$type · Sub Español',
           rating: '',
-          isSeries: true,
+          isSeries: !isMovie,
           isAnime: true,
           slug: slug,
           provider: 'jkanime',
           quality: 'HD',
+          isAiring: airing,
         ));
       }
       return items;
@@ -582,6 +770,26 @@ class JkAnimeService {
     if (_metaCache.containsKey(cleanSlug)) return _metaCache[cleanSlug];
     await _fetchAnimePageHtml(cleanSlug);
     return _metaCache[cleanSlug];
+  }
+
+  /// Extrae los géneros reales de la ficha de un anime (`Generos:` + enlaces
+  /// `/genero/<slug>/`) para el filtro del Perfil Niños.
+  @visibleForTesting
+  static List<String> parseDetailGenres(String html) =>
+      _parseDetailGenres(html);
+
+  static final RegExp _reDetailGenre = RegExp(
+    r'/genero/([a-z0-9-]+)/"[^>]*>([^<]+)<',
+    caseSensitive: false,
+  );
+
+  static List<String> _parseDetailGenres(String html) {
+    final out = <String>[];
+    for (final m in _reDetailGenre.allMatches(html)) {
+      final label = (m.group(2) ?? '').trim();
+      if (label.isNotEmpty && !out.contains(label)) out.add(label);
+    }
+    return out;
   }
 
   /// Carga una página específica de episodios de JKAnime (16 episodios por página)
@@ -618,19 +826,43 @@ class JkAnimeService {
 
       final url = page <= 1
           ? '$baseUrl/ajax/episodes/${meta.ajaxId}/'
-          : '$baseUrl/ajax/episodes/${meta.ajaxId}/?p=$page';
+          : '$baseUrl/ajax/episodes/${meta.ajaxId}/$page/';
 
-      final postRes = await _send(
+      final effectiveCookie =
+          meta.cookie.isNotEmpty ? meta.cookie : (_sessionCookie ?? '');
+      var postRes = await _send(
         'POST',
         url,
         extra: {
           if (meta.csrf.isNotEmpty) 'X-CSRF-TOKEN': meta.csrf,
-          if (meta.cookie.isNotEmpty) 'Cookie': meta.cookie,
+          if (effectiveCookie.isNotEmpty) 'Cookie': effectiveCookie,
           'X-Requested-With': 'XMLHttpRequest',
           'Referer': meta.pageUrl,
         },
         timeout: const Duration(seconds: 10),
       );
+
+      // Si el token CSRF caducó (419), refrescar metadatos y reintentar una vez.
+      if (postRes != null && postRes.statusCode == 419) {
+        _metaCache.remove(cleanSlug);
+        final refreshed = await _resolveAnimeMeta(cleanSlug);
+        if (refreshed != null) {
+          final freshCookie = refreshed.cookie.isNotEmpty
+              ? refreshed.cookie
+              : (_sessionCookie ?? '');
+          postRes = await _send(
+            'POST',
+            url,
+            extra: {
+              if (refreshed.csrf.isNotEmpty) 'X-CSRF-TOKEN': refreshed.csrf,
+              if (freshCookie.isNotEmpty) 'Cookie': freshCookie,
+              'X-Requested-With': 'XMLHttpRequest',
+              'Referer': refreshed.pageUrl,
+            },
+            timeout: const Duration(seconds: 10),
+          );
+        }
+      }
 
       if (postRes != null && postRes.statusCode == 200) {
         final j = jsonDecode(postRes.body) as Map<String, dynamic>;
@@ -640,10 +872,13 @@ class JkAnimeService {
         final eps = <VodEpisode>[];
 
         for (final ep in data) {
-          final numVal = ep['number'] is int
-              ? ep['number'] as int
-              : int.tryParse(ep['number'].toString()) ?? 1;
-          final title = ep['title'] as String? ?? 'Episodio $numVal';
+          if (ep is! Map) continue;
+          final numVal = VodEpisode.parseStrictInt(ep['number']);
+          // Omitir especiales fraccionarios ("12.5") o valores inválidos para
+          // que jamás colapsen ni sobrescriban el Episodio 1.
+          if (numVal == null || numVal <= 0) continue;
+          final rawTitle = ep['title'] as String? ?? 'Episodio $numVal';
+          final title = VodEpisode.sanitizeEpisodeTitle(rawTitle, numVal);
           final img = ep['image'] as String? ?? '';
           final thumb = img.isNotEmpty
               ? 'https://cdn.jkdesa.com/assets/images/animes/video/image_thumb/$img'
@@ -662,9 +897,9 @@ class JkAnimeService {
           ));
         }
 
-        eps.sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+        final normalized = VodEpisode.normalizeList(eps);
         return JkEpisodePageResult(
-          episodes: eps,
+          episodes: normalized,
           currentPage: page,
           lastPage: lastPage < 1 ? 1 : lastPage,
           totalEpisodes: total,
@@ -672,7 +907,8 @@ class JkAnimeService {
         );
       }
     } catch (e) {
-      debugPrint('[JkAnimeService] Error fetchEpisodesPage($slug, p=$page): $e');
+      debugPrint(
+          '[JkAnimeService] Error fetchEpisodesPage($slug, p=$page): $e');
     }
 
     return const JkEpisodePageResult(
@@ -711,9 +947,37 @@ class JkAnimeService {
         for (final r in rest) {
           all.addAll(r.episodes);
         }
-        final seen = <int>{};
-        final unique = all.where((e) => seen.add(e.episodeNumber)).toList()
-          ..sort((a, b) => a.episodeNumber.compareTo(b.episodeNumber));
+        final unique = VodEpisode.normalizeList(all);
+        // Guard anti-truncado: si alguna página devolvió menos de totalEpisodes
+        // (p. ej. límite momentáneo de red), completamos respetando la numeración
+        // inicial real (p. ej. temporadas que inician en el ep 25, no siempre 1).
+        if (first.totalEpisodes > unique.length && unique.isNotEmpty) {
+          final byNum = <int, VodEpisode>{
+            for (final e in unique) e.episodeNumber: e,
+          };
+          final startNum = unique.first.episodeNumber > 1 &&
+                  unique.first.episodeNumber <= 500
+              ? unique.first.episodeNumber
+              : 1;
+          final endNum = startNum + first.totalEpisodes - 1;
+          final filled = <VodEpisode>[];
+          for (var n = startNum; n <= endNum; n++) {
+            filled.add(
+              byNum[n] ??
+                  VodEpisode(
+                    id: '$baseUrl/$cleanSlug/$n/',
+                    title: 'Episodio $n',
+                    episodeNumber: n,
+                    seasonNumber: seasonNumber,
+                    duration: '24 min',
+                    overview: 'Capítulo subtitulado en español.',
+                    slug: '$cleanSlug/$n',
+                    provider: 'jkanime',
+                  ),
+            );
+          }
+          return VodEpisode.normalizeList([...unique, ...filled]);
+        }
         return unique;
       }
 
@@ -724,8 +988,13 @@ class JkAnimeService {
         final byNum = <int, VodEpisode>{
           for (final e in first.episodes) e.episodeNumber: e,
         };
+        final startNum = first.episodes.first.episodeNumber > 1 &&
+                first.episodes.first.episodeNumber <= 500
+            ? first.episodes.first.episodeNumber
+            : 1;
+        final endNum = startNum + first.totalEpisodes - 1;
         final full = <VodEpisode>[];
-        for (var n = 1; n <= first.totalEpisodes; n++) {
+        for (var n = startNum; n <= endNum; n++) {
           full.add(
             byNum[n] ??
                 VodEpisode(
@@ -740,10 +1009,10 @@ class JkAnimeService {
                 ),
           );
         }
-        return full;
+        return VodEpisode.normalizeList([...first.episodes, ...full]);
       }
 
-      return first.episodes;
+      return VodEpisode.normalizeList(first.episodes);
     } catch (e) {
       debugPrint('[JkAnimeService] Error cargando episodios de $slug: $e');
       return [];
@@ -757,25 +1026,14 @@ class JkAnimeService {
     List<VodSeasonRef> seasonRefs,
   ) async {
     if (seasonRefs.isEmpty) return [];
-    final capped = seasonRefs.take(8).toList();
+    final capped = seasonRefs.take(12).toList();
     final perSeason = await Future.wait([
       for (final ref in capped)
         fetchEpisodes(ref.slug, seasonNumber: ref.seasonNumber),
     ]);
-    final all = <VodEpisode>[];
-    final seen = <String>{};
-    for (final list in perSeason) {
-      for (final ep in list) {
-        if (seen.add('${ep.seasonNumber}#${ep.episodeNumber}')) {
-          all.add(ep);
-        }
-      }
-    }
-    all.sort((a, b) {
-      final s = a.seasonNumber.compareTo(b.seasonNumber);
-      return s != 0 ? s : a.episodeNumber.compareTo(b.episodeNumber);
-    });
-    return all;
+    return VodEpisode.normalizeList([
+      for (final list in perSeason) ...list,
+    ]);
   }
 
   /// Resuelve TODAS las fuentes HLS activas de un episodio de anime (multi-servidor)
@@ -805,8 +1063,8 @@ class JkAnimeService {
       final episodePageUrl = '$baseUrl/$slug/$episodeNumber/';
       String? pageHtml;
       onStatus?.call('Buscando servidores (Ep. $episodeNumber)...');
-      final r = await _send(
-          'GET', episodePageUrl, timeout: const Duration(seconds: 8));
+      final r = await _send('GET', episodePageUrl,
+          timeout: const Duration(seconds: 8));
       if (r != null && r.statusCode == 200) {
         pageHtml = r.body;
       } else {
@@ -831,7 +1089,6 @@ class JkAnimeService {
         onStatus?.call('Verificando servidores rápidos...');
         final batchResults = await Future.wait(
           List.generate(batch.length, (offset) async {
-            final idx = i + offset + 1;
             final playerUrl = batch[offset];
             try {
               final pRes = await _send(
@@ -876,7 +1133,7 @@ class JkAnimeService {
               return (
                 source: StreamSource(
                   url: streamUrl,
-                  quality: 'Servidor #$idx · HD',
+                  quality: 'HD · Sub',
                   server: 'jkanime',
                   headers: playbackHeaders,
                 ),
@@ -901,6 +1158,67 @@ class JkAnimeService {
       scored.sort((a, b) => b.score.compareTo(a.score));
       sources.addAll(scored.map((e) => e.source));
 
+      // Respaldo integrado: extraer embeds de `var servers = [...]` (VOE,
+      // StreamWish, VidHide) cuando los reproductores internos `video[]` fallan.
+      if (sources.isEmpty && pageHtml != null && pageHtml.isNotEmpty) {
+        final remoteEmbeds = extractRemoteServerEmbeds(pageHtml);
+        if (remoteEmbeds.isNotEmpty) {
+          onStatus?.call('Probando servidores de respaldo...');
+          final cp = CuevanaPoseidonService();
+          final pf = PelisflixService();
+          final embedResults = await Future.wait(
+            remoteEmbeds.take(4).map((e) async {
+              try {
+                List<StreamSource> cands = const [];
+                if (e.server == 'voe') {
+                  final stream = await pf.decryptVoe(
+                    e.url,
+                    referer: episodePageUrl,
+                  );
+                  if (stream != null && stream.isNotEmpty) {
+                    cands = [
+                      StreamSource(
+                        url: stream,
+                        quality: 'HD · Sub',
+                        server: 'voe',
+                        headers: const {
+                          'User-Agent': StreamValidator.defaultUserAgent,
+                        },
+                      ),
+                    ];
+                  }
+                } else if (e.server == 'streamwish') {
+                  cands = await cp.extractStreamWishCandidates(
+                    e.url,
+                    label: 'HD · Sub',
+                  );
+                } else if (e.server == 'vidhide') {
+                  cands = await cp.extractVidHideCandidates(
+                    e.url,
+                    label: 'HD · Sub',
+                  );
+                }
+                for (final cand in cands) {
+                  final probe = await StreamValidator.probeUrl(
+                    cand.url,
+                    headers: cand.headers,
+                    timeout: const Duration(seconds: 7),
+                    server: e.server,
+                  );
+                  if (probe.isValid) return cand;
+                }
+              } catch (_) {}
+              return null;
+            }),
+          );
+          for (final s in embedResults) {
+            if (s != null && seenUrls.add(s.url)) {
+              sources.add(s);
+            }
+          }
+        }
+      }
+
       // Failover automático a TioAnime (YourUpload MP4 verificado) si JKAnime falló
       if (sources.isEmpty) {
         final backup = await TioAnimeService().resolveEpisodeFallback(
@@ -922,6 +1240,63 @@ class JkAnimeService {
     }
 
     return sources;
+  }
+
+  /// Extrae y decodifica los servidores remotos embebidos en `var servers = [...]`
+  /// dentro del HTML del capítulo de JKAnime (`VOE`, `Streamwish`, `VidHide`).
+  @visibleForTesting
+  static List<({String server, String url})> extractRemoteServerEmbeds(
+    String html,
+  ) {
+    final m = RegExp(
+      r'var\s+servers\s*=\s*(\[.*?\]);',
+      dotAll: true,
+    ).firstMatch(html);
+    if (m == null) return const [];
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(m.group(1)!);
+    } catch (_) {
+      return const [];
+    }
+    if (decoded is! List) return const [];
+
+    final out = <({String server, String url})>[];
+    final seen = <String>{};
+    for (final raw in decoded) {
+      if (raw is! Map) continue;
+      final serverRaw = (raw['server'] ?? '').toString().toLowerCase().trim();
+      final remoteB64 = (raw['remote'] ?? '').toString().trim();
+      if (remoteB64.isEmpty) continue;
+
+      String? normalizedServer;
+      if (serverRaw.contains('voe')) {
+        normalizedServer = 'voe';
+      } else if (serverRaw.contains('streamwish') ||
+          serverRaw.contains('wishembed') ||
+          serverRaw.contains('wish')) {
+        normalizedServer = 'streamwish';
+      } else if (serverRaw.contains('vidhide') || serverRaw.contains('filelions')) {
+        normalizedServer = 'vidhide';
+      }
+      if (normalizedServer == null) continue;
+
+      try {
+        final padded = base64.normalize(remoteB64);
+        final url = utf8.decode(base64.decode(padded), allowMalformed: true).trim();
+        if (url.startsWith('http') && seen.add(url)) {
+          out.add((server: normalizedServer, url: url));
+        }
+      } catch (_) {}
+    }
+    // Priorizar VOE -> StreamWish -> VidHide
+    int prio(String s) => switch (s) {
+          'voe' => 0,
+          'streamwish' => 1,
+          _ => 2,
+        };
+    out.sort((a, b) => prio(a.server).compareTo(prio(b.server)));
+    return out;
   }
 
   /// Compatibilidad: devuelve la primera URL HLS activa

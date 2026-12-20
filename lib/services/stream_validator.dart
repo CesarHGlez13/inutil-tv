@@ -2,10 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
-import 'network_config_service.dart';
+import 'shared_http_pool.dart';
 
 /// Resultado granular de la validación de un enlace de video:
 /// - [valid]: bytes multimedia reales verificados (MPEG-TS, MP4, MKV, AES-128).
@@ -138,7 +139,8 @@ class StreamHostHealth {
     if (st.penalizedUntil != null && now.isBefore(st.penalizedUntil!)) {
       return 100 + st.stallCount * 10;
     }
-    if (st.ewmaBytesPerSec > 0 && st.ewmaBytesPerSec < _slowThresholdBytesPerSec) {
+    if (st.ewmaBytesPerSec > 0 &&
+        st.ewmaBytesPerSec < _slowThresholdBytesPerSec) {
       return 50;
     }
     return 0;
@@ -505,27 +507,28 @@ class StreamValidator {
     if (l.startsWith('http://127.0.0.1') || l.startsWith('http://localhost')) {
       return false;
     }
+    // Los manifiestos HLS oficiales de YouTube (googlevideo.com) ya son 100%
+    // estándar con pistas #EXT-X-MEDIA multi-audio y HTTP/2; libmpv los reproduce
+    // directo sin necesidad de reescritura de segmentos .image/.png.
+    if (l.contains('.googlevideo.com/')) {
+      return false;
+    }
     return l.contains('.m3u8') ||
         l.contains('/stream/') ||
         l.contains('master.txt') ||
         l.contains('hls');
   }
 
-  /// Cliente HTTP de validación: respeta el proxy corporativo y el DNS seguro
-  /// configurados en Ajustes (ver `NetworkConfigService`) y mantiene keep-alive
-  /// entre master.m3u8 -> index.m3u8 -> primer segmento .ts (1 solo handshake TLS).
+  /// Cliente HTTP compartido keep-alive de validación (`maxConnectionsPerHost=2`,
+  /// `idleTimeout=15s`). Respetando proxy/DNS seguro y reiniciable en handoff.
   static HttpClient _validationClient(Duration timeout) {
-    final client = HttpClient()
-      ..idleTimeout = const Duration(seconds: 15)
-      ..maxConnectionsPerHost = 4
-      ..badCertificateCallback = (_, __, ___) => true;
-    NetworkConfigService.instance.apply(
-      client,
-      tolerateBadCertificates: true,
-      connectTimeout: timeout,
-    );
+    final client = SharedHttpPool.validation.ioClient;
+    client.connectionTimeout = timeout;
     return client;
   }
+
+  /// Cierra sockets keep-alive de validación (handoff de red).
+  static void resetHttpClient() => SharedHttpPool.validation.resetHttpClient();
 
   /// Verifica en red que [url] entregue video reproducible real (NO DMCA HTML).
   static Future<bool> validateUrl(
@@ -575,11 +578,33 @@ class StreamValidator {
     HttpClient? sharedClient,
     String? server,
   }) async {
+    final res = await _probeUrlInner(
+      url,
+      headers: headers,
+      timeout: timeout,
+      depth: depth,
+      sharedClient: sharedClient,
+      server: server,
+    );
+    // Cada sonda de nivel superior alimenta la caché de la carrera de
+    // servidores: así el reproductor ordena por velocidad real medida en
+    // la resolución sin volver a tocar la red.
+    if (depth == 0) ServerRace.remember(url, res, server: server);
+    return res;
+  }
+
+  static Future<StreamProbeResult> _probeUrlInner(
+    String url, {
+    Map<String, String> headers = const {},
+    Duration timeout = const Duration(seconds: 8),
+    int depth = 0,
+    HttpClient? sharedClient,
+    String? server,
+  }) async {
     if (depth > 3 || !url.startsWith('http')) {
       return const StreamProbeResult(status: StreamValidationStatus.invalid);
     }
 
-    final ownsClient = sharedClient == null;
     final client = sharedClient ?? _validationClient(timeout);
     final totalSw = Stopwatch()..start();
 
@@ -653,7 +678,7 @@ class StreamValidator {
             nextLower.contains('playlist');
 
         if (isSubPlaylist && depth < 2) {
-          return await probeUrl(
+          return await _probeUrlInner(
             nextUri,
             headers: headers,
             timeout: timeout,
@@ -687,9 +712,8 @@ class StreamValidator {
         );
       }
       return StreamProbeResult(
-        status: ok
-            ? StreamValidationStatus.valid
-            : StreamValidationStatus.invalid,
+        status:
+            ok ? StreamValidationStatus.valid : StreamValidationStatus.invalid,
         latencyMs: totalSw.elapsedMilliseconds,
         bytesPerSec: bps,
         bytesRead: bytes.length,
@@ -710,10 +734,6 @@ class StreamValidator {
         status: StreamValidationStatus.invalid,
         latencyMs: totalSw.elapsedMilliseconds,
       );
-    } finally {
-      if (ownsClient) {
-        client.close(force: true);
-      }
     }
   }
 
@@ -727,9 +747,7 @@ class StreamValidator {
   }) async {
     final segSw = Stopwatch()..start();
     try {
-      final req = await client
-          .getUrl(Uri.parse(segmentUrl))
-          .timeout(timeout);
+      final req = await client.getUrl(Uri.parse(segmentUrl)).timeout(timeout);
       req.headers.set('User-Agent', headers['User-Agent'] ?? defaultUserAgent);
       headers.forEach((k, v) {
         if (k.toLowerCase() != 'user-agent') {
@@ -764,9 +782,8 @@ class StreamValidator {
         );
       }
       return StreamProbeResult(
-        status: ok
-            ? StreamValidationStatus.valid
-            : StreamValidationStatus.invalid,
+        status:
+            ok ? StreamValidationStatus.valid : StreamValidationStatus.invalid,
         latencyMs: totalElapsedBeforeMs + segSw.elapsedMilliseconds,
         bytesPerSec: bps,
         bytesRead: bytes.length,
@@ -805,5 +822,224 @@ class StreamValidator {
       }
     }
     return out;
+  }
+}
+
+/// Medición cacheada de un servidor candidato.
+class ServerRaceEntry {
+  final StreamProbeResult probe;
+  final double score;
+  final DateTime at;
+
+  const ServerRaceEntry({
+    required this.probe,
+    required this.score,
+    required this.at,
+  });
+}
+
+/// Candidato a la carrera de servidores.
+typedef ServerRaceCandidate = ({
+  String url,
+  Map<String, String> headers,
+  String server,
+});
+
+/// Carrera de servidores previa a la reproducción (estilo Netflix ABR inicial).
+///
+/// Mide en paralelo los primeros candidatos (bytes reales + latencia) y
+/// devuelve el orden de más rápido a más lento, para que el reproductor
+/// arranque SIEMPRE en el servidor más rápido y no tenga que cambiar a mitad
+/// de la película. Reutiliza las mediciones de los scrapers (TTL 90 s), por lo
+/// que normalmente no añade latencia.
+class ServerRace {
+  ServerRace._();
+
+  static const Duration cacheTtl = Duration(seconds: 90);
+  static final Map<String, ServerRaceEntry> _cache = {};
+
+  /// Reemplazo de la sonda de red en pruebas.
+  @visibleForTesting
+  static Future<StreamProbeResult> Function(
+    String url,
+    Map<String, String> headers,
+    Duration timeout,
+  )? probeOverride;
+
+  static void remember(String url, StreamProbeResult probe, {String? server}) {
+    if (!isRaceable(url)) return;
+    _cache[url] = ServerRaceEntry(
+      probe: probe,
+      score: probe.isValid
+          ? StreamHostHealth.instance.scoreFor(
+              url: url,
+              server: server,
+              probeBytesPerSec: probe.bytesPerSec,
+              latencyMs: probe.latencyMs,
+            )
+          : -100000.0,
+      at: DateTime.now(),
+    );
+    if (_cache.length > 300) {
+      final cutoff = DateTime.now().subtract(cacheTtl);
+      _cache.removeWhere((_, e) => e.at.isBefore(cutoff));
+    }
+  }
+
+  static ServerRaceEntry? cached(String url) {
+    final e = _cache[url];
+    if (e == null) return null;
+    if (DateTime.now().difference(e.at) > cacheTtl) {
+      _cache.remove(url);
+      return null;
+    }
+    return e;
+  }
+
+  /// Enlaces que tiene sentido medir (no locales, no YouTube firmados).
+  static bool isRaceable(String url) {
+    final l = url.toLowerCase();
+    if (!l.startsWith('http')) return false;
+    if (l.contains('://127.0.0.1') || l.contains('://localhost')) return false;
+    if (l.contains('.googlevideo.com/')) return false;
+    return true;
+  }
+
+  /// Devuelve los índices de [candidates] ordenados de más rápido a más lento:
+  /// válidos por puntaje ↓ → pendientes/no medidos (orden original) →
+  /// sin respuesta → inválidos. Termina al medir todos, o [grace] después del
+  /// primer válido, o al vencer [timeout].
+  static Future<List<int>> rankIndices(
+    List<ServerRaceCandidate> candidates, {
+    int maxCandidates = 4,
+    Duration timeout = const Duration(milliseconds: 2800),
+    Duration grace = const Duration(milliseconds: 450),
+  }) async {
+    final n = candidates.length;
+    if (n <= 1) return [for (var i = 0; i < n; i++) i];
+
+    final results = <int, ServerRaceEntry>{};
+    final toProbe = <int>[];
+    for (var i = 0; i < n && i < maxCandidates; i++) {
+      final c = candidates[i];
+      if (!isRaceable(c.url)) continue;
+      final hit = cached(c.url);
+      if (hit != null) {
+        results[i] = hit;
+      } else {
+        toProbe.add(i);
+      }
+    }
+
+    if (toProbe.isNotEmpty) {
+      final done = Completer<void>();
+      var pending = toProbe.length;
+      Timer? graceTimer;
+      final hardTimer = Timer(timeout + const Duration(milliseconds: 200), () {
+        if (!done.isCompleted) done.complete();
+      });
+      void armGraceIfValid() {
+        if (graceTimer != null || done.isCompleted) return;
+        if (results.values.any((e) => e.probe.isValid)) {
+          graceTimer = Timer(grace, () {
+            if (!done.isCompleted) done.complete();
+          });
+        }
+      }
+
+      armGraceIfValid();
+      for (final i in toProbe) {
+        final c = candidates[i];
+        final probeFn = probeOverride;
+        final Future<StreamProbeResult> fut = probeFn != null
+            ? probeFn(c.url, c.headers, timeout)
+            : StreamValidator.probeUrl(
+                c.url,
+                headers: c.headers,
+                timeout: timeout,
+                server: c.server.isEmpty ? null : c.server,
+              );
+        unawaited(
+          fut
+              .then((res) {
+                if (probeFn != null) remember(c.url, res, server: c.server);
+                final e = cached(c.url);
+                if (e != null) results[i] = e;
+              })
+              .catchError((_) {})
+              .whenComplete(() {
+                pending--;
+                armGraceIfValid();
+                if (pending <= 0 && !done.isCompleted) done.complete();
+              }),
+        );
+      }
+      await done.future;
+      hardTimer.cancel();
+      graceTimer?.cancel();
+    }
+
+    final valid = <int>[];
+    final unknown = <int>[];
+    final timedOut = <int>[];
+    final invalid = <int>[];
+    for (var i = 0; i < n; i++) {
+      final e = results[i];
+      if (e == null) {
+        unknown.add(i);
+      } else if (e.probe.isValid) {
+        valid.add(i);
+      } else if (e.probe.status == StreamValidationStatus.timeout) {
+        timedOut.add(i);
+      } else {
+        invalid.add(i);
+      }
+    }
+    valid.sort((a, b) {
+      final cmp = results[b]!.score.compareTo(results[a]!.score);
+      return cmp != 0 ? cmp : a.compareTo(b);
+    });
+    return [...valid, ...unknown, ...timedOut, ...invalid];
+  }
+
+  /// Reordena [items] (ya ordenados por idioma) poniendo primero el servidor
+  /// más rápido DENTRO del grupo de idioma preferido (mismo `rankOf` que el
+  /// primero). Nunca mezcla doblajes: el resto de idiomas queda detrás intacto.
+  static Future<List<T>> reorderTopGroup<T>(
+    List<T> items, {
+    required String Function(T) urlOf,
+    required Map<String, String> Function(T) headersOf,
+    required int Function(T) rankOf,
+    String Function(T)? serverOf,
+    int maxCandidates = 4,
+    Duration timeout = const Duration(milliseconds: 2800),
+  }) async {
+    if (items.length < 2) return List<T>.of(items);
+    final topRank = rankOf(items.first);
+    final group = <T>[];
+    final rest = <T>[];
+    for (final it in items) {
+      (rankOf(it) == topRank ? group : rest).add(it);
+    }
+    if (group.length < 2) return List<T>.of(items);
+    final order = await rankIndices(
+      [
+        for (final g in group)
+          (
+            url: urlOf(g),
+            headers: headersOf(g),
+            server: serverOf?.call(g) ?? '',
+          ),
+      ],
+      maxCandidates: maxCandidates,
+      timeout: timeout,
+    );
+    return [for (final i in order) group[i], ...rest];
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _cache.clear();
+    probeOverride = null;
   }
 }

@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'remote_providers_config.dart';
+import 'shared_http_pool.dart';
 import 'stream_validator.dart';
 
 /// Servicio central de catálogo y resolución multi-servidor de PelisFlix para InútilTV.
@@ -87,7 +87,8 @@ class PelisflixService {
 
     if (items.isEmpty && clean.contains(' ')) {
       final plusQuery = clean.replaceAll(RegExp(r'\s+'), '+');
-      items = await _parseCatalogPage('$baseUrl/?s=$plusQuery', isSeries: false);
+      items =
+          await _parseCatalogPage('$baseUrl/?s=$plusQuery', isSeries: false);
     }
 
     if (items.isEmpty) {
@@ -121,7 +122,7 @@ class PelisflixService {
     required bool isSeries,
   }) async {
     try {
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
           .timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];
@@ -132,7 +133,8 @@ class PelisflixService {
     }
   }
 
-  List<VodItem> parseItemsFromHtml(String html, {bool defaultIsSeries = false}) {
+  List<VodItem> parseItemsFromHtml(String html,
+      {bool defaultIsSeries = false}) {
     final items = <VodItem>[];
     final seenSlugs = <String>{};
     final seenTitles = <String>{};
@@ -154,13 +156,15 @@ class PelisflixService {
 
       final isSeries = typeStr.startsWith('serie') || defaultIsSeries;
 
-      final titleMatch = RegExp(r'''class=["\']Title["\']>([^<]+)<''').firstMatch(b) ??
-          RegExp(r'''<h3[^>]*>\s*<a[^>]*>([^<]+)</a>''').firstMatch(b) ??
-          RegExp(r'''alt=["\']([^"\']+)["\']''').firstMatch(b);
+      final titleMatch =
+          RegExp(r'''class=["\']Title["\']>([^<]+)<''').firstMatch(b) ??
+              RegExp(r'''<h3[^>]*>\s*<a[^>]*>([^<]+)</a>''').firstMatch(b) ??
+              RegExp(r'''alt=["\']([^"\']+)["\']''').firstMatch(b);
       final title = titleMatch?.group(1)?.trim() ?? slug.replaceAll('-', ' ');
 
-      final imgMatch = RegExp(r'''data-src=["\']([^"\']+)["\']''').firstMatch(b) ??
-          RegExp(r'''src=["\']([^"\']+)["\']''').firstMatch(b);
+      final imgMatch =
+          RegExp(r'''data-src=["\']([^"\']+)["\']''').firstMatch(b) ??
+              RegExp(r'''src=["\']([^"\']+)["\']''').firstMatch(b);
       var poster = imgMatch?.group(1) ?? '';
       if (poster.startsWith('//')) poster = 'https:$poster';
 
@@ -170,7 +174,8 @@ class PelisflixService {
       final normTitle = StreamValidator.normalizeTitle(title);
       if (normTitle.isNotEmpty && !seenTitles.add(normTitle)) continue;
 
-      final yearMatch = RegExp(r'''class=["\']Year["\']>([^<]*)<''').firstMatch(b) ??
+      final yearMatch = RegExp(r'''class=["\']Year["\']>([^<]*)<''')
+              .firstMatch(b) ??
           RegExp(r'''class=["\']year[^"\']*["\']>([^<]*)<''').firstMatch(b) ??
           RegExp(r'''class=["\']card-meta["\'][^>]*>.*?(\d{4})''', dotAll: true)
               .firstMatch(b);
@@ -235,7 +240,7 @@ class PelisflixService {
   Future<List<VodEpisode>> fetchSeriesEpisodes(String slug) async {
     try {
       final url = '$baseUrl/serie/$slug/';
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
           .timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];
@@ -244,11 +249,7 @@ class PelisflixService {
       // Regex corregida: acepta comilla simple o doble al cierre
       final seasonMatches = RegExp(
         r'''href=["\'](https?://[^"\'/]+/temporada/[^"\'/]+/?)["\']''',
-      )
-          .allMatches(html)
-          .map((m) => m.group(1)!)
-          .toSet()
-          .toList();
+      ).allMatches(html).map((m) => m.group(1)!).toSet().toList();
 
       final allEpisodes = <VodEpisode>[];
 
@@ -258,7 +259,7 @@ class PelisflixService {
         final batch = seasonMatches.skip(i).take(batchSize).toList();
         final batchResults = await Future.wait(batch.map((sUrl) async {
           try {
-            final sRes = await http
+            final sRes = await SharedHttpPool.scrapers.client
                 .get(Uri.parse(sUrl), headers: _headers)
                 .timeout(const Duration(seconds: 8));
             if (sRes.statusCode != 200) return <VodEpisode>[];
@@ -272,10 +273,12 @@ class PelisflixService {
             for (final epUrl in epMatches) {
               final parts = epUrl.split('/').where((s) => s.isNotEmpty).last;
               final matchCode = RegExp(r'(\d+)x(\d+)').firstMatch(parts);
-              final sNum =
-                  matchCode != null ? int.tryParse(matchCode.group(1)!) ?? 1 : 1;
-              final eNum =
-                  matchCode != null ? int.tryParse(matchCode.group(2)!) ?? 1 : 1;
+              final sNum = matchCode != null
+                  ? int.tryParse(matchCode.group(1)!) ?? 1
+                  : 1;
+              final eNum = matchCode != null
+                  ? int.tryParse(matchCode.group(2)!) ?? 1
+                  : 1;
 
               eps.add(VodEpisode(
                 id: epUrl,
@@ -327,7 +330,8 @@ class PelisflixService {
       });
       return unique;
     } catch (e) {
-      debugPrint('[PelisflixService] Error cargando episodios de serie $slug: $e');
+      debugPrint(
+          '[PelisflixService] Error cargando episodios de serie $slug: $e');
       return [];
     }
   }
@@ -362,7 +366,7 @@ class PelisflixService {
   Future<({bool responded, List<({String url, String lang})> players})>
       _playersFor(String pageUrl) async {
     try {
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(pageUrl), headers: _headers)
           .timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) {
@@ -414,8 +418,7 @@ class PelisflixService {
             (raw.end + 180) < html.length ? (raw.end + 180) : html.length;
         final ahead = html.substring(raw.end, aheadEnd);
         final closeLi = ahead.indexOf('</li>');
-        final itemSnippet =
-            closeLi > 0 ? ahead.substring(0, closeLi) : ahead;
+        final itemSnippet = closeLi > 0 ? ahead.substring(0, closeLi) : ahead;
         var lang = _displayLangLabel(itemSnippet);
         if (lang.isEmpty) {
           final backStart = (raw.start - 200) > 0 ? (raw.start - 200) : 0;
@@ -562,7 +565,8 @@ class PelisflixService {
 
       // Priorizar candidatos del idioma preferido (Latino > Castellano > Neutro > Sub)
       // ANTES de limitar con .take(...) para que Latino siempre se pruebe primero.
-      final orderedPlayers = List<({String url, String lang})>.of(decodedPlayers);
+      final orderedPlayers =
+          List<({String url, String lang})>.of(decodedPlayers);
       orderedPlayers.sort((a, b) {
         final ra = AudioLanguagePriority.rankForLabel(
           a.lang,
@@ -582,10 +586,8 @@ class PelisflixService {
               x.url.contains('nupload.my') && !x.url.contains('/iframe/'))
           .take(4)
           .toList();
-      final voeCandidates = orderedPlayers
-          .where((x) => x.url.contains('voe.'))
-          .take(3)
-          .toList();
+      final voeCandidates =
+          orderedPlayers.where((x) => x.url.contains('voe.')).take(3).toList();
 
       if (nuploadCandidates.isNotEmpty || voeCandidates.isNotEmpty) {
         onStatus?.call('Verificando servidores rápidos...');
@@ -669,7 +671,8 @@ class PelisflixService {
             .take(3)
             .toList();
         if (directCandidates.isNotEmpty) {
-          final directRes = await Future.wait(directCandidates.map((cand) async {
+          final directRes =
+              await Future.wait(directCandidates.map((cand) async {
             final probe = await StreamValidator.probeUrl(
               cand.url,
               headers: playbackHeaders,
@@ -677,9 +680,8 @@ class PelisflixService {
               server: 'direct',
             );
             if (!probe.isValid) return null;
-            final label = cand.lang.isNotEmpty
-                ? '${cand.lang} HD'
-                : 'Servidor HD';
+            final label =
+                cand.lang.isNotEmpty ? '${cand.lang} HD' : 'Servidor HD';
             return (
               source: StreamSource(
                 url: cand.url,
@@ -718,7 +720,8 @@ class PelisflixService {
         );
       }
     } catch (e) {
-      debugPrint('[PelisflixService] Error resolviendo stream para $slugOrUrl: $e');
+      debugPrint(
+          '[PelisflixService] Error resolviendo stream para $slugOrUrl: $e');
     }
     return resolved;
   }
@@ -732,7 +735,7 @@ class PelisflixService {
   /// Descifra el stream HLS directo de Nupload.my
   Future<String?> _decryptNupload(String nuploadUrl, {String? referer}) async {
     try {
-      final res = await http.get(
+      final res = await SharedHttpPool.scrapers.client.get(
         Uri.parse(nuploadUrl),
         headers: {
           ..._headers,
@@ -768,12 +771,12 @@ class PelisflixService {
         if (defIdx != -1) {
           final endArr = html.indexOf('];', defIdx);
           if (endArr != -1) {
-            final rawItems =
-                RegExp(r'"([^"]+)"').allMatches(html.substring(defIdx, endArr + 2));
+            final rawItems = RegExp(r'"([^"]+)"')
+                .allMatches(html.substring(defIdx, endArr + 2));
             final sb = StringBuffer();
             for (final it in rawItems) {
-              final dec =
-                  utf8.decode(base64.decode(it.group(1)!), allowMalformed: true);
+              final dec = utf8.decode(base64.decode(it.group(1)!),
+                  allowMalformed: true);
               final digits = dec.replaceAll(RegExp(r'\D'), '');
               if (digits.isNotEmpty) {
                 final val = int.parse(digits) - offset;
@@ -793,10 +796,13 @@ class PelisflixService {
     return null;
   }
 
+  /// Descifra el HLS directo de VOE.sx (reutilizable por SeriesKao / JKAnime).
+  Future<String?> decryptVoe(String voeUrl, {required String referer}) =>
+      _decryptVoe(voeUrl, referer: referer);
+
   /// Descifra el HLS directo de VOE.sx
   Future<String?> _decryptVoe(String voeUrl, {required String referer}) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-    client.userAgent = _headers['User-Agent']!;
+    final client = SharedHttpPool.scrapers.ioClient;
     try {
       var html = await _getVia(client, voeUrl, referer);
 
@@ -837,8 +843,6 @@ class PelisflixService {
     } catch (e) {
       debugPrint('[PelisflixService] Fallo descifrando VOE: $e');
       return null;
-    } finally {
-      client.close();
     }
   }
 
@@ -858,7 +862,10 @@ class PelisflixService {
     req.headers.set('User-Agent', _headers['User-Agent']!);
     req.headers.set('Referer', referer);
     final res = await req.close().timeout(const Duration(seconds: 8));
-    return res.transform(utf8.decoder).join().timeout(const Duration(seconds: 8));
+    return res
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 8));
   }
 
   static String _rot13(String input) {

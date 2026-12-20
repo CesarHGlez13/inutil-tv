@@ -377,8 +377,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                             color: _vault.quality == q ? accent : elevated,
                             borderRadius: BorderRadius.circular(11),
                             border: Border.all(
-                              color:
-                                  _vault.quality == q ? accent : cardBorder,
+                              color: _vault.quality == q ? accent : cardBorder,
                               width: 0.8,
                             ),
                           ),
@@ -468,9 +467,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
         color: surface,
         borderRadius: BorderRadius.circular(15),
         border: Border.all(
-          color: isFailed
-              ? Colors.redAccent.withValues(alpha: 0.45)
-              : border,
+          color: isFailed ? Colors.redAccent.withValues(alpha: 0.45) : border,
           width: 0.85,
         ),
       ),
@@ -509,7 +506,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         ? null
                         : item.progress.clamp(0.0, 1.0),
                     minHeight: 5,
-                    backgroundColor: Colors.white.withValues(alpha: 0.12),
+                    backgroundColor: AppColors.cardBorderFor(context),
                     valueColor: AlwaysStoppedAnimation(
                       isFailed
                           ? Colors.redAccent

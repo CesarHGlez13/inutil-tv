@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'shared_http_pool.dart';
 
 import '../models/models.dart';
 import 'remote_providers_config.dart';
@@ -122,8 +123,7 @@ class EpgService extends ChangeNotifier {
       return;
     }
     _syncing = true;
-    final httpClient = client ?? http.Client();
-    final owns = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       // 1. Guía EPG compacta real desde Cloudflare Edge (~40–60 KB en vez de 3 MB):
       //    combina KV XMLTV real (si el servidor la subió) + Pluto TV compactado en el borde.
@@ -132,9 +132,9 @@ class EpgService extends ChangeNotifier {
         final edgeUri = Uri.parse(
           '${RemoteProvidersConfig.instance.metaBaseUrl}/catalog/epg_live.json',
         );
-        final res = await httpClient
-            .get(edgeUri, headers: const {'Accept': 'application/json'})
-            .timeout(const Duration(seconds: 5));
+        final res = await httpClient.get(edgeUri, headers: const {
+          'Accept': 'application/json'
+        }).timeout(const Duration(seconds: 5));
         if (res.statusCode == 200 && res.body.length > 20) {
           final parsed = client != null
               ? parseCompactEdgeJson(res.body)
@@ -151,15 +151,16 @@ class EpgService extends ChangeNotifier {
       if (!loadedFromEdge) {
         try {
           final now = DateTime.now().toUtc();
-          final start = now.subtract(const Duration(minutes: 30)).toIso8601String();
+          final start =
+              now.subtract(const Duration(minutes: 30)).toIso8601String();
           final stop = now.add(const Duration(hours: 3)).toIso8601String();
           final plutoUri = Uri.parse(
             'https://api.pluto.tv/v2/channels?start=${Uri.encodeQueryComponent(start)}'
             '&stop=${Uri.encodeQueryComponent(stop)}',
           );
-          final res = await httpClient
-              .get(plutoUri, headers: const {'Accept': 'application/json'})
-              .timeout(const Duration(seconds: 6));
+          final res = await httpClient.get(plutoUri, headers: const {
+            'Accept': 'application/json'
+          }).timeout(const Duration(seconds: 6));
           if (res.statusCode == 200) {
             final parsed = client != null
                 ? parsePlutoGuideJson(res.body)
@@ -175,7 +176,6 @@ class EpgService extends ChangeNotifier {
       notifyListeners();
     } finally {
       _syncing = false;
-      if (owns) httpClient.close();
     }
   }
 
@@ -190,9 +190,8 @@ class EpgService extends ChangeNotifier {
     if (programs == null || programs.isEmpty) {
       // Coincidencia por prefijo limpio (ej. "Pluto TV Cine Estelar" -> "cine estelar",
       // "Azteca Uno +1" / "AZTECA UNO 1.1 -1h" -> "azteca uno", "Canal 5 TV Cozumel" -> "canal 5")
-      final stripped = key
-          .replaceFirst(RegExp(r'^(pluto\s*tv|lg|roku|tubi)\s+'), '')
-          .trim();
+      final stripped =
+          key.replaceFirst(RegExp(r'^(pluto\s*tv|lg|roku|tubi)\s+'), '').trim();
       if (stripped.length >= 4) {
         programs = _byNormName[stripped];
       }
@@ -236,7 +235,10 @@ class EpgService extends ChangeNotifier {
 
   static String normalizeChannelKey(String raw) =>
       StreamValidator.normalizeTitle(
-        raw.replaceAll(RegExp(r'\b(hd|fhd|4k|sd|latino|es|mx|ar|cl)\b', caseSensitive: false), ' '),
+        raw.replaceAll(
+            RegExp(r'\b(hd|fhd|4k|sd|latino|es|mx|ar|cl)\b',
+                caseSensitive: false),
+            ' '),
       );
 
   /// Parsea la respuesta JSON de `api.pluto.tv/v2/channels`.
@@ -255,14 +257,20 @@ class EpgService extends ChangeNotifier {
         for (final t in timelines) {
           if (t is! Map) continue;
           final title = (t['title'] ?? '').toString().trim();
-          final start = DateTime.tryParse((t['start'] ?? '').toString())?.toUtc();
+          final start =
+              DateTime.tryParse((t['start'] ?? '').toString())?.toUtc();
           final stop = DateTime.tryParse((t['stop'] ?? '').toString())?.toUtc();
-          if (title.isEmpty || start == null || stop == null || !stop.isAfter(start)) {
+          if (title.isEmpty ||
+              start == null ||
+              stop == null ||
+              !stop.isAfter(start)) {
             continue;
           }
           final ep = t['episode'];
-          final desc = ep is Map ? (ep['description'] ?? '').toString().trim() : '';
-          list.add(EpgProgram(title: title, description: desc, start: start, stop: stop));
+          final desc =
+              ep is Map ? (ep['description'] ?? '').toString().trim() : '';
+          list.add(EpgProgram(
+              title: title, description: desc, start: start, stop: stop));
         }
         if (list.isEmpty) continue;
         list.sort((a, b) => a.start.compareTo(b.start));
@@ -288,7 +296,8 @@ class EpgService extends ChangeNotifier {
           final title = (item['t'] ?? item['title'] ?? '').toString().trim();
           final sMs = (item['s'] as num?)?.toInt();
           final eMs = (item['e'] as num?)?.toInt();
-          if (title.isEmpty || sMs == null || eMs == null || eMs <= sMs) continue;
+          if (title.isEmpty || sMs == null || eMs == null || eMs <= sMs)
+            continue;
           list.add(EpgProgram(
             title: title,
             description: (item['d'] ?? '').toString(),
@@ -315,8 +324,10 @@ class EpgService extends ChangeNotifier {
     final attrStartRe = RegExp(r'start="([^"]+)"', caseSensitive: false);
     final attrStopRe = RegExp(r'stop="([^"]+)"', caseSensitive: false);
     final attrChanRe = RegExp(r'channel="([^"]+)"', caseSensitive: false);
-    final titleRe = RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false);
-    final descRe = RegExp(r'<desc[^>]*>([\s\S]*?)</desc>', caseSensitive: false);
+    final titleRe =
+        RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false);
+    final descRe =
+        RegExp(r'<desc[^>]*>([\s\S]*?)</desc>', caseSensitive: false);
 
     for (final m in progRe.allMatches(xml)) {
       final attrs = m.group(1) ?? '';
@@ -324,15 +335,22 @@ class EpgService extends ChangeNotifier {
       final start = _parseXmlTvTime(attrStartRe.firstMatch(attrs)?.group(1));
       final stop = _parseXmlTvTime(attrStopRe.firstMatch(attrs)?.group(1));
       final chan = attrChanRe.firstMatch(attrs)?.group(1)?.trim() ?? '';
-      final title = _unescapeXml(titleRe.firstMatch(inner)?.group(1) ?? '').trim();
-      final desc = _unescapeXml(descRe.firstMatch(inner)?.group(1) ?? '').trim();
-      if (start == null || stop == null || chan.isEmpty || title.isEmpty || !stop.isAfter(start)) {
+      final title =
+          _unescapeXml(titleRe.firstMatch(inner)?.group(1) ?? '').trim();
+      final desc =
+          _unescapeXml(descRe.firstMatch(inner)?.group(1) ?? '').trim();
+      if (start == null ||
+          stop == null ||
+          chan.isEmpty ||
+          title.isEmpty ||
+          !stop.isAfter(start)) {
         continue;
       }
       final key = normalizeChannelKey(chan);
       out.putIfAbsent(key, () => []).add(
-        EpgProgram(title: title, description: desc, start: start, stop: stop),
-      );
+            EpgProgram(
+                title: title, description: desc, start: start, stop: stop),
+          );
     }
     for (final list in out.values) {
       list.sort((a, b) => a.start.compareTo(b.start));
@@ -342,8 +360,9 @@ class EpgService extends ChangeNotifier {
 
   static DateTime? _parseXmlTvTime(String? raw) {
     if (raw == null) return null;
-    final m = RegExp(r'^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?')
-        .firstMatch(raw.trim());
+    final m =
+        RegExp(r'^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?')
+            .firstMatch(raw.trim());
     if (m == null) return null;
     final y = int.parse(m.group(1)!);
     final mo = int.parse(m.group(2)!);

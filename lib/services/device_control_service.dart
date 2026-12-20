@@ -38,7 +38,8 @@ class DeviceControlService {
   static Future<void> setKeepScreenOn(bool enabled) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      await _channel.invokeMethod<bool>('setKeepScreenOn', {'enabled': enabled});
+      await _channel
+          .invokeMethod<bool>('setKeepScreenOn', {'enabled': enabled});
     } catch (_) {}
   }
 
@@ -172,7 +173,8 @@ class DeviceControlService {
 
   /// Envía la URL activa a una app externa de Cast / DLNA / Chromecast
   /// instalada en el teléfono (Web Video Caster, BubbleUPnP, VLC, etc.).
-  static Future<bool> castExternalVideo(String url, {String title = 'Inutix TV'}) async {
+  static Future<bool> castExternalVideo(String url,
+      {String title = 'Inutix TV'}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
     try {
       return (await _channel.invokeMethod<bool>('castExternalVideo', {

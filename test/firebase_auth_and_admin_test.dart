@@ -280,7 +280,7 @@ void main() {
 
       expect(find.byType(InutilLicenseBlockedScreen), findsOneWidget);
       expect(find.text('CUENTA PENDIENTE'), findsOneWidget);
-      expect(find.text('Comprobar Estado en Firebase'), findsOneWidget);
+      expect(find.text('Comprobar Estado'), findsOneWidget);
       expect(find.text('APP_INTERIOR'), findsNothing);
     });
 

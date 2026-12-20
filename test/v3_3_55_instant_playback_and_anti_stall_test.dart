@@ -233,8 +233,7 @@ void main() {
       expect(mainActivity, contains('if (detectAndroidTv())'));
 
       for (final path in [
-        'lib/screens/player_screen.dart',
-        'lib/screens/tv_screen.dart',
+        'lib/services/playback_quality_and_timing.dart',
       ]) {
         final src = File(path).readAsStringSync();
         expect(src, contains("'sws-scaler': 'fast-bilinear'"), reason: path);

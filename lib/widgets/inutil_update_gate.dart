@@ -485,7 +485,6 @@ class _InutilUpdateDialogContentState extends State<InutilUpdateDialogContent> {
                         ),
                     ],
                   ),
-
                   if (r.isBlockingUpdate) ...[
                     const SizedBox(height: 14),
                     Container(
@@ -508,7 +507,6 @@ class _InutilUpdateDialogContentState extends State<InutilUpdateDialogContent> {
                       ),
                     ),
                   ],
-
                   if (r.releaseNotes.isNotEmpty) ...[
                     const SizedBox(height: 16),
                     Text(
@@ -580,7 +578,6 @@ class _InutilUpdateDialogContentState extends State<InutilUpdateDialogContent> {
                       ),
                     ),
                   ],
-
                   if (_downloading) ...[
                     const SizedBox(height: 16),
                     ClipRRect(
@@ -620,7 +617,6 @@ class _InutilUpdateDialogContentState extends State<InutilUpdateDialogContent> {
                       ],
                     ),
                   ],
-
                   if (_installed) ...[
                     const SizedBox(height: 14),
                     Container(
@@ -654,7 +650,6 @@ class _InutilUpdateDialogContentState extends State<InutilUpdateDialogContent> {
                       ),
                     ),
                   ],
-
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Container(
@@ -676,7 +671,6 @@ class _InutilUpdateDialogContentState extends State<InutilUpdateDialogContent> {
                       ),
                     ),
                   ],
-
                   const SizedBox(height: 18),
                   SizedBox(
                     width: double.infinity,

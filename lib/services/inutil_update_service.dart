@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
+import 'shared_http_pool.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -159,9 +159,8 @@ class InutilTvReleaseInfo {
       mandatory: json['mandatory'] as bool? ?? false,
       minSupportedVersion:
           (json['minSupportedVersion'] as String?)?.trim() ?? '',
-      publishedAt:
-          DateTime.tryParse(json['publishedAt']?.toString() ?? '') ??
-              DateTime.now().toUtc(),
+      publishedAt: DateTime.tryParse(json['publishedAt']?.toString() ?? '') ??
+          DateTime.now().toUtc(),
       androidDownloads: Map<String, String>.unmodifiable(downloads),
       checksums: Map<String, String>.unmodifiable(parsedChecksums),
     );
@@ -312,7 +311,9 @@ class InutilUpdateService {
     } on PlatformException catch (e) {
       debugPrint('[InutilUpdateService] Error lanzando instalador: $e');
       final msg = e.message?.trim() ?? '';
-      return msg.isNotEmpty ? msg : 'No se pudo abrir el instalador de Android.';
+      return msg.isNotEmpty
+          ? msg
+          : 'No se pudo abrir el instalador de Android.';
     } catch (e) {
       debugPrint('[InutilUpdateService] Error lanzando instalador: $e');
       return 'No se pudo abrir el instalador de Android.';
@@ -383,7 +384,7 @@ class InutilUpdateService {
         label: 'GET app_config/tv_release',
         urlBuilder: () =>
             Uri.parse('$_releaseDocumentUrl?${FirebaseConfig.keyParam}'),
-        send: (url) => http
+        send: (url) => SharedHttpPool.metadata.client
             .get(url, headers: _headers())
             .timeout(const Duration(seconds: 8)),
       );
@@ -447,9 +448,10 @@ class InutilUpdateService {
     required String currentVersion,
   }) async {
     try {
-      final res = await http
-          .get(Uri.parse(url), headers: const {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 8));
+      final res = await SharedHttpPool.metadata.client.get(Uri.parse(url),
+          headers: const {
+            'Accept': 'application/json'
+          }).timeout(const Duration(seconds: 8));
       if (res.statusCode != 200) return null;
       final decoded = jsonDecode(utf8.decode(res.bodyBytes));
       if (decoded is! Map<String, dynamic>) return null;
@@ -496,7 +498,8 @@ class InutilUpdateService {
     final releaseInfo = InutilTvReleaseInfo(
       currentVersion: AppInfo.appVersion,
       latestVersion: cleanVersion,
-      releaseNotes: cleanNotes.isEmpty ? AppInfo.whatsNewHighlights : cleanNotes,
+      releaseNotes:
+          cleanNotes.isEmpty ? AppInfo.whatsNewHighlights : cleanNotes,
       apkDownloadUrl: apkUrl.trim(),
       mandatory: mandatory,
       minSupportedVersion: cleanMin,
@@ -533,7 +536,7 @@ class InutilUpdateService {
         label: 'PATCH app_config/tv_release',
         urlBuilder: () =>
             Uri.parse('$_releaseDocumentUrl?${FirebaseConfig.keyParam}'),
-        send: (url) => http
+        send: (url) => SharedHttpPool.metadata.client
             .patch(url, headers: _headers(), body: body)
             .timeout(const Duration(seconds: 10)),
       );
@@ -621,10 +624,13 @@ class InutilUpdateService {
   }) {
     final fields = doc['fields'] as Map<String, dynamic>? ?? const {};
     String str(String key) =>
-        (fields[key] as Map<String, dynamic>?)?['stringValue']?.toString().trim() ??
+        (fields[key] as Map<String, dynamic>?)?['stringValue']
+            ?.toString()
+            .trim() ??
         '';
     bool boolVal(String key) =>
-        (fields[key] as Map<String, dynamic>?)?['booleanValue'] as bool? ?? false;
+        (fields[key] as Map<String, dynamic>?)?['booleanValue'] as bool? ??
+        false;
 
     final notes = <String>[];
     final rawArr =
@@ -674,8 +680,9 @@ class InutilUpdateService {
 
     return InutilTvReleaseInfo(
       currentVersion: currentVersion,
-      latestVersion:
-          str('latestVersion').isNotEmpty ? str('latestVersion') : currentVersion,
+      latestVersion: str('latestVersion').isNotEmpty
+          ? str('latestVersion')
+          : currentVersion,
       releaseNotes: notes,
       apkDownloadUrl: str('apkDownloadUrl'),
       mandatory: boolVal('mandatory'),

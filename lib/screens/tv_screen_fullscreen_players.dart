@@ -102,8 +102,8 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
                                     children: [
                                       Icon(
                                         Icons.list_rounded,
-                                        color: AppColors
-                                            .playbackPrimaryForeground,
+                                        color:
+                                            AppColors.playbackPrimaryForeground,
                                         size: 16,
                                       ),
                                       SizedBox(width: 5),
@@ -687,11 +687,8 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
     final subColor = AppColors.contentSubtitleFor(context);
     final headingColor = AppColors.contentHeadingFor(context);
 
-    final recentChannels = _recentIds
-        .map(_findChannelById)
-        .whereType<Channel>()
-        .take(6)
-        .toList();
+    final recentChannels =
+        _recentIds.map(_findChannelById).whereType<Channel>().take(6).toList();
 
     final listColumn = Column(
       children: [
@@ -704,60 +701,61 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
         else
           // 2. Buscador de canales sobrio (en Smart TV se usa el botón Buscar del menú lateral)
           Padding(
-          padding: const EdgeInsets.fromLTRB(
-            appPagePaddingHorizontal,
-            10,
-            appPagePaddingHorizontal,
-            8,
-          ),
-          child: Container(
-            height: 42,
-            decoration: BoxDecoration(
-              color: AppColors.inputSurfaceFor(context),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: border, width: 0.8),
+            padding: const EdgeInsets.fromLTRB(
+              appPagePaddingHorizontal,
+              10,
+              appPagePaddingHorizontal,
+              8,
             ),
-            child: TextField(
-              controller: _searchCtl,
-              focusNode: _searchFocus,
-              onChanged: (_) => _applyState(_applyFilters),
-              style: TextStyle(color: headingColor, fontSize: 13),
-              decoration: InputDecoration(
-                filled: false,
-                hintText: 'Buscar entre ${_all.length} canales verificados...',
-                hintStyle: TextStyle(color: subColor, fontSize: 12.5),
-                prefixIcon: Padding(
-                  padding: const EdgeInsets.all(11),
-                  child: InutilIcon(
-                    InutilGlyph.search,
-                    size: 17,
-                    color: subColor,
+            child: Container(
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppColors.inputSurfaceFor(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: border, width: 0.8),
+              ),
+              child: TextField(
+                controller: _searchCtl,
+                focusNode: _searchFocus,
+                onChanged: (_) => _applyState(_applyFilters),
+                style: TextStyle(color: headingColor, fontSize: 13),
+                decoration: InputDecoration(
+                  filled: false,
+                  hintText:
+                      'Buscar entre ${_all.length} canales verificados...',
+                  hintStyle: TextStyle(color: subColor, fontSize: 12.5),
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.all(11),
+                    child: InutilIcon(
+                      InutilGlyph.search,
+                      size: 17,
+                      color: subColor,
+                    ),
                   ),
+                  suffixIcon: _searchCtl.text.isNotEmpty
+                      ? IconButton(
+                          icon: Icon(Icons.close_rounded,
+                              color: subColor, size: 18),
+                          onPressed: () {
+                            _searchCtl.clear();
+                            _applyState(_applyFilters);
+                          },
+                        )
+                      : null,
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
                 ),
-                suffixIcon: _searchCtl.text.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(Icons.close_rounded,
-                            color: subColor, size: 18),
-                        onPressed: () {
-                          _searchCtl.clear();
-                          _applyState(_applyFilters);
-                        },
-                      )
-                    : null,
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
               ),
             ),
           ),
-        ),
 
         // 3. Píldoras de Categorías limpias
         SizedBox(
           height: 36,
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
-            padding:
-                const EdgeInsets.symmetric(horizontal: appPagePaddingHorizontal),
+            padding: const EdgeInsets.symmetric(
+                horizontal: appPagePaddingHorizontal),
             itemCount: _categories.length,
             itemBuilder: (context, index) {
               final cat = _categories[index];

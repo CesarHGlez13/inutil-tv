@@ -29,6 +29,14 @@ void _dbg(String m) {
 /// usuario a elegir la opción correcta en Ajustes; nunca se muestra crudo).
 enum NetworkIssue { none, dnsBlocked, tlsInspected, proxyUnreachable }
 
+/// Transporte activo de red reportado por Android `ConnectivityManager`.
+enum NetworkTransport { wifi, ethernet, cellular, none, unknown }
+
+typedef TransportHandoffCallback = void Function(
+  NetworkTransport from,
+  NetworkTransport to,
+);
+
 /// Un resultado de la comprobación de conexión de Ajustes.
 class NetworkCheck {
   const NetworkCheck({
@@ -137,8 +145,17 @@ class NetworkConfigService extends ChangeNotifier {
           !Platform.environment.containsKey('INUTILTV_REAL_NET');
 
   static const MethodChannel _deviceChannel = MethodChannel('inutil_tv/device');
+  static const MethodChannel _networkChannel =
+      MethodChannel('inutil_tv/network');
 
   bool _loaded = false;
+  bool _transportMonitorInstalled = false;
+  NetworkTransport _transport = NetworkTransport.unknown;
+  String _activeNetworkId = '';
+  int _transportGeneration = 0;
+  final Map<String, VoidCallback> _httpClientResetters = {};
+  final Map<String, VoidCallback> _ipCacheInvalidators = {};
+  final List<TransportHandoffCallback> _handoffListeners = [];
   bool _secureDns = true;
   bool _tlsFallback = true;
   bool _vpnTunnel = false;
@@ -163,6 +180,98 @@ class NetworkConfigService extends ChangeNotifier {
   // ---------------------------------------------------------------- estado
 
   bool get loaded => _loaded;
+
+  /// Transporte activo de red (`wifi`, `ethernet`, `cellular`, `none`, `unknown`).
+  NetworkTransport get transport => _transport;
+
+  /// `true` cuando el dispositivo está saliendo por datos móviles (4G/5G/LTE).
+  bool get isCellular => _transport == NetworkTransport.cellular;
+
+  /// `true` cuando el transporte activo es Wi-Fi o Ethernet.
+  bool get isWifiOrEthernet =>
+      _transport == NetworkTransport.wifi ||
+      _transport == NetworkTransport.ethernet;
+
+  /// Nivel de tráfico permitido: `restricted` en datos móviles, `full` en Wi-Fi/Ethernet.
+  String get networkTier => isCellular ? 'restricted' : 'full';
+
+  /// Etiqueta corta para logs de diagnóstico (`[TvPlayerTiming]`, `[NetHandoff]`).
+  String get transportLabel => _transport.name;
+
+  /// Contador monotónico que incrementa en cada handoff de red (Wi-Fi ↔ Datos).
+  int get transportGeneration => _transportGeneration;
+
+  /// Pausa cancelable en datos móviles antes de lanzar peticiones secundarias
+  /// no críticas (trailers, stills, subtítulos externos, precarga N+1, vault).
+  Duration get cellularBackgroundSettleDelay =>
+      isCellular ? const Duration(milliseconds: 1350) : Duration.zero;
+
+  /// Debounce de escrituras de estado/progreso/presencia a la nube.
+  Duration get cloudWriteDebounce => isCellular
+      ? const Duration(milliseconds: 2500)
+      : const Duration(milliseconds: 1200);
+
+  /// Límite máximo de conexiones keep-alive por host.
+  int get recommendedMaxConnectionsPerHost => isCellular ? 2 : 4;
+
+  /// Registra un callback `resetHttpClient()` de cualquier servicio para que
+  /// sea invocado automáticamente al hacer handoff Wi-Fi ↔ Datos móviles.
+  void registerHttpClientResetter(String key, VoidCallback resetter) {
+    _httpClientResetters[key] = resetter;
+  }
+
+  /// Registra un callback para invalidar URLs/cachés ligados a la IP anterior.
+  void registerIpCacheInvalidator(String key, VoidCallback invalidator) {
+    _ipCacheInvalidators[key] = invalidator;
+  }
+
+  void addTransportHandoffListener(TransportHandoffCallback listener) {
+    if (!_handoffListeners.contains(listener)) {
+      _handoffListeners.add(listener);
+    }
+  }
+
+  void removeTransportHandoffListener(TransportHandoffCallback listener) {
+    _handoffListeners.remove(listener);
+  }
+
+  /// Cierra y recrea los pools keep-alive de todos los clientes HTTP registrados.
+  void resetAllHttpClients() {
+    _dohClient?.close(force: true);
+    _dohClient = null;
+    for (final entry in _httpClientResetters.entries) {
+      try {
+        entry.value();
+      } catch (e) {
+        _dbg('resetHttpClient(${entry.key}) err: $e');
+      }
+    }
+  }
+
+  void _invalidateIpBoundCaches() {
+    for (final entry in _ipCacheInvalidators.entries) {
+      try {
+        entry.value();
+      } catch (e) {
+        _dbg('ipCacheInvalidator(${entry.key}) err: $e');
+      }
+    }
+  }
+
+  static NetworkTransport parseTransportName(String? raw) {
+    switch ((raw ?? '').trim().toLowerCase()) {
+      case 'wifi':
+        return NetworkTransport.wifi;
+      case 'ethernet':
+        return NetworkTransport.ethernet;
+      case 'cellular':
+        return NetworkTransport.cellular;
+      case 'none':
+        return NetworkTransport.none;
+      default:
+        return NetworkTransport.unknown;
+    }
+  }
 
   /// DNS cifrado por HTTPS (activado por defecto: sólo aporta).
   bool get secureDnsEnabled => _secureDns;
@@ -195,8 +304,7 @@ class NetworkConfigService extends ChangeNotifier {
   String get systemProxyHostPort => _systemProxy;
 
   /// Proxy externo real (manual o del Wi-Fi corporativo), excluyendo el túnel VPN local.
-  String get externalProxyHostPort =>
-      _proxy.isNotEmpty ? _proxy : _systemProxy;
+  String get externalProxyHostPort => _proxy.isNotEmpty ? _proxy : _systemProxy;
 
   /// Proxy efectivo activo: túnel VPN integrado si está encendido, o proxy externo.
   String get effectiveProxyHostPort => vpnTunnelActive
@@ -308,6 +416,139 @@ class NetworkConfigService extends ChangeNotifier {
     _vpnTunnel = false;
     _vpnReal = false;
     _vpnRealError = '';
+    _transport = NetworkTransport.unknown;
+    _activeNetworkId = '';
+    _transportGeneration = 0;
+  }
+
+  /// Fija el transporte de red en pruebas unitarias sin disparar handoff.
+  @visibleForTesting
+  void setTransportForTest(NetworkTransport value) {
+    _transport = value;
+  }
+
+  /// Simula un handoff real de red en pruebas unitarias (Wi-Fi ↔ Datos).
+  @visibleForTesting
+  void simulateTransportHandoffForTest(
+    NetworkTransport to, {
+    String networkId = '',
+  }) {
+    _applyTransportSnapshot(
+      transportName: to.name,
+      networkId: networkId.isEmpty
+          ? 'test_${to.name}_$_transportGeneration'
+          : networkId,
+      systemProxy: _systemProxy,
+      forceHandoff: true,
+    );
+  }
+
+  Future<void> _installTransportMonitor() async {
+    if (_hermetic || kIsWeb || !Platform.isAndroid) return;
+    if (!_transportMonitorInstalled) {
+      _transportMonitorInstalled = true;
+      _networkChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onNetworkTransportChanged') {
+          final raw = call.arguments;
+          if (raw is Map) {
+            _applyTransportSnapshot(
+              transportName: raw['transport']?.toString(),
+              networkId: raw['networkId']?.toString() ?? '',
+              systemProxy: raw['systemProxy']?.toString(),
+              forceHandoff: false,
+            );
+          }
+        }
+      });
+    }
+    try {
+      final raw = await _networkChannel
+          .invokeMethod<dynamic>('getNetworkTransport')
+          .timeout(const Duration(seconds: 2));
+      if (raw is Map) {
+        final next = parseTransportName(raw['transport']?.toString());
+        _transport = next;
+        _activeNetworkId = raw['networkId']?.toString() ?? '';
+        final proxy =
+            _normalizeProxy(raw['systemProxy']?.toString() ?? '') ?? '';
+        if (proxy != _systemProxy) _systemProxy = proxy;
+        if (next == NetworkTransport.cellular) {
+          FirebaseConfig.markRelayUnreachable();
+        }
+        debugPrint(
+          '[NetHandoff] init transport=${_transport.name} tier=$networkTier',
+        );
+      }
+    } catch (_) {}
+  }
+
+  void _applyTransportSnapshot({
+    required String? transportName,
+    required String networkId,
+    String? systemProxy,
+    required bool forceHandoff,
+  }) {
+    final prev = _transport;
+    final next = parseTransportName(transportName);
+    final prevNetId = _activeNetworkId;
+    final normalizedProxy = systemProxy != null
+        ? (_normalizeProxy(systemProxy) ?? '')
+        : _systemProxy;
+
+    final transportChanged = next != prev;
+    final networkChanged =
+        networkId.isNotEmpty && prevNetId.isNotEmpty && networkId != prevNetId;
+    final proxyChanged = normalizedProxy != _systemProxy;
+
+    _transport = next;
+    if (networkId.isNotEmpty) _activeNetworkId = networkId;
+    _systemProxy = normalizedProxy;
+
+    if (!forceHandoff &&
+        !transportChanged &&
+        !networkChanged &&
+        !proxyChanged) {
+      return;
+    }
+
+    // Si se perdió conectividad momentáneamente durante la transición, solo
+    // actualizar estado sin tumbar todavía hasta que aparezca la nueva interfaz
+    // (o cuando llega el transporte nuevo limpiamos pools zombis de inmediato).
+    if (next == NetworkTransport.none && !forceHandoff) {
+      notifyListeners();
+      return;
+    }
+
+    _transportGeneration++;
+    _dnsCache.clear();
+    _dnsPending.clear();
+    _dohDownUntil = null;
+    resetAllHttpClients();
+    _invalidateIpBoundCaches();
+
+    if (next == NetworkTransport.cellular) {
+      FirebaseConfig.markRelayUnreachable();
+    } else if (next == NetworkTransport.wifi ||
+        next == NetworkTransport.ethernet) {
+      if (!_hermetic) {
+        unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
+      }
+    }
+
+    debugPrint(
+      '[NetHandoff] ${prev.name} -> ${next.name} '
+      'tier=$networkTier gen=$_transportGeneration '
+      'resetClients=${_httpClientResetters.length}',
+    );
+
+    for (final cb in List<TransportHandoffCallback>.from(_handoffListeners)) {
+      try {
+        cb(prev, next);
+      } catch (e) {
+        _dbg('handoffListener err: $e');
+      }
+    }
+    notifyListeners();
   }
 
   /// `true` dentro de `flutter test`, donde no se toca la red real.
@@ -351,9 +592,13 @@ class NetworkConfigService extends ChangeNotifier {
       _proxy = _normalizeProxy(sp.getString(_kProxy) ?? '') ?? '';
     } catch (_) {}
     await refreshSystemProxy();
+    await _installTransportMonitor();
     // El `VpnService` Kotlin manda `onEvent` por el mismo canal: hay que
     // instalar el handler antes de que llegue el primer cambio de estado.
-    if (!_hermetic && !kIsWeb && Platform.isAndroid && !TvModeService.instance.isTv) {
+    if (!_hermetic &&
+        !kIsWeb &&
+        Platform.isAndroid &&
+        !TvModeService.instance.isTv) {
       await TunnelVpnService.installEventHandler();
       if (!_realVpnWired) {
         _realVpnWired = true;
@@ -420,9 +665,8 @@ class NetworkConfigService extends ChangeNotifier {
           // cuando el usuario no la otorgo dentro de la ventana de 60 s. El
           // prefijo interno (`consent:`/`prepare:`) se quita para el snackbar.
           final svc = TunnelVpnService.instance.lastError;
-          final clean = svc
-              .replaceFirst('consent: ', '')
-              .replaceFirst('prepare: ', '');
+          final clean =
+              svc.replaceFirst('consent: ', '').replaceFirst('prepare: ', '');
           _vpnRealError =
               (svc.startsWith('consent:') || svc.startsWith('prepare:'))
                   ? (clean.isEmpty ? 'consentimiento de VPN denegado' : clean)
@@ -596,7 +840,8 @@ class NetworkConfigService extends ChangeNotifier {
         h == 'securetoken.googleapis.com') {
       return true;
     }
-    final tunHost = Uri.tryParse(InutilVpnTunnel.instance.endpoint)?.host.toLowerCase();
+    final tunHost =
+        Uri.tryParse(InutilVpnTunnel.instance.endpoint)?.host.toLowerCase();
     if (tunHost != null && tunHost.isNotEmpty && h == tunHost) return true;
     // IPs privadas LAN (p. ej. relay S7 192.168.100.27 o mando TV local)
     if (h.startsWith('192.168.') || h.startsWith('10.')) return true;
@@ -754,10 +999,11 @@ class NetworkConfigService extends ChangeNotifier {
         await res.drain<void>().catchError((_) {});
         return (ip: null, reachable: false);
       }
-      final body = await utf8.decoder
-          .bind(res)
-          .join()
-          .timeout(_dohQueryTimeout, onTimeout: () => '');
+      final body = await utf8.decoder.bind(res).join().timeout(_dohQueryTimeout,
+          onTimeout: () {
+        unawaited(res.drain<void>().catchError((_) {}));
+        return '';
+      });
       final json = jsonDecode(body);
       if (json is! Map) return (ip: null, reachable: false);
       final answers = json['Answer'];
@@ -830,15 +1076,20 @@ class NetworkConfigService extends ChangeNotifier {
       );
     }
 
-    final secure = await SecureSocket.secure(
-      socket,
-      host: uri.host,
-      onBadCertificate: (_) => tolerateBadCertificates,
-    ).timeout(_tlsHandshakeTimeout);
-    return ConnectionTask.fromSocket(
-      Future.value(secure),
-      () => secure.destroy(),
-    );
+    try {
+      final secure = await SecureSocket.secure(
+        socket,
+        host: uri.host,
+        onBadCertificate: (_) => tolerateBadCertificates,
+      ).timeout(_tlsHandshakeTimeout);
+      return ConnectionTask.fromSocket(
+        Future.value(secure),
+        () => secure.destroy(),
+      );
+    } catch (_) {
+      socket.destroy();
+      rethrow;
+    }
   }
 
   static bool _isLocalOrIpHost(String host) {
@@ -1060,6 +1311,7 @@ class NetworkConfigService extends ChangeNotifier {
   Future<NetworkReport> runDiagnostics() async {
     _dbg('diagnostico: inicio');
     await refreshSystemProxy();
+    await _installTransportMonitor();
     final checks = <NetworkCheck>[];
     if (_vpnReal && !TvModeService.instance.isTv) {
       final st = await TunnelVpnService.instance.status();

@@ -16,9 +16,11 @@ class AudioLanguagePriority {
   AudioLanguagePriority._();
 
   static final RegExp _reLatWord = RegExp(r'\blat\b');
-  static final RegExp _reEspWord = RegExp(r'\besp\b');
-  static final RegExp _reSubWord = RegExp(r'\bsub\b');
-  static final RegExp _reEngWord = RegExp(r'\beng\b');
+  static final RegExp _reEspWord = RegExp(r'\b(?:esp|spa|es)\b');
+  static final RegExp _reSubWord = RegExp(r'\b(?:sub|vos|vose)\b');
+  static final RegExp _reOrigWord = RegExp(
+    r'\b(?:eng|en|jap|jpn|ja|kor|ko|original|orig)\b',
+  );
   static final RegExp _reNonAlnum = RegExp(r'[^a-z0-9]+');
   static final RegExp _reWhitespace = RegExp(r'\s+');
 
@@ -48,20 +50,24 @@ class AudioLanguagePriority {
     if (l.contains('latino') ||
         l.contains('es mx') ||
         l.contains('es 419') ||
+        l.contains('es la') ||
         _reLatWord.hasMatch(l)) {
       return 'latino';
     }
 
-    // 2. Subtitulado / Inglés antes que Español para que "Sub Español" no
-    //    caiga erróneamente en "espanol".
+    // 2. Subtitulado / Idioma original (Inglés, Japonés, Coreano, VOSE) antes
+    //    que Español para que "Sub Español" o "JAP" no caigan en "espanol" ni "".
     if (l.contains('subtitul') ||
         l.contains('sub espanol') ||
         l.contains('sub esp') ||
         _reSubWord.hasMatch(l) ||
-        l.contains('vose') ||
         l.contains('ingles') ||
         l.contains('english') ||
-        _reEngWord.hasMatch(l)) {
+        l.contains('japones') ||
+        l.contains('japanese') ||
+        l.contains('coreano') ||
+        l.contains('korean') ||
+        _reOrigWord.hasMatch(l)) {
       return 'sub';
     }
 
@@ -78,11 +84,262 @@ class AudioLanguagePriority {
     return '';
   }
 
+  /// Convierte códigos ISO-639-1/2 o etiquetas crudas (`spa`, `eng`, `jpn`,
+  /// `es-419`, `lat`, `und`) a un nombre humano claro en español.
+  /// Devuelve `''` si el código es desconocido o indefinido (`und`, `unknown`).
+  static String formatLanguageCode(String? raw) {
+    final l = _normalizeToken(raw ?? '');
+    if (l.isEmpty ||
+        l == 'und' ||
+        l == 'unk' ||
+        l == 'unknown' ||
+        l == 'auto' ||
+        l == 'no' ||
+        l == 'none') {
+      return '';
+    }
+    if (l.contains('latino') ||
+        l == 'lat' ||
+        l == 'es 419' ||
+        l == 'es mx' ||
+        l == 'es la' ||
+        l == 'spa 419') {
+      return 'Español Latino';
+    }
+    if (l.contains('castellano') || l == 'es es') {
+      return 'Español (España)';
+    }
+    if (l == 'es' ||
+        l == 'spa' ||
+        l == 'esp' ||
+        l == 'espanol' ||
+        l == 'spanish') {
+      return 'Español';
+    }
+    if (l == 'en' || l == 'eng' || l == 'english' || l == 'ingles') {
+      return 'Inglés';
+    }
+    if (l == 'ja' ||
+        l == 'jpn' ||
+        l == 'jap' ||
+        l == 'japanese' ||
+        l == 'japones') {
+      return 'Japonés';
+    }
+    if (l == 'ko' || l == 'kor' || l == 'korean' || l == 'coreano') {
+      return 'Coreano';
+    }
+    if (l == 'pt' || l == 'por' || l == 'pt br' || l == 'portugues') {
+      return l == 'pt br' ? 'Portugués (Brasil)' : 'Portugués';
+    }
+    if (l == 'fr' || l == 'fre' || l == 'fra' || l == 'french' || l == 'frances') {
+      return 'Francés';
+    }
+    if (l == 'de' || l == 'ger' || l == 'deu' || l == 'german' || l == 'aleman') {
+      return 'Alemán';
+    }
+    if (l == 'it' || l == 'ita' || l == 'italian' || l == 'italiano') {
+      return 'Italiano';
+    }
+    if (l == 'zh' || l == 'zho' || l == 'chi' || l == 'chinese' || l == 'chino') {
+      return 'Chino';
+    }
+    if (l == 'ru' || l == 'rus' || l == 'russian' || l == 'ruso') {
+      return 'Ruso';
+    }
+    if (l == 'hi' || l == 'hin' || l == 'hindi') {
+      return 'Hindi';
+    }
+    if (l == 'sub' || l == 'vose' || l.contains('subtitul')) {
+      return 'Original (Subtitulado)';
+    }
+    return '';
+  }
+
+  /// Indica si los metadatos de una pista corresponden a Español (Latino o España).
+  static bool isSpanishTrack({String? title, String? language}) {
+    final normLang = normalizeLanguage(language ?? '');
+    final normTitle = normalizeLanguage(title ?? '');
+    if (normLang == 'latino' || normLang == 'espanol') return true;
+    if (normTitle == 'latino' || normTitle == 'espanol') return true;
+    final formatted = formatLanguageCode(language);
+    return formatted.startsWith('Español');
+  }
+
+  /// Indica si una pista de audio embebida corresponde claramente a un idioma
+  /// original distinto al español (p. ej. Inglés, Japonés, Coreano, Francés).
+  static bool isOriginalNonSpanishTrack({String? title, String? language}) {
+    if (isSpanishTrack(title: title, language: language)) return false;
+    final langFmt = formatLanguageCode(language);
+    if (langFmt.isNotEmpty && !langFmt.startsWith('Español')) return true;
+    final titleFmt = formatLanguageCode(title);
+    if (titleFmt.isNotEmpty && !titleFmt.startsWith('Español')) return true;
+    final normTitle = _normalizeToken(title ?? '');
+    return normTitle.contains('original') ||
+        normTitle.contains('english') ||
+        normTitle.contains('ingles') ||
+        normTitle.contains('japanese') ||
+        normTitle.contains('japones') ||
+        normTitle.contains('korean');
+  }
+
+  static String _formatCodec(String? rawCodec) {
+    final c = (rawCodec ?? '').trim().toLowerCase();
+    if (c.isEmpty) return '';
+    if (c.contains('eac3') || c.contains('ec-3') || c.contains('ec3')) {
+      return 'Dolby Digital+';
+    }
+    if (c == 'ac3' || c == 'ac-3') return 'Dolby Digital';
+    if (c.contains('truehd')) return 'TrueHD';
+    if (c.contains('dts')) return 'DTS';
+    if (c.contains('aac')) return 'AAC';
+    if (c.contains('opus')) return 'Opus';
+    if (c.contains('flac')) return 'FLAC';
+    if (c.contains('mp3')) return 'MP3';
+    if (c.contains('vorbis')) return 'Vorbis';
+    if (c.contains('subrip') || c == 'srt') return 'SRT';
+    if (c.contains('webvtt') || c == 'vtt') return 'VTT';
+    if (c == 'ass' || c == 'ssa') return 'ASS';
+    if (c.contains('pgs')) return 'PGS';
+    return c.toUpperCase();
+  }
+
+  static String _formatChannels(String? channels, int? count) {
+    final ch = (channels ?? '').trim().toLowerCase();
+    if (ch.contains('7.1') || count == 8) return '7.1';
+    if (ch.contains('5.1') || count == 6) return '5.1';
+    if (ch.contains('2.1') || count == 3) return '2.1';
+    if (ch.contains('stereo') || ch.contains('2.0') || count == 2) {
+      return 'Estéreo';
+    }
+    if (ch.contains('mono') || ch.contains('1.0') || count == 1) {
+      return 'Mono';
+    }
+    if (count != null && count > 0) return '$count ch';
+    return '';
+  }
+
+  static bool _isGenericTrackTitle(String? raw) {
+    final n = _normalizeToken(raw ?? '');
+    if (n.isEmpty) return true;
+    return RegExp(
+      r'^(?:audio|sound|track|pista|stream|subtitle|subtitulo|sub|und|unknown|default|stereo|main)?\s*\d*$',
+    ).hasMatch(n);
+  }
+
+  /// Formatea título y subtítulo legibles para una pista de audio embebida,
+  /// evitando etiquetas vacías o crípticas como `"Pista 1"` sin contexto.
+  static ({String title, String subtitle}) formatAudioTrackInfo({
+    String? title,
+    String? language,
+    String? codec,
+    String? channels,
+    int? channelsCount,
+    int? bitrate,
+    bool isDefault = false,
+    int index = 1,
+    String? fallbackStreamLang,
+  }) {
+    final cleanTitle = (title ?? '').trim();
+    final langHuman = formatLanguageCode(language);
+    final titleLangHuman = formatLanguageCode(cleanTitle);
+
+    String displayTitle;
+    if (!_isGenericTrackTitle(cleanTitle)) {
+      if (titleLangHuman.isNotEmpty &&
+          cleanTitle.length <= 6) {
+        displayTitle = titleLangHuman;
+      } else if (langHuman.isNotEmpty &&
+          !_normalizeToken(cleanTitle).contains(_normalizeToken(langHuman))) {
+        displayTitle = '$langHuman · $cleanTitle';
+      } else {
+        displayTitle = cleanTitle;
+      }
+    } else if (langHuman.isNotEmpty) {
+      displayTitle = langHuman;
+    } else if (isDefault &&
+        fallbackStreamLang != null &&
+        fallbackStreamLang.isNotEmpty) {
+      final fb = switch (normalizeLanguage(fallbackStreamLang)) {
+        'latino' => 'Español Latino',
+        'espanol' => 'Español',
+        'sub' => 'Audio original',
+        _ => '',
+      };
+      displayTitle = fb.isNotEmpty ? '$fb (Pista $index)' : 'Audio $index';
+    } else {
+      displayTitle = 'Audio $index';
+    }
+
+    final tech = <String>[];
+    final chLabel = _formatChannels(channels, channelsCount);
+    if (chLabel.isNotEmpty) tech.add(chLabel);
+    final codecLabel = _formatCodec(codec);
+    if (codecLabel.isNotEmpty) tech.add(codecLabel);
+    if (bitrate != null && bitrate >= 16000) {
+      tech.add('${(bitrate / 1000).round()} kbps');
+    }
+    if (tech.isEmpty && isDefault) {
+      tech.add('Predeterminada');
+    }
+    if (tech.isEmpty) {
+      tech.add('Pista #$index');
+    }
+    return (title: displayTitle, subtitle: tech.join(' · '));
+  }
+
+  /// Formatea título y subtítulo legibles para una pista de subtítulos.
+  static ({String title, String subtitle}) formatSubtitleTrackInfo({
+    String? title,
+    String? language,
+    String? codec,
+    bool isDefault = false,
+    int index = 1,
+  }) {
+    final cleanTitle = (title ?? '').trim();
+    final langHuman = formatLanguageCode(language);
+    final titleLangHuman = formatLanguageCode(cleanTitle);
+
+    String displayTitle;
+    if (!_isGenericTrackTitle(cleanTitle)) {
+      if (titleLangHuman.isNotEmpty && cleanTitle.length <= 6) {
+        displayTitle = titleLangHuman;
+      } else if (langHuman.isNotEmpty &&
+          !_normalizeToken(cleanTitle).contains(_normalizeToken(langHuman))) {
+        displayTitle = '$langHuman · $cleanTitle';
+      } else {
+        displayTitle = cleanTitle;
+      }
+    } else if (langHuman.isNotEmpty) {
+      displayTitle = langHuman;
+    } else {
+      displayTitle = 'Subtítulo $index';
+    }
+
+    final details = <String>[];
+    final codecLabel = _formatCodec(codec);
+    if (codecLabel.isNotEmpty) details.add(codecLabel);
+    if (isDefault) details.add('Predeterminado');
+    return (title: displayTitle, subtitle: details.join(' · '));
+  }
+
   /// Devuelve el idioma objetivo (`'latino'`, `'espanol'` o `'sub'`).
+  ///
+  /// Cuando [preferActiveSession] es `true` (ej. continuidad de maratón dentro
+  /// de una misma serie tras cambio manual de pista), la elección activa de la
+  /// sesión tiene prioridad sobre el valor por defecto de Ajustes.
   static String resolveDesiredAudioLang({
     String? activeSessionLang,
     String? configuredOverride,
+    bool preferActiveSession = false,
   }) {
+    if (preferActiveSession &&
+        activeSessionLang != null &&
+        activeSessionLang.trim().isNotEmpty) {
+      final normSession = normalizeLanguage(activeSessionLang);
+      if (normSession.isNotEmpty) return normSession;
+    }
+
     final configured =
         (configuredOverride ?? AppSettingsService.instance.preferredAudioLang)
             .trim()

@@ -1,15 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 import '../models/models.dart';
 import 'audio_language_priority.dart';
-import 'network_config_service.dart';
 import 'remote_providers_config.dart';
+import 'shared_http_pool.dart';
 import 'stream_validator.dart';
 
 /// Proveedor VOD principal multi-espejo de InútilTV (PoseidonHD2 + Cuevana3).
@@ -29,7 +27,8 @@ class CuevanaPoseidonService {
   factory CuevanaPoseidonService() => _instance;
   CuevanaPoseidonService._internal();
 
-  static const List<String> mirrors = RemoteProvidersConfig.defaultPoseidonMirrors;
+  static const List<String> mirrors =
+      RemoteProvidersConfig.defaultPoseidonMirrors;
 
   List<String> get _poseidonMirrors =>
       RemoteProvidersConfig.instance.poseidonMirrors;
@@ -207,8 +206,21 @@ class CuevanaPoseidonService {
 
   /// Palabras que cambian entre idiomas/títulos y no ayudan a identificar la obra.
   static const Set<String> _stopTokens = {
-    'and', 'y', 'the', 'el', 'la', 'los', 'las', 'un', 'una', 'de', 'del',
-    'le', 'a', 'of', 'en',
+    'and',
+    'y',
+    'the',
+    'el',
+    'la',
+    'los',
+    'las',
+    'un',
+    'una',
+    'de',
+    'del',
+    'le',
+    'a',
+    'of',
+    'en',
   };
 
   /// Elige el candidato del espejo que corresponde a la MISMA obra. Exige que el
@@ -257,9 +269,8 @@ class CuevanaPoseidonService {
     void Function(String status)? onStatus,
     String? preferredAudioLang,
   }) async {
-    final path = episode != null
-        ? _episodePathFor(item, episode)
-        : _detailPathFor(item);
+    final path =
+        episode != null ? _episodePathFor(item, episode) : _detailPathFor(item);
     if (path == null) return [];
 
     final desired = AudioLanguagePriority.resolveDesiredAudioLang(
@@ -323,11 +334,13 @@ class CuevanaPoseidonService {
     }
 
     if (tierGroups.isEmpty) {
-      onStatus?.call('No se encontraron servidores disponibles para este título.');
+      onStatus
+          ?.call('No se encontraron servidores disponibles para este título.');
       return [];
     }
 
-    final verifiedScored = <({StreamSource source, double score, int langRank})>[];
+    final verifiedScored =
+        <({StreamSource source, double score, int langRank})>[];
     final timeoutFallbacks = <StreamSource>[];
     final seenUrls = <String>{};
 
@@ -337,7 +350,9 @@ class CuevanaPoseidonService {
     const batchSize = 3;
     for (final group in tierGroups) {
       if (verifiedScored.isNotEmpty) break;
-      for (var i = 0; i < group.length && verifiedScored.isEmpty; i += batchSize) {
+      for (var i = 0;
+          i < group.length && verifiedScored.isEmpty;
+          i += batchSize) {
         final batch = group.skip(i).take(batchSize).toList();
         final first = batch.first;
         onStatus?.call(
@@ -505,7 +520,8 @@ class CuevanaPoseidonService {
       task.then((res) {
         collected.add(res);
         remaining--;
-        final isValid = res.$1 != null && res.$2 == StreamValidationStatus.valid;
+        final isValid =
+            res.$1 != null && res.$2 == StreamValidationStatus.valid;
         if (remaining <= 0) {
           finish();
         } else if (isValid && graceTimer == null) {
@@ -579,7 +595,8 @@ class CuevanaPoseidonService {
 
     int score(String u) {
       final l = u.toLowerCase();
-      if (l.contains('/stream/') && l.contains('.m3u8')) return 0; // Más confiable
+      if (l.contains('/stream/') && l.contains('.m3u8'))
+        return 0; // Más confiable
       if (l.contains('premilkyway.com/hls2')) return 4; // Suele dar 502
       if (l.contains('master.m3u8')) return 1;
       if (l.contains('.m3u8')) return 2;
@@ -609,15 +626,13 @@ class CuevanaPoseidonService {
           batch.map((host) async {
             try {
               final mirrorUrl = 'https://$host/e/$code';
-              final res = await http
-                  .get(
-                    Uri.parse(mirrorUrl),
-                    headers: {
-                      ..._headers,
-                      'Referer': 'https://player.poseidonhd2.co/',
-                    },
-                  )
-                  .timeout(const Duration(seconds: 10));
+              final res = await SharedHttpPool.scrapers.client.get(
+                Uri.parse(mirrorUrl),
+                headers: {
+                  ..._headers,
+                  'Referer': 'https://player.poseidonhd2.co/',
+                },
+              ).timeout(const Duration(seconds: 10));
               if (res.statusCode != 200) return null;
 
               final effectiveHost = res.request?.url.host.isNotEmpty == true
@@ -690,15 +705,13 @@ class CuevanaPoseidonService {
           batch.map((host) async {
             try {
               final mirrorUrl = 'https://$host/v/$code';
-              final res = await http
-                  .get(
-                    Uri.parse(mirrorUrl),
-                    headers: {
-                      ..._headers,
-                      'Referer': 'https://player.poseidonhd2.co/',
-                    },
-                  )
-                  .timeout(const Duration(seconds: 10));
+              final res = await SharedHttpPool.scrapers.client.get(
+                Uri.parse(mirrorUrl),
+                headers: {
+                  ..._headers,
+                  'Referer': 'https://player.poseidonhd2.co/',
+                },
+              ).timeout(const Duration(seconds: 10));
               if (res.statusCode != 200) return null;
 
               final effectiveHost = res.request?.url.host.isNotEmpty == true
@@ -792,12 +805,10 @@ class CuevanaPoseidonService {
 
   Future<String?> _resolvePlayerRedirect(String playerPhpUrl) async {
     try {
-      final res = await http
-          .get(
-            Uri.parse(playerPhpUrl),
-            headers: {..._headers, 'Referer': '$_activeMirror/'},
-          )
-          .timeout(const Duration(seconds: 12));
+      final res = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(playerPhpUrl),
+        headers: {..._headers, 'Referer': '$_activeMirror/'},
+      ).timeout(const Duration(seconds: 12));
       if (res.statusCode != 200) return null;
       final m = RegExp(r"""var\s+url\s*=\s*['"]([^'"]+)['"]""")
               .firstMatch(res.body) ??
@@ -821,7 +832,7 @@ class CuevanaPoseidonService {
       final filecode = segments.last;
       final origin = '${uri.scheme}://${uri.host}';
 
-      final res = await http
+      final res = await SharedHttpPool.scrapers.client
           .post(
             Uri.parse('$origin/api/stream'),
             headers: {
@@ -880,11 +891,7 @@ class CuevanaPoseidonService {
     required String referer,
     required String label,
   }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8)
-      ..badCertificateCallback = (_, __, ___) => true;
-    // Respetamos proxy corporativo / DNS seguro si el usuario los activó.
-    NetworkConfigService.instance.apply(client, tolerateBadCertificates: true);
+    final client = SharedHttpPool.scrapers.ioClient;
     try {
       final req = await client.getUrl(Uri.parse(embedUrl));
       req.headers.set('User-Agent', StreamValidator.defaultUserAgent);
@@ -895,8 +902,8 @@ class CuevanaPoseidonService {
         resolvedFinal = resolvedFinal.resolveUri(r.location);
       }
       final rawBytes = await res
-          .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk))
-          .timeout(const Duration(seconds: 8));
+          .fold<List<int>>([], (acc, chunk) => acc..addAll(chunk)).timeout(
+              const Duration(seconds: 8));
       final html = utf8.decode(rawBytes, allowMalformed: true);
 
       final md5Match = RegExp(r"""(/pass_md5/[^'"]+)""").firstMatch(html);
@@ -906,15 +913,13 @@ class CuevanaPoseidonService {
       final origin = '${resolvedFinal.scheme}://${resolvedFinal.host}';
       final md5Url = '$origin${md5Match.group(1)}';
 
-      final md5Res = await http
-          .get(
-            Uri.parse(md5Url),
-            headers: {
-              ..._headers,
-              'Referer': resolvedFinal.toString(),
-            },
-          )
-          .timeout(const Duration(seconds: 8));
+      final md5Res = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(md5Url),
+        headers: {
+          ..._headers,
+          'Referer': resolvedFinal.toString(),
+        },
+      ).timeout(const Duration(seconds: 8));
       if (md5Res.statusCode != 200) return null;
 
       final prefix = md5Res.body.trim();
@@ -941,8 +946,6 @@ class CuevanaPoseidonService {
     } catch (e) {
       debugPrint('[CuevanaPoseidon] Doodstream err: $e');
       return null;
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -958,7 +961,7 @@ class CuevanaPoseidonService {
     for (final base in orderedMirrors) {
       try {
         final url = '$base$path';
-        final res = await http
+        final res = await SharedHttpPool.scrapers.client
             .get(Uri.parse(url), headers: _headers)
             .timeout(const Duration(seconds: 9));
         if (res.statusCode != 200) continue;
@@ -996,7 +999,8 @@ class CuevanaPoseidonService {
         defaultIsSeries: defaultIsSeries,
       );
       if (item == null) continue;
-      final key = '${item.isSeries ? "s" : "m"}_${StreamValidator.normalizeTitle(item.title)}';
+      final key =
+          '${item.isSeries ? "s" : "m"}_${StreamValidator.normalizeTitle(item.title)}';
       if (seen.add(key)) {
         out.add(item);
       }
@@ -1041,7 +1045,8 @@ class CuevanaPoseidonService {
     final relDate = (raw['releaseDate'] ?? '').toString();
     final year = relDate.length >= 4 ? relDate.substring(0, 4) : '';
 
-    final runtimeNum = raw['runtime'] is num ? (raw['runtime'] as num).toInt() : 0;
+    final runtimeNum =
+        raw['runtime'] is num ? (raw['runtime'] as num).toInt() : 0;
     final duration = runtimeNum > 0
         ? (runtimeNum >= 60
             ? '${runtimeNum ~/ 60}h ${(runtimeNum % 60).toString().padLeft(2, '0')}m'
@@ -1093,15 +1098,18 @@ class CuevanaPoseidonService {
     final episodes = <VodEpisode>[];
     for (final s in seasons) {
       if (s is! Map) continue;
-      final sNum = (s['number'] as num?)?.toInt() ?? 1;
+      final sNum = VodEpisode.parseStrictInt(s['number']);
+      if (sNum == null || sNum < 0) continue;
       final rawEps = s['episodes'];
       if (rawEps is! List) continue;
       for (final e in rawEps) {
         if (e is! Map) continue;
-        final eNum = (e['number'] as num?)?.toInt() ?? 1;
+        final eNum = VodEpisode.parseStrictInt(e['number']);
+        if (eNum == null || eNum <= 0) continue;
         final title = (e['title'] ?? 'Episodio $eNum').toString().trim();
         final thumb = _optimizeTmdbImage((e['image'] ?? '').toString(), 'w300');
-        final epUrlSlug = (e['url'] is Map ? e['url']['slug'] : '')?.toString() ?? '';
+        final epUrlSlug =
+            (e['url'] is Map ? e['url']['slug'] : '')?.toString() ?? '';
         // Duración real si el espejo la publica; '' => la UI muestra la
         // insignia de calidad en lugar de inventar un número.
         final runtimeMin = _runtimeMinutes(e['runtime'] ?? e['duration']);
@@ -1113,19 +1121,15 @@ class CuevanaPoseidonService {
           seasonNumber: sNum,
           duration: runtimeMin != null ? '$runtimeMin min' : '',
           thumbnail: thumb,
-          slug: epUrlSlug.isNotEmpty ? epUrlSlug : '$itemSlug/seasons/$sNum/episodes/$eNum',
+          slug: epUrlSlug.isNotEmpty
+              ? epUrlSlug
+              : '$itemSlug/seasons/$sNum/episodes/$eNum',
           provider: 'poseidon',
         ));
       }
     }
 
-    episodes.sort((a, b) {
-      if (a.seasonNumber != b.seasonNumber) {
-        return a.seasonNumber.compareTo(b.seasonNumber);
-      }
-      return a.episodeNumber.compareTo(b.episodeNumber);
-    });
-    return episodes;
+    return VodEpisode.normalizeList(episodes);
   }
 
   String? _detailPathFor(VodItem item) {

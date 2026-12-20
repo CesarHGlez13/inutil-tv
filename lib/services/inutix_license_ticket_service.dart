@@ -10,6 +10,7 @@ import 'package:pointycastle/export.dart' as pc;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_integrity_service.dart';
+import 'shared_http_pool.dart';
 import 'signed_stream_url_service.dart';
 import 'tv_mode_service.dart';
 
@@ -82,9 +83,8 @@ class InutixLicenseTicketPayload {
     final status = (raw['status'] as String?)?.trim() ?? 'pending';
     final deviceId = (raw['deviceId'] as String?)?.trim() ?? '';
     final platform = (raw['platform'] as String?)?.trim() ?? '';
-    final apkCert = ((raw['apkCertSha256'] as String?) ?? '')
-        .trim()
-        .toLowerCase();
+    final apkCert =
+        ((raw['apkCertSha256'] as String?) ?? '').trim().toLowerCase();
     final iatMs = raw['iatMs'] is num ? (raw['iatMs'] as num).toInt() : 0;
     final expMs = raw['expMs'] is num ? (raw['expMs'] as num).toInt() : 0;
     final offlineExpMs = raw['offlineExpMs'] is num
@@ -267,7 +267,7 @@ class InutixLicenseTicketService extends ChangeNotifier {
     Map<String, String>? pinnedPublicKeysHex,
     String? endpointUrl,
     this.integrityRetryDelay = const Duration(milliseconds: 300),
-  })  : _http = httpClient ?? http.Client(),
+  })  : _customHttp = httpClient,
         _integrityLoader = integrityLoader ?? _readPlatformIntegrityInfo,
         _hasCustomIntegrityLoader = integrityLoader != null,
         _clock = clock ?? DateTime.now,
@@ -320,11 +320,13 @@ class InutixLicenseTicketService extends ChangeNotifier {
   );
 
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: true, migrateOnAlgorithmChange: true),
+    aOptions:
+        AndroidOptions(resetOnError: true, migrateOnAlgorithmChange: true),
     wOptions: WindowsOptions(useBackwardCompatibility: false),
   );
 
-  final http.Client _http;
+  final http.Client? _customHttp;
+  http.Client get _http => _customHttp ?? SharedHttpPool.metadata.client;
   final Future<InutixAppIntegrityInfo> Function() _integrityLoader;
   final bool _hasCustomIntegrityLoader;
   final Duration integrityRetryDelay;
@@ -414,7 +416,8 @@ class InutixLicenseTicketService extends ChangeNotifier {
             ((raw['apkCertSha256'] as String?) ?? '').trim().toLowerCase(),
       );
     } catch (e) {
-      debugPrint('[InutixLicenseTicket] InutixAppIntegrityPlugin unavailable: $e');
+      debugPrint(
+          '[InutixLicenseTicket] InutixAppIntegrityPlugin unavailable: $e');
       return InutixAppIntegrityInfo.empty;
     }
   }
@@ -630,7 +633,8 @@ class InutixLicenseTicketService extends ChangeNotifier {
       if (verified.licenseEpoch < _minAcceptedLicenseEpoch) {
         await _revokeLocalTicket(
           code: 'STALE_LICENSE_EPOCH',
-          message: 'Tu pase de licencia fue revocado. Vuelve a validar en línea.',
+          message:
+              'Tu pase de licencia fue revocado. Vuelve a validar en línea.',
         );
         return const LicenseTicketRefreshResult(
           status: LicenseTicketRefreshStatus.rejectedByServer,

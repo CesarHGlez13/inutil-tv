@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+import 'shared_http_pool.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
@@ -39,7 +39,8 @@ class LiveTvSyncService {
       country: '',
     ),
     (
-      url: 'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
+      url:
+          'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
       group: 'Internacional',
       country: '',
     ),
@@ -127,7 +128,8 @@ class LiveTvSyncService {
     if (alive.isNotEmpty) {
       final changed = dead.isNotEmpty ||
           alive.length != channel.sources.length ||
-          (channel.sources.isNotEmpty && alive.first.url != channel.sources.first.url);
+          (channel.sources.isNotEmpty &&
+              alive.first.url != channel.sources.first.url);
       return changed
           ? Channel(
               id: channel.id,
@@ -252,12 +254,10 @@ class LiveTvSyncService {
 
   Future<List<Channel>> _fetchTdtChannels() async {
     try {
-      final res = await http
-          .get(
-            Uri.parse(_tdtChannelsUrl),
-            headers: const {'User-Agent': StreamValidator.defaultUserAgent},
-          )
-          .timeout(const Duration(seconds: 10));
+      final res = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(_tdtChannelsUrl),
+        headers: const {'User-Agent': StreamValidator.defaultUserAgent},
+      ).timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];
       final j = jsonDecode(res.body) as Map<String, dynamic>;
       final countries = (j['countries'] as List?) ?? const [];
@@ -268,7 +268,9 @@ class LiveTvSyncService {
         final cName = (cObj['name'] ?? '').toString();
         final cc = cName.contains('Spain') || cName.contains('España')
             ? 'ES'
-            : (cName.contains('Mexico') || cName.contains('México') ? 'MX' : '');
+            : (cName.contains('Mexico') || cName.contains('México')
+                ? 'MX'
+                : '');
         for (final amb in (cObj['ambits'] as List?) ?? const []) {
           if (amb is! Map) continue;
           for (final ch in (amb['channels'] as List?) ?? const []) {
@@ -294,7 +296,9 @@ class LiveTvSyncService {
                 id: 'tdt_${_channelKey(name)}',
                 name: name,
                 logo: logo,
-                group: cc == 'ES' ? 'España' : (cc == 'MX' ? 'México' : 'Internacional'),
+                group: cc == 'ES'
+                    ? 'España'
+                    : (cc == 'MX' ? 'México' : 'Internacional'),
                 country: cc,
                 sources: sources,
               ));
@@ -314,12 +318,10 @@ class LiveTvSyncService {
     String country,
   ) async {
     try {
-      final res = await http
-          .get(
-            Uri.parse(url),
-            headers: const {'User-Agent': StreamValidator.defaultUserAgent},
-          )
-          .timeout(const Duration(seconds: 10));
+      final res = await SharedHttpPool.scrapers.client.get(
+        Uri.parse(url),
+        headers: const {'User-Agent': StreamValidator.defaultUserAgent},
+      ).timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];
 
       final out = <Channel>[];
@@ -337,7 +339,8 @@ class LiveTvSyncService {
           final logoM = RegExp(r'tvg-logo="([^"]*)"').firstMatch(line);
           pendingLogo = logoM?.group(1) ?? '';
           final comma = line.lastIndexOf(',');
-          pendingName = comma >= 0 ? _cleanName(line.substring(comma + 1)) : null;
+          pendingName =
+              comma >= 0 ? _cleanName(line.substring(comma + 1)) : null;
         } else if (line.startsWith('http') &&
             pendingName != null &&
             pendingName.isNotEmpty) {
@@ -366,8 +369,14 @@ class LiveTvSyncService {
 
   static String _cleanName(String s) {
     return s
-        .replaceAll(RegExp(r'\s*\[(?:Geo-blocked|Not 24/7|Offline)\]\s*', caseSensitive: false), ' ')
-        .replaceAll(RegExp(r'\s*\((?:1080p|720p|576p|480p|360p)\)\s*', caseSensitive: false), ' ')
+        .replaceAll(
+            RegExp(r'\s*\[(?:Geo-blocked|Not 24/7|Offline)\]\s*',
+                caseSensitive: false),
+            ' ')
+        .replaceAll(
+            RegExp(r'\s*\((?:1080p|720p|576p|480p|360p)\)\s*',
+                caseSensitive: false),
+            ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
@@ -378,7 +387,8 @@ class LiveTvSyncService {
         .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
         .replaceAll(RegExp(r'\b\d+\.\d+\b'), ' ')
         .replaceAll(
-          RegExp(r'\b(hd|fhd|uhd|4k|sd|1080p|720p|480p|360p|live|tv|mexico|espana|spain)\b'),
+          RegExp(
+              r'\b(hd|fhd|uhd|4k|sd|1080p|720p|480p|360p|live|tv|mexico|espana|spain)\b'),
           ' ',
         )
         .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')

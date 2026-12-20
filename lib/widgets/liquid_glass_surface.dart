@@ -25,7 +25,8 @@ bool _usesBoundedBackdropHost(BuildContext context) =>
     switch (Theme.of(context).platform) {
       TargetPlatform.android ||
       TargetPlatform.windows ||
-      TargetPlatform.linux => true,
+      TargetPlatform.linux =>
+        true,
       _ => false,
     };
 
@@ -92,13 +93,29 @@ class LiquidGlassSurface extends StatelessWidget {
     this.backdropMotion = false,
     this.perimeterOpticsEnabled = true,
     this.edgeTreatment = LiquidGlassEdgeTreatment.perimeter,
-  }) : assert(blurSigma >= 0 && blurSigma <= 80),
-       assert(intensity >= 0 && intensity <= 2),
-       assert(materialOpacity >= 0 && materialOpacity <= 1);
+  })  : assert(blurSigma >= 0 && blurSigma <= 80),
+        assert(intensity >= 0 && intensity <= 2),
+        assert(materialOpacity >= 0 && materialOpacity <= 1);
 
   /// Shared optical density for the floating navigation and mini player.
   static const chromeIntensity = 1.16;
   static const chromeOpacity = 0.68;
+
+  /// Calibración óptica para Modo Claro (paridad con Inutix Music `f015da3`):
+  /// refracción GLSL real cristalina con `materialOpacity = 0.50` y `blurSigma = 7`,
+  /// eliminando el anillo gris turbio y la doble sombra en fondos luminosos.
+  static const chromeLightBlurSigma = 7.0;
+  static const chromeLightIntensity = 1.08;
+  static const chromeLightOpacity = 0.50;
+
+  static double chromeBlurSigmaFor(Brightness brightness) =>
+      brightness == Brightness.dark ? 8.0 : chromeLightBlurSigma;
+
+  static double chromeIntensityFor(Brightness brightness) =>
+      brightness == Brightness.dark ? chromeIntensity : chromeLightIntensity;
+
+  static double chromeOpacityFor(Brightness brightness) =>
+      brightness == Brightness.dark ? chromeOpacity : chromeLightOpacity;
 
   /// Neutral material shared by live glass and inexpensive painted controls.
   /// This calculation does not load a shader or sample the backdrop.
@@ -117,9 +134,9 @@ class LiquidGlassSurface extends StatelessWidget {
     // A neutral veil preserves the backdrop hue while giving controls contrast.
     final alpha =
         (0.4 * intensity * materialOpacity * (highContrast ? 1.16 : 1.0)).clamp(
-          0.0,
-          0.52,
-        );
+      0.0,
+      0.52,
+    );
     return tint.withValues(alpha: alpha);
   }
 
@@ -162,17 +179,18 @@ class LiquidGlassSurface extends StatelessWidget {
     bool enabled = true,
     bool pauseBackdropDuringOpacity = false,
     Widget child = const SizedBox.expand(),
-  }) => _LiquidGlassBackdropLayerHost(
-    devicePixelRatio: devicePixelRatio,
-    viewportSize: viewportSize,
-    blurFilter: blurFilter,
-    resolveMaterial: resolveMaterial,
-    materialIsRefractive: materialIsRefractive,
-    backdropGroupKey: backdropGroupKey,
-    enabled: enabled,
-    pauseBackdropDuringOpacity: pauseBackdropDuringOpacity,
-    child: child,
-  );
+  }) =>
+      _LiquidGlassBackdropLayerHost(
+        devicePixelRatio: devicePixelRatio,
+        viewportSize: viewportSize,
+        blurFilter: blurFilter,
+        resolveMaterial: resolveMaterial,
+        materialIsRefractive: materialIsRefractive,
+        backdropGroupKey: backdropGroupKey,
+        enabled: enabled,
+        pauseBackdropDuringOpacity: pauseBackdropDuringOpacity,
+        child: child,
+      );
 
   final Widget child;
 
@@ -277,12 +295,12 @@ class LiquidGlassSurface extends StatelessWidget {
     final compatibleBlendMode = switch (Theme.of(context).platform) {
       TargetPlatform.android ||
       TargetPlatform.windows ||
-      TargetPlatform.linux => true,
+      TargetPlatform.linux =>
+        true,
       _ => false,
     };
-    final resolvedEdgeTreatment = perimeterOpticsEnabled
-        ? edgeTreatment
-        : LiquidGlassEdgeTreatment.none;
+    final resolvedEdgeTreatment =
+        perimeterOpticsEnabled ? edgeTreatment : LiquidGlassEdgeTreatment.none;
     final hasOpticalEdge =
         resolvedEdgeTreatment != LiquidGlassEdgeTreatment.none;
     final isFloatingSheet =
@@ -298,11 +316,10 @@ class LiquidGlassSurface extends StatelessWidget {
     final opticalMotionDuration = disableAnimations
         ? Duration.zero
         : backdropMotion
-        ? const Duration(milliseconds: 140)
-        : const Duration(milliseconds: 420);
-    final opticalMotionCurve = backdropMotion
-        ? Curves.easeOutCubic
-        : Curves.easeOutQuart;
+            ? const Duration(milliseconds: 140)
+            : const Duration(milliseconds: 420);
+    final opticalMotionCurve =
+        backdropMotion ? Curves.easeOutCubic : Curves.easeOutQuart;
     final foreground = <Widget>[
       // Draw the neutral material tint after blur and refraction. An
       // untinted lens over saturated artwork reads as a plastic ring.
@@ -524,47 +541,47 @@ class _LiquidGlassEnvelopeGateState extends State<_LiquidGlassEnvelopeGate> {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final surface = widget.surface;
-      final envelope = surface.backdropEnvelope!;
-      final size = constraints.biggest;
-      final radius = surface.borderRadius.resolve(Directionality.of(context));
-      var eligible =
-          !_failed &&
-          _shader != null &&
-          constraints.isTight &&
-          size.isFinite &&
-          !size.isEmpty &&
-          envelope.isFinite &&
-          envelope.left <= 0 &&
-          envelope.top <= 0 &&
-          envelope.right >= size.width &&
-          envelope.bottom >= size.height &&
-          radius.topLeft.x == radius.topLeft.y &&
-          radius.topLeft == radius.topRight &&
-          radius.topLeft == radius.bottomLeft &&
-          radius.topLeft == radius.bottomRight;
-      if (eligible) {
-        try {
-          final box = context.findRenderObject();
-          eligible =
-              box is RenderBox &&
-              box.attached &&
-              MatrixUtils.getAsTranslation(box.getTransformTo(null)) != null;
-        } on Object {
-          eligible = false;
-        }
-      }
-      return surface._buildSheet(
-        context,
-        effectsEnabled: LiquidGlassEffectsScope.isEnabled(context),
-        envelope: eligible ? envelope : null,
-        lensSize: eligible ? size : null,
-        preparedShader: eligible ? _shader : null,
-        onEnvelopeFailure: eligible ? _failSafely : null,
+        builder: (context, constraints) {
+          final surface = widget.surface;
+          final envelope = surface.backdropEnvelope!;
+          final size = constraints.biggest;
+          final radius =
+              surface.borderRadius.resolve(Directionality.of(context));
+          var eligible = !_failed &&
+              _shader != null &&
+              constraints.isTight &&
+              size.isFinite &&
+              !size.isEmpty &&
+              envelope.isFinite &&
+              envelope.left <= 0 &&
+              envelope.top <= 0 &&
+              envelope.right >= size.width &&
+              envelope.bottom >= size.height &&
+              radius.topLeft.x == radius.topLeft.y &&
+              radius.topLeft == radius.topRight &&
+              radius.topLeft == radius.bottomLeft &&
+              radius.topLeft == radius.bottomRight;
+          if (eligible) {
+            try {
+              final box = context.findRenderObject();
+              eligible = box is RenderBox &&
+                  box.attached &&
+                  MatrixUtils.getAsTranslation(box.getTransformTo(null)) !=
+                      null;
+            } on Object {
+              eligible = false;
+            }
+          }
+          return surface._buildSheet(
+            context,
+            effectsEnabled: LiquidGlassEffectsScope.isEnabled(context),
+            envelope: eligible ? envelope : null,
+            lensSize: eligible ? size : null,
+            preparedShader: eligible ? _shader : null,
+            onEnvelopeFailure: eligible ? _failSafely : null,
+          );
+        },
       );
-    },
-  );
 }
 
 /// A real, tightly bounded backdrop lens. It reuses the surface shader but
@@ -684,7 +701,8 @@ class _RefractiveLensHost extends LeafRenderObjectWidget {
   void updateRenderObject(
     BuildContext context,
     _RenderRefractiveLens renderObject,
-  ) => renderObject.update(this);
+  ) =>
+      renderObject.update(this);
 }
 
 class _RenderRefractiveLens extends RenderBox {
@@ -718,11 +736,11 @@ class _RenderRefractiveLens extends RenderBox {
 
   @override
   void performLayout() => size = constraints.constrain(
-    Size(
-      _configuration!.baseSize.width * _configuration!.maxScale + 2,
-      _configuration!.baseSize.height * _configuration!.maxScale + 2,
-    ),
-  );
+        Size(
+          _configuration!.baseSize.width * _configuration!.maxScale + 2,
+          _configuration!.baseSize.height * _configuration!.maxScale + 2,
+        ),
+      );
 
   void _resolve() {
     if (!attached || !hasSize || size.isEmpty) return;
@@ -1198,8 +1216,7 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
       _cachedShapeMask = widget.lensBounds != null;
       _cachedBoundedBackdrop = boundedBackdrop;
       try {
-        final shader =
-            widget.preparedShader ??
+        final shader = widget.preparedShader ??
             (_fragmentShader ??= _fragmentProgram!.fragmentShader());
         final minimumDimension = math.max(1.0, opticalDimension);
         final opticalStrength = widget.intensity.clamp(0.72, 1.28);
@@ -1210,10 +1227,10 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
         final refractionHeight = embedded
             ? 8.0 * opticalStrength
             : (opticalDimension * (widget.highContrast ? 0.28 : 0.25)).clamp(
-                    12.0,
-                    18.0,
-                  ) *
-                  opticalStrength;
+                  12.0,
+                  18.0,
+                ) *
+                opticalStrength;
         final refractionAmount = embedded
             ? 6.0 * opticalStrength
             : (opticalDimension * 0.34).clamp(16.0, 24.0) * opticalStrength;
@@ -1303,16 +1320,16 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
     required BackdropKey? groupKey,
   }) {
     ui.ImageFilter create() => ui.ImageFilter.blur(
-      sigmaX: sigma,
-      sigmaY: sigma,
-      tileMode: TileMode.clamp,
-    );
+          sigmaX: sigma,
+          sigmaY: sigma,
+          tileMode: TileMode.clamp,
+        );
     if (groupKey == null) {
       return create();
     }
 
-    final filters = _groupedBlurFilters[groupKey] ??=
-        <double, ui.ImageFilter>{};
+    final filters =
+        _groupedBlurFilters[groupKey] ??= <double, ui.ImageFilter>{};
     final existing = filters[sigma];
     if (existing != null) {
       return existing;
@@ -1342,12 +1359,12 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
     if (signature != _filterConfigSignature) {
       _filterConfigSignature = signature;
       _boundedMaterialResolver = (bounds, bounded) => _materialFilter(
-        surfaceBoundsPx: bounds,
-        devicePixelRatio: devicePixelRatio,
-        borderRadius: radius,
-        groupKey: bounded ? null : widget.backdropGroupKey,
-        boundedBackdrop: bounded,
-      );
+            surfaceBoundsPx: bounds,
+            devicePixelRatio: devicePixelRatio,
+            borderRadius: radius,
+            groupKey: bounded ? null : widget.backdropGroupKey,
+            boundedBackdrop: bounded,
+          );
     }
     // No LayoutBuilder: a menu's IntrinsicWidth must be able to measure its
     // real foreground. The render proxy delegates intrinsic sizes normally,
@@ -1395,8 +1412,7 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
         // own refraction. The mini player deliberately uses a separate key.
         final effectiveBackdropGroupKey = widget.backdropGroupKey;
         final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-        final useBoundedLayerHost =
-            _usesRefraction &&
+        final useBoundedLayerHost = _usesRefraction &&
             widget.lensBounds == null &&
             _usesBoundedBackdropHost(context);
         final signature = (
@@ -1435,12 +1451,12 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
             ),
           );
           _boundedMaterialResolver = (bounds, bounded) => _materialFilter(
-            surfaceBoundsPx: bounds,
-            devicePixelRatio: devicePixelRatio,
-            borderRadius: borderRadius,
-            groupKey: bounded ? null : effectiveBackdropGroupKey,
-            boundedBackdrop: bounded,
-          );
+                surfaceBoundsPx: bounds,
+                devicePixelRatio: devicePixelRatio,
+                borderRadius: borderRadius,
+                groupKey: bounded ? null : effectiveBackdropGroupKey,
+                boundedBackdrop: bounded,
+              );
         }
         if (useBoundedLayerHost) {
           return KeyedSubtree(
@@ -1459,17 +1475,16 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
             ),
           );
         }
-        final positionAwareFilter = _usesRefraction
-            ? _positionAwareFilterConfig
-            : null;
+        final positionAwareFilter =
+            _usesRefraction ? _positionAwareFilterConfig : null;
         return BackdropFilter(
           key: LiquidGlassSurface.backdropKey,
           enabled: widget.effectsEnabled,
           filter: widget.lensBounds != null && !_usesRefraction
               ? _envelopeFailureFilter()
               : positionAwareFilter == null
-              ? _blurFilterForGroup(effectiveBackdropGroupKey)
-              : null,
+                  ? _blurFilterForGroup(effectiveBackdropGroupKey)
+                  : null,
           filterConfig: positionAwareFilter,
           backdropGroupKey: effectiveBackdropGroupKey,
           blendMode: BlendMode.srcOver,
@@ -1480,8 +1495,8 @@ class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
   }
 }
 
-typedef _LiquidGlassMaterialResolver =
-    ui.ImageFilter Function(Rect bounds, bool bounded);
+typedef _LiquidGlassMaterialResolver = ui.ImageFilter Function(
+    Rect bounds, bool bounded);
 
 /// Unlike choosing two BackdropFilter widgets during layout, this host can
 /// switch back to the original single composed filter in the very frame an
@@ -1526,16 +1541,17 @@ class _LiquidGlassBackdropLayerHost extends SingleChildRenderObjectWidget {
   void updateRenderObject(
     BuildContext context,
     covariant _RenderLiquidGlassBackdrop renderObject,
-  ) => renderObject.updateConfiguration(
-    devicePixelRatio: devicePixelRatio,
-    viewportSize: viewportSize,
-    blurFilter: blurFilter,
-    resolveMaterial: resolveMaterial,
-    backdropGroupKey: backdropGroupKey,
-    materialIsRefractive: materialIsRefractive,
-    enabled: enabled,
-    pauseBackdropDuringOpacity: pauseBackdropDuringOpacity,
-  );
+  ) =>
+      renderObject.updateConfiguration(
+        devicePixelRatio: devicePixelRatio,
+        viewportSize: viewportSize,
+        blurFilter: blurFilter,
+        resolveMaterial: resolveMaterial,
+        backdropGroupKey: backdropGroupKey,
+        materialIsRefractive: materialIsRefractive,
+        enabled: enabled,
+        pauseBackdropDuringOpacity: pauseBackdropDuringOpacity,
+      );
 }
 
 class _RenderLiquidGlassBackdrop extends RenderProxyBox {
@@ -1598,11 +1614,11 @@ class _RenderLiquidGlassBackdrop extends RenderProxyBox {
   }
 
   Rect _physicalRect(Rect logical) => Rect.fromLTRB(
-    logical.left * _devicePixelRatio,
-    logical.top * _devicePixelRatio,
-    logical.right * _devicePixelRatio,
-    logical.bottom * _devicePixelRatio,
-  );
+        logical.left * _devicePixelRatio,
+        logical.top * _devicePixelRatio,
+        logical.right * _devicePixelRatio,
+        logical.bottom * _devicePixelRatio,
+      );
 
   Rect? _boundedLensBounds(Rect surface, Matrix4 transform) {
     if (MatrixUtils.getAsTranslation(transform) == null) return null;
@@ -1682,9 +1698,8 @@ class _RenderLiquidGlassBackdrop extends RenderProxyBox {
       final surface = _physicalRect(
         MatrixUtils.transformRect(transform, Offset.zero & size),
       );
-      final bounded = partialOpacity
-          ? null
-          : _boundedLensBounds(surface, transform);
+      final bounded =
+          partialOpacity ? null : _boundedLensBounds(surface, transform);
       debugResolvedBounds = bounded ?? surface;
       debugUsesBoundedInput = bounded != null;
       if (bounded == null) {
@@ -1824,7 +1839,7 @@ class _LiquidGlassOuterBackdropLayer extends BackdropFilterLayer {
 
 class _ConditionalLiquidGlassLensLayer extends BackdropFilterLayer {
   _ConditionalLiquidGlassLensLayer({required super.filter})
-    : super(blendMode: BlendMode.src);
+      : super(blendMode: BlendMode.src);
 
   bool _enabled = false;
   bool _foregroundInside = true;
@@ -2012,9 +2027,8 @@ class _LiquidGlassOpticsPainter extends CustomPainter {
     // Move a colour-preserving sheen over the lens while its geometry changes.
     // This is paint-only, so it does not add another backdrop capture.
     final opticalEnergy = intensity * contrastBoost * (1 + 0.12 * motion);
-    final opticalBlendMode = useCompatibleBlendMode
-        ? BlendMode.srcOver
-        : BlendMode.softLight;
+    final opticalBlendMode =
+        useCompatibleBlendMode ? BlendMode.srcOver : BlendMode.softLight;
     double alpha(double value, [double maximum = 0.7]) =>
         (value * opticalEnergy).clamp(0.0, maximum);
 

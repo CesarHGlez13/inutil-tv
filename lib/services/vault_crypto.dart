@@ -134,7 +134,8 @@ class VaultCrypto {
         } else if (payload is Uint8List) {
           completer.complete(payload);
         } else {
-          completer.completeError(StateError('Respuesta inválida de crypto isolate'));
+          completer.completeError(
+              StateError('Respuesta inválida de crypto isolate'));
         }
       }
     });
@@ -167,7 +168,10 @@ class VaultCrypto {
         nonce16: nonce16,
         byteOffset: byteOffset,
       );
-      mainPort.send([reqId, TransferableTypedData.fromList([out])]);
+      mainPort.send([
+        reqId,
+        TransferableTypedData.fromList([out])
+      ]);
     });
   }
 

@@ -4,9 +4,11 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import 'firebase_auth_service.dart';
 import 'firebase_config.dart';
+import 'network_config_service.dart';
 
 /// Fallo al leer un documento de Firestore distinto de «no existe» (404).
 class FirestoreOperationException implements Exception {
@@ -17,28 +19,64 @@ class FirestoreOperationException implements Exception {
   final String body;
 
   @override
-  String toString() =>
-      'FirestoreOperationException($statusCode en $path): '
+  String toString() => 'FirestoreOperationException($statusCode en $path): '
       '${InutilFirestoreService.briefErrorBody(body)}';
 }
 
 /// Servicio de Cloud Firestore multiplataforma mediante REST API oficial v1.
 /// Comparte la colección `users/{uid}` con Inútil Music en `inutil-music-app`.
 class InutilFirestoreService {
-  InutilFirestoreService._();
+  InutilFirestoreService._() {
+    NetworkConfigService.instance.registerHttpClientResetter(
+      'firestore',
+      resetHttpClient,
+    );
+  }
   static final InutilFirestoreService instance = InutilFirestoreService._();
 
   String? get _idToken => InutilAuthService.instance.currentUser?.idToken;
 
-  /// Cliente propio, sólo para `postDailyMetrics`. Los demás métodos siguen con
-  /// las funciones top-level de `package:http` para no cambiar su comportamiento.
-  http.Client? _httpClient;
-  http.Client get _client => _httpClient ??= http.Client();
+  http.Client? _testClientOverride;
+  HttpClient? _ioHttpClient;
+  IOClient? _ownedHttpClient;
+
+  /// Cliente HTTP keep-alive acotado (`maxConnectionsPerHost = 2`,
+  /// `connectionTimeout = 5 s`, `idleTimeout = 15 s`) compartido para todas
+  /// las operaciones REST de Firestore/Relay: evita abrir sockets TCP+TLS en
+  /// frío en cada PATCH/GET y previene tormentas de SYN en redes celulares.
+  http.Client get _client {
+    final override = _testClientOverride;
+    if (override != null) return override;
+    final existing = _ownedHttpClient;
+    if (existing != null) return existing;
+    final io = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = 2;
+    _ioHttpClient = io;
+    final created = IOClient(io);
+    _ownedHttpClient = created;
+    return created;
+  }
+
+  /// Cierra sockets keep-alive obsoletos tras un handoff Wi-Fi ↔ Datos móviles.
+  void resetHttpClient() {
+    final staleIo = _ioHttpClient;
+    final staleClient = _ownedHttpClient;
+    _ioHttpClient = null;
+    _ownedHttpClient = null;
+    try {
+      staleClient?.close();
+    } catch (_) {}
+    try {
+      staleIo?.close(force: true);
+    } catch (_) {}
+  }
 
   /// Permite inyectar un cliente HTTP en pruebas (mismo patrón que
   /// `TitleLogoService.testClient`), sin tocar la red real.
   @visibleForTesting
-  set testClient(http.Client? client) => _httpClient = client;
+  set testClient(http.Client? client) => _testClientOverride = client;
 
   /// Reduce el cuerpo de un error de Google a una sola línea legible.
   static String briefErrorBody(String body) {
@@ -249,7 +287,8 @@ class InutilFirestoreService {
   /// Construye la URI de PATCH con `updateMask.fieldPaths` para actualizaciones
   /// parciales seguras (sin borrar campos existentes como `email`, `role`, etc.).
   @visibleForTesting
-  static Uri buildPatchUri(String path, Iterable<String> fieldPaths, {bool merge = true}) {
+  static Uri buildPatchUri(String path, Iterable<String> fieldPaths,
+      {bool merge = true}) {
     final base = Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path');
     if (!merge || fieldPaths.isEmpty) return base;
     return base.replace(
@@ -269,16 +308,12 @@ class InutilFirestoreService {
     var response = await _sendWithRelayFallback(
       label: 'GET $path',
       urlBuilder: () => Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
-      send: (url) => (_httpClient != null
-              ? _httpClient!.get(
-                  url,
-                  headers: _headers(overrideToken: overrideToken),
-                )
-              : http.get(
-                  url,
-                  headers: _headers(overrideToken: overrideToken),
-                ))
-          .timeout(const Duration(seconds: 10)),
+      send: (url) => _client
+          .get(
+            url,
+            headers: _headers(overrideToken: overrideToken),
+          )
+          .timeout(const Duration(seconds: 8)),
     );
     if (response.statusCode == 401 && overrideToken == null) {
       final refreshed =
@@ -288,16 +323,12 @@ class InutilFirestoreService {
           label: 'GET $path (reauth)',
           urlBuilder: () =>
               Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
-          send: (url) => (_httpClient != null
-                  ? _httpClient!.get(
-                      url,
-                      headers: _headers(overrideToken: overrideToken),
-                    )
-                  : http.get(
-                      url,
-                      headers: _headers(overrideToken: overrideToken),
-                    ))
-              .timeout(const Duration(seconds: 10)),
+          send: (url) => _client
+              .get(
+                url,
+                headers: _headers(overrideToken: overrideToken),
+              )
+              .timeout(const Duration(seconds: 8)),
         );
       }
     }
@@ -331,7 +362,7 @@ class InutilFirestoreService {
     String? overrideToken,
   }) async {
     final url = Uri.parse('${FirebaseConfig.directFirestoreBaseUrl}/$path');
-    final response = await http
+    final response = await _client
         .get(url, headers: _headers(overrideToken: overrideToken))
         .timeout(const Duration(seconds: 8));
     if (response.statusCode == 404) return null;
@@ -361,18 +392,13 @@ class InutilFirestoreService {
     var response = await _sendWithRelayFallback(
       label: 'PATCH $path',
       urlBuilder: () => buildPatchUri(path, data.keys, merge: merge),
-      send: (url) => (_httpClient != null
-              ? _httpClient!.patch(
-                  url,
-                  headers: _headers(overrideToken: overrideToken),
-                  body: body,
-                )
-              : http.patch(
-                  url,
-                  headers: _headers(overrideToken: overrideToken),
-                  body: body,
-                ))
-          .timeout(const Duration(seconds: 10)),
+      send: (url) => _client
+          .patch(
+            url,
+            headers: _headers(overrideToken: overrideToken),
+            body: body,
+          )
+          .timeout(const Duration(seconds: 8)),
     );
     if (response.statusCode == 401 && overrideToken == null) {
       final refreshed =
@@ -381,18 +407,13 @@ class InutilFirestoreService {
         response = await _sendWithRelayFallback(
           label: 'PATCH $path (reauth)',
           urlBuilder: () => buildPatchUri(path, data.keys, merge: merge),
-          send: (url) => (_httpClient != null
-                  ? _httpClient!.patch(
-                      url,
-                      headers: _headers(overrideToken: overrideToken),
-                      body: body,
-                    )
-                  : http.patch(
-                      url,
-                      headers: _headers(overrideToken: overrideToken),
-                      body: body,
-                    ))
-              .timeout(const Duration(seconds: 10)),
+          send: (url) => _client
+              .patch(
+                url,
+                headers: _headers(overrideToken: overrideToken),
+                body: body,
+              )
+              .timeout(const Duration(seconds: 8)),
         );
       }
     }
@@ -411,9 +432,9 @@ class InutilFirestoreService {
     final response = await _sendWithRelayFallback(
       label: 'DELETE $path',
       urlBuilder: () => Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
-      send: (url) => http
+      send: (url) => _client
           .delete(url, headers: _headers(overrideToken: overrideToken))
-          .timeout(const Duration(seconds: 10)),
+          .timeout(const Duration(seconds: 8)),
     );
     return response.statusCode >= 200 && response.statusCode < 300;
   }
@@ -486,7 +507,7 @@ class InutilFirestoreService {
                 'pageToken': pageToken,
             },
           ),
-          send: (url) => http
+          send: (url) => _client
               .get(url, headers: _headers())
               .timeout(const Duration(seconds: 8)),
         );

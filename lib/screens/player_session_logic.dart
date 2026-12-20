@@ -3,7 +3,10 @@ part of 'player_screen.dart';
 extension _PlayerSessionLogic on _PlayerScreenState {
   void _onVideoReady() {
     if (!mounted) return;
-    unawaited(_resolveSmartSkipSegments());
+    _smartSkipDeferred.schedule(() {
+      if (!mounted) return;
+      unawaited(_resolveSmartSkipSegments());
+    });
     _syncNativeMediaSession(isPlaying: _player.state.playing);
     if (_isVodMode && WatchPartyService.instance.isInRoom) {
       if (WatchPartyService.instance.isHost) {
@@ -196,6 +199,7 @@ extension _PlayerSessionLogic on _PlayerScreenState {
         final posSec = (cmd.payload['positionSec'] as num?)?.toInt() ?? 0;
         final target = Duration(
             seconds: posSec.clamp(0, _player.state.duration.inSeconds));
+        _markSeek();
         _player.seek(target);
         _showHudToast('${_fmtDuration(target)} ⏩');
         unawaited(_syncRemoteTvState());
@@ -279,7 +283,10 @@ extension _PlayerSessionLogic on _PlayerScreenState {
   }
 
   void _updateActiveSmartSkipForPosition(Duration pos) {
-    if (!_hasVideo || _isLocked || _error != null || _smartSkipSegments.isEmpty) {
+    if (!_hasVideo ||
+        _isLocked ||
+        _error != null ||
+        _smartSkipSegments.isEmpty) {
       if (_activeSkipSegmentNotifier.value != null) {
         _activeSkipSegmentNotifier.value = null;
       }
@@ -330,33 +337,213 @@ extension _PlayerSessionLogic on _PlayerScreenState {
     });
   }
 
+  void _commitPendingSeekNow() {
+    _tvSeekCommitTimer?.cancel();
+    _tvSeekCommitTimer = null;
+    final target = _tvPendingSeekTarget;
+    _tvPendingSeekTarget = null;
+    _tvSeekBurstCount = 0;
+    if (target == null || !mounted) return;
+    final originSec =
+        (_scrubOriginMs ?? _player.state.position.inMilliseconds) / 1000.0;
+    _applyState(() {
+      _scrubbingMs = null;
+      _scrubOriginMs = null;
+    });
+    unawaited(_commitSeekAndResume(target, resumePlayback: false));
+    if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
+      _publishWatchPartyState(
+        force: true,
+        overridePositionMs: target.inMilliseconds,
+      );
+    }
+    if (target.inSeconds > originSec + 5) {
+      _maybeLearnManualIntroSkip(originSec, target.inSeconds.toDouble());
+    }
+  }
+
+  /// Ejecuta un salto serializado y seguro en TODOS los proveedores (Cine,
+  /// Series y Anime — HLS multi-variante, HLS con PTS envuelto y MP4 directo):
+  /// 1. Cancela cualquier `_tryInitialSeek` pendiente para que no sobrescriba
+  ///    el salto manual del usuario.
+  /// 2. Registra `_lastRequestedSeekTarget` para que cualquier stall/failover
+  ///    conserve siempre el destino real y jamás reinicie desde 0:00.
+  /// 3. Usa `_player.seek(target)` (serializado con `lock.synchronized` y
+  ///    `absolute` alineado a keyframe, evitando bloqueos de `absolute+exact`
+  ///    en HLS/VOE/Streamwish/MP4) y reanuda SOLO después de completar el seek.
+  /// 4. Guardián post-seek (+850 ms y +2200 ms): si FFmpeg/libmpv rebotó a
+  ///    `0:00` (`< 8 s`) tras reconectar por error I/O o segmento dañado,
+  ///    re-aplica automáticamente `seek(target, absolute+keyframes)` y, si el
+  ///    servidor ignora seeks definitivamente, cambia al servidor de respaldo
+  ///    directamente en [target].
+  Future<void> _commitSeekAndResume(
+    Duration target, {
+    required bool resumePlayback,
+  }) async {
+    if (!mounted) return;
+    final dur = _player.state.duration;
+    var clamped = target;
+    if (clamped < Duration.zero) clamped = Duration.zero;
+    if (dur > Duration.zero && clamped > dur - const Duration(seconds: 1)) {
+      clamped = dur - const Duration(seconds: 1);
+      if (clamped < Duration.zero) clamped = Duration.zero;
+    }
+
+    final playGen = _playGeneration;
+    final seekGen = ++_seekOpGen;
+    _initialSeekDone = true;
+    _resumePositionOverride = null;
+    _lastRequestedSeekTarget = clamped;
+    _lastRequestedSeekAt = DateTime.now();
+    _pendingVisualSeekTarget = clamped;
+    _pendingVisualSeekUntil =
+        DateTime.now().add(const Duration(milliseconds: 3500));
+    _markSeek();
+
+    try {
+      await _player.seek(clamped).timeout(const Duration(seconds: 5));
+    } catch (_) {
+      _seekExact(clamped);
+    }
+    if (!mounted || playGen != _playGeneration || seekGen != _seekOpGen) return;
+
+    if (resumePlayback) {
+      try {
+        await _player.play();
+      } catch (_) {}
+    }
+
+    // Guardián anti-reinicio-a-0: solo cuando el usuario saltó claramente
+    // lejos del inicio (>= 15 s).
+    if (clamped < const Duration(seconds: 15)) return;
+
+    Future<void> verifyLanded({required bool allowFailover}) async {
+      if (!mounted ||
+          playGen != _playGeneration ||
+          seekGen != _seekOpGen ||
+          _scrubbingMs != null ||
+          _resolving) {
+        return;
+      }
+      final actual = _player.state.position;
+      final snappedToZero = actual < const Duration(seconds: 8);
+      if (!snappedToZero) {
+        // Aterrizó correctamente lejos de 0: limpiar ancla visual.
+        if ((actual - clamped).abs() <= const Duration(seconds: 25)) {
+          _pendingVisualSeekTarget = null;
+          _pendingVisualSeekUntil = null;
+        }
+        return;
+      }
+      // Si todavía está cargando el seek y no ha vuelto a reproducir en 0:00,
+      // dar margen antes de intervenir (pero si ya avanza en 0:01..0:07 o es
+      // la segunda comprobación, corregir de inmediato).
+      if (!allowFailover && _buffering && actual < const Duration(seconds: 1)) {
+        return;
+      }
+
+      debugPrint(
+        '[PlayerSeekGuard] rebote a ${_fmt(actual)} detectado (destino ${_fmt(clamped)}); '
+        'corrigiendo (allowFailover=$allowFailover)',
+      );
+      if (!allowFailover) {
+        _markSeek();
+        try {
+          if (_player.platform is NativePlayer) {
+            final secs = (clamped.inMilliseconds / 1000.0).toStringAsFixed(3);
+            await (_player.platform as NativePlayer)
+                .command(['seek', secs, 'absolute+keyframes']);
+          } else {
+            await _player.seek(clamped);
+          }
+        } catch (_) {}
+      } else if (_canAutoRecoverMidPlayback) {
+        // El servidor actual rechaza/reinicia seeks a 0:00 (p. ej. MP4 sin
+        // soporte Range 206 o HLS corrupto): cambiar de servidor conservando
+        // el segundo exacto [clamped].
+        _resumePositionOverride = clamped;
+        _initialSeekDone = false;
+        _initialSeekAttempts = 0;
+        _failoverOrShowError('El servidor reinició la posición al adelantar');
+      } else {
+        // Último intento directo si no hay otro servidor de respaldo.
+        _markSeek();
+        try {
+          await _player.seek(clamped);
+        } catch (_) {}
+      }
+    }
+
+    Future.delayed(
+      const Duration(milliseconds: 950),
+      () => unawaited(verifyLanded(allowFailover: false)),
+    );
+    Future.delayed(
+      const Duration(milliseconds: 2600),
+      () => unawaited(verifyLanded(allowFailover: true)),
+    );
+  }
+
+  /// Seek seguro alineado a keyframe (`absolute`), compatible con HLS con PTS
+  /// envuelto, VOE/Streamwish/Vidhide y MP4 directo (evita congelamientos y
+  /// reinicios a 0:00 de `absolute+exact`).
+  void _seekExact(Duration target) {
+    unawaited(_player.seek(target).catchError((_) {}));
+  }
+
+  /// Calcula el salto progresivo para ráfagas rápidas con el mando TV:
+  /// pulsaciones 1–3: ±10s, 4–6: ±30s, 7+: ±60s (estilo Netflix/YouTube TV).
+  static int progressiveSeekStepSeconds(int requestedSeconds, int burstCount) {
+    final sign = requestedSeconds >= 0 ? 1 : -1;
+    final baseAbs = requestedSeconds.abs();
+    if (baseAbs != 10) return requestedSeconds;
+    if (burstCount >= 7) return sign * 60;
+    if (burstCount >= 4) return sign * 30;
+    return sign * 10;
+  }
+
   void _seekRelative(int seconds, {bool showMinimalTvBar = false}) {
     if (!_isVodMode) return;
     final cur = _player.state.position;
     final dur = _player.state.duration;
-    var next = cur + Duration(seconds: seconds);
+    final now = DateTime.now();
+    final newDir = seconds >= 0 ? 1 : -1;
+    final withinBurst = _tvLastSeekStepAt != null &&
+        now.difference(_tvLastSeekStepAt!) <
+            const Duration(milliseconds: 750) &&
+        _seekRippleDir == newDir;
+    _tvLastSeekStepAt = now;
+    _tvSeekBurstCount = withinBurst ? (_tvSeekBurstCount + 1) : 1;
+
+    final isTv = TvModeService.instance.isTv || showMinimalTvBar;
+    final stepSec =
+        isTv ? progressiveSeekStepSeconds(seconds, _tvSeekBurstCount) : seconds;
+
+    final basePos = _tvPendingSeekTarget ?? cur;
+    var next = basePos + Duration(seconds: stepSec);
     if (next < Duration.zero) next = Duration.zero;
     if (dur > Duration.zero && next > dur) next = dur;
-    _player.seek(next);
-    if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
-      _publishWatchPartyState(force: true, overridePositionMs: next.inMilliseconds);
-    }
 
-    if (seconds > 0) {
-      _maybeLearnManualIntroSkip(
-        cur.inSeconds.toDouble(),
-        next.inSeconds.toDouble(),
-      );
-    }
-
-    final newDir = seconds >= 0 ? 1 : -1;
+    _tvPendingSeekTarget = next;
     _applyState(() {
+      _scrubOriginMs ??= cur.inMilliseconds.toDouble();
+      _scrubbingMs = next.inMilliseconds.toDouble();
       _seekRippleAccum =
-          (_seekRippleDir == newDir ? _seekRippleAccum : 0) + seconds.abs();
+          (_seekRippleDir == newDir ? _seekRippleAccum : 0) + stepSec.abs();
       _seekRippleDir = newDir;
     });
+
+    // Coalescencia: acumula pulsaciones rápidas del mando TV (320 ms) o doble
+    // toque móvil (220 ms) en 1 solo `_player.seek`, evitando vaciar MediaCodec
+    // y re-pedir segmentos HLS en cada clic.
+    _tvSeekCommitTimer?.cancel();
+    _tvSeekCommitTimer = Timer(
+      Duration(milliseconds: isTv ? 320 : 220),
+      _commitPendingSeekNow,
+    );
+
     _seekRippleTimer?.cancel();
-    _seekRippleTimer = Timer(const Duration(milliseconds: 900), () {
+    _seekRippleTimer = Timer(const Duration(milliseconds: 950), () {
       if (mounted) {
         _applyState(() {
           _seekRippleDir = 0;
@@ -375,6 +562,24 @@ extension _PlayerSessionLogic on _PlayerScreenState {
     if (seg.kind == SkipSegmentKind.ending && _hasNextEpisode) {
       _skippedKinds.add(seg.kind);
       _activeSkipSegmentNotifier.value = null;
+      // Marcar el episodio actual como visto antes de saltar al siguiente
+      // para que no quede pendiente al 95% en "Seguir viendo" ni en descargas.
+      _saveCurrentProgress(forceCompleted: true);
+      final item = widget.vodItem;
+      if (item != null &&
+          _hasEpisodes &&
+          _episodeIndex >= 0 &&
+          _episodeIndex < widget.episodeList!.length) {
+        final curEp = widget.episodeList![_episodeIndex];
+        unawaited(
+          OfflineVaultService.instance.onPlaybackCompleted(
+            itemId: item.id,
+            isSeries: true,
+            seasonNumber: curEp.seasonNumber,
+            episodeNumber: curEp.episodeNumber,
+          ),
+        );
+      }
       _playEpisode(_episodeIndex + 1);
       return;
     }
@@ -393,9 +598,11 @@ extension _PlayerSessionLogic on _PlayerScreenState {
         target > _player.state.duration) {
       target = _player.state.duration;
     }
+    _markSeek();
     _player.seek(target);
     if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
-      _publishWatchPartyState(force: true, overridePositionMs: target.inMilliseconds);
+      _publishWatchPartyState(
+          force: true, overridePositionMs: target.inMilliseconds);
     }
 
     _skippedKinds.add(seg.kind);
@@ -470,7 +677,11 @@ extension _PlayerSessionLogic on _PlayerScreenState {
 
   WatchPartyMedia? _currentWatchPartyMedia() {
     final item = widget.vodItem;
-    final ep = _hasEpisodes ? widget.episodeList![_episodeIndex] : null;
+    final ep = (_hasEpisodes &&
+            _episodeIndex >= 0 &&
+            _episodeIndex < widget.episodeList!.length)
+        ? widget.episodeList![_episodeIndex]
+        : null;
     final directUrl = (_current >= 0 && _current < _activePlayables.length)
         ? _activePlayables[_current].url
         : '';
@@ -567,6 +778,7 @@ extension _PlayerSessionLogic on _PlayerScreenState {
         var target = Duration(milliseconds: action.targetPositionMs);
         final dur = _player.state.duration;
         if (dur > Duration.zero && target > dur) target = dur;
+        _markSeek();
         _player.seek(target);
       }
       if (action.shouldTogglePlay) {
@@ -607,5 +819,4 @@ extension _PlayerSessionLogic on _PlayerScreenState {
     );
     _resetHideTimer();
   }
-
 }

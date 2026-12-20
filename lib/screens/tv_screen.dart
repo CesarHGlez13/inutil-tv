@@ -14,6 +14,7 @@ import '../services/license_guard.dart';
 import '../services/fullscreen_playback_coordinator.dart';
 import '../services/inutil_cloud_backup_service.dart';
 import '../services/network_config_service.dart';
+import '../services/playback_quality_and_timing.dart';
 import '../services/profile_service.dart';
 import '../services/remote_catalog_service.dart';
 import '../services/sleep_timer_service.dart';
@@ -87,6 +88,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   Player? _player;
   VideoController? _videoController;
   final List<StreamSubscription<dynamic>> _playerSubs = [];
+  Future<void>? _releasingPlayer;
+  bool _usingZeroCopyTv = false;
+  bool _disposed = false;
 
   // Cada VideoController necesita su propia vista nativa: al crear un
   // reproductor nuevo cambiamos esta época para que Flutter re-monte <Video>.
@@ -120,6 +124,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   Timer? _tvZapBannerTimer;
   Timer? _tvFsToastTimer;
   Timer? _tuneWatchdogTimer;
+  final Stopwatch _channelSwitchSw = Stopwatch();
+  String _channelTimingSrc = '';
+  bool _channelTimingLogged = false;
   final Set<String> _repairedChannelIds = {};
   bool _repairingChannel = false;
   final FocusNode _tvFullscreenFocus = FocusNode();
@@ -153,6 +160,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _service.addListener(_onCatalogUpdated);
     EpgService.instance.addListener(_onEpgOrProfileUpdated);
     ProfileService.instance.addListener(_onEpgOrProfileUpdated);
+    NetworkConfigService.instance.addTransportHandoffListener(
+      _onNetworkTransportHandoff,
+    );
     unawaited(EpgService.instance.syncIfStale());
 
     if (widget.initialCategory != null && widget.initialCategory!.isNotEmpty) {
@@ -202,7 +212,12 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   void _createPlayer() {
     final settings = AppSettingsService.instance;
     final isTv = TvModeService.instance.isTv;
-    final useZeroCopyTv = isTv && settings.hwAcceleration;
+    final cfg = PlayerScreen.resolveVideoControllerConfig(
+      isTv: isTv,
+      hwAcceleration: settings.hwAcceleration,
+      forceSoftwareFallback: false,
+    );
+    _usingZeroCopyTv = isTv && cfg.vo == 'mediacodec_embed';
     final player = Player(
       configuration: PlayerConfiguration(
         logLevel: MPVLogLevel.warn,
@@ -227,12 +242,11 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       configuration: VideoControllerConfiguration(
         // En Smart TV / TV Box (Amlogic/ARMv7), `vo=mediacodec_embed` +
         // `hwdec=mediacodec` renderiza directo en hardware (zero-copy) evitando
-        // el cuello de botella de `mediacodec-copy` (~94% CPU en un núcleo).
-        vo: useZeroCopyTv ? 'mediacodec_embed' : 'gpu',
-        hwdec: useZeroCopyTv
-            ? 'mediacodec'
-            : (settings.hwAcceleration ? 'auto-safe' : 'no'),
-        enableHardwareAcceleration: settings.hwAcceleration,
+        // el cuello de botella de `mediacodec-copy` (~94% CPU en un núcleo), y
+        // conmuta automáticamente a `vo=gpu` + `hwdec=no` si el hardware se colgó.
+        vo: cfg.vo,
+        hwdec: cfg.hwdec,
+        enableHardwareAcceleration: cfg.enableHardwareAcceleration,
         // Sin esto, tras destruir y recrear el reproductor la superficie
         // queda enganchada a la vista anterior y deja de llegar vídeo nuevo:
         // la imagen se congela aunque el audio siga avanzando.
@@ -254,15 +268,24 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       if (w > 0 && h > 0) {
         _tuneWatchdogTimer?.cancel();
         _markCurrentChannelAlive();
-        final label = h >= 2000
-            ? '4K'
-            : h >= 1000
-                ? '1080p'
-                : h >= 680
-                    ? '720p'
-                    : h >= 440
-                        ? '480p'
-                        : '${h}p';
+        if (!_channelTimingLogged && _channelSwitchSw.isRunning) {
+          _channelTimingLogged = true;
+          final elapsed = _channelSwitchSw.elapsedMilliseconds;
+          _channelSwitchSw.stop();
+          PlaybackQualityAndTiming.emitTimingLog(
+            resolveMs: 0,
+            loadMs: elapsed,
+            totalMs: elapsed,
+            src: _channelTimingSrc,
+          );
+        }
+        final label = PlaybackQualityAndTiming.formatDecodedVideoBadge(
+          width: w,
+          height: h,
+          colormatrix: params.colormatrix,
+          gamma: params.gamma,
+          primaries: params.primaries,
+        );
         setState(() {
           _hasVideo = true;
           _playerLoading = false;
@@ -281,6 +304,17 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       if (pos > const Duration(milliseconds: 500) && !_hasVideo) {
         _tuneWatchdogTimer?.cancel();
         _markCurrentChannelAlive();
+        if (!_channelTimingLogged && _channelSwitchSw.isRunning) {
+          _channelTimingLogged = true;
+          final elapsed = _channelSwitchSw.elapsedMilliseconds;
+          _channelSwitchSw.stop();
+          PlaybackQualityAndTiming.emitTimingLog(
+            resolveMs: 0,
+            loadMs: elapsed,
+            totalMs: elapsed,
+            src: _channelTimingSrc,
+          );
+        }
         setState(() {
           _hasVideo = true;
           _playerLoading = false;
@@ -291,56 +325,90 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
 
   /// Destruye por completo el reproductor de TV en Vivo: libera el
   /// decodificador MediaCodec, la superficie nativa y los hilos de mpv.
+  /// Serializado en `_releasingPlayer` y con timeouts estrictos de 2 s para
+  /// evitar crear 2 instancias MediaCodec simultáneas en TV Box de 2 GB.
   Future<void> _releasePlayer() async {
     _tuneWatchdogTimer?.cancel();
+    final existing = _releasingPlayer;
     final player = _player;
     final controller = _videoController;
-    if (player == null && controller == null) return;
+    if (player == null && controller == null) {
+      if (existing != null) await existing;
+      return;
+    }
     _needsRetune = _currentChannel != null;
     _player = null;
     _videoController = null;
+    final wasZeroCopy = _usingZeroCopyTv;
+    _usingZeroCopyTv = false;
     _hasVideo = false;
     _playerLoading = true;
     final subs = List.of(_playerSubs);
     _playerSubs.clear();
-    for (final s in subs) {
+    final future = () async {
+      if (existing != null) {
+        try {
+          await existing;
+        } catch (_) {}
+      }
+      for (final s in subs) {
+        try {
+          await s.cancel();
+        } catch (_) {}
+      }
       try {
-        await s.cancel();
+        await player?.stop().timeout(const Duration(seconds: 2));
+        await player?.dispose().timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        if (wasZeroCopy) {
+          PlayerScreen.markTvZeroCopyPoisoned();
+          debugPrint(
+            '[TvScreen] mediacodec_embed tardó >2s al liberar; activando modo seguro',
+          );
+        }
       } catch (_) {}
+    }();
+    _releasingPlayer = future;
+    await future;
+    if (identical(_releasingPlayer, future)) {
+      _releasingPlayer = null;
     }
-    try {
-      await player?.stop();
-    } catch (_) {}
-    try {
-      await player?.dispose();
-    } catch (_) {}
-    if (mounted) setState(() {});
+    if (mounted && !_disposed) setState(() {});
   }
 
   /// Vuelve a crear el reproductor de TV en Vivo si ya no hay ninguna
   /// reproducción a pantalla completa que necesite el decodificador.
-  void _maybeRecreatePlayer() {
-    if (!mounted || _player != null) return;
+  Future<void> _maybeRecreatePlayer() async {
+    final pending = _releasingPlayer;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    if (!mounted || _disposed || _player != null) return;
     if (FullscreenPlaybackCoordinator.instance.isActive.value) return;
     _createPlayer();
     setState(() {});
   }
 
   void _onFullscreenActiveChanged() {
-    if (!mounted) return;
+    if (!mounted || _disposed) return;
     if (FullscreenPlaybackCoordinator.instance.isActive.value) {
-      _releasePlayer();
+      unawaited(_releasePlayer());
       return;
     }
-    _maybeRecreatePlayer();
-    // Cerraron la película: reanuda el canal que estaba sintonizado.
-    if (_needsRetune &&
-        _player != null &&
-        widget.isTabActive &&
-        !_isInFullscreenRoute &&
-        _currentChannel != null) {
-      _switchChannel(_currentChannel!, sourceIndex: _sourceIndex);
-    }
+    unawaited(_maybeRecreatePlayer().then((_) {
+      // Cerraron la película: reanuda el canal que estaba sintonizado.
+      if (mounted &&
+          !_disposed &&
+          _needsRetune &&
+          _player != null &&
+          widget.isTabActive &&
+          !_isInFullscreenRoute &&
+          _currentChannel != null) {
+        _switchChannel(_currentChannel!, sourceIndex: _sourceIndex);
+      }
+    }));
   }
 
   /// El <Video> de media_kit, sólo mientras existe el reproductor.
@@ -457,17 +525,33 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _service.removeListener(_onCatalogUpdated);
     EpgService.instance.removeListener(_onEpgOrProfileUpdated);
     ProfileService.instance.removeListener(_onEpgOrProfileUpdated);
+    NetworkConfigService.instance.removeTransportHandoffListener(
+      _onNetworkTransportHandoff,
+    );
     for (final s in _playerSubs) {
       s.cancel();
     }
     _playerSubs.clear();
+    _disposed = true;
+    final pendingRelease = _releasingPlayer;
     final p = _player;
+    final wasZeroCopy = _usingZeroCopyTv;
     _player = null;
     _videoController = null;
     Future.microtask(() async {
+      if (pendingRelease != null) {
+        try {
+          await pendingRelease;
+        } catch (_) {}
+      }
+      if (p == null) return;
       try {
-        await p?.stop();
-        await p?.dispose();
+        await p.stop().timeout(const Duration(seconds: 2));
+        await p.dispose().timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        if (wasZeroCopy) {
+          PlayerScreen.markTvZeroCopyPoisoned();
+        }
       } catch (_) {}
     });
     super.dispose();
@@ -530,7 +614,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       if (_selectedCategory == 'Favoritos') _applyFilters();
     });
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList('inutiltv_favorite_channels', _favorites.toList());
+    await prefs.setStringList(
+        'inutiltv_favorite_channels', _favorites.toList());
     InutilTvCloudBackupService.instance.schedulePush();
   }
 
@@ -588,7 +673,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   }
 
   void _recallLastChannel() {
-    final prevId = EpgService.instance.previousChannelId(_currentChannel?.id ?? '');
+    final prevId =
+        EpgService.instance.previousChannelId(_currentChannel?.id ?? '');
     if (prevId == null) return;
     final prev = _findChannelById(prevId);
     if (prev != null && ProfileService.instance.isChannelAllowed(prev)) {
@@ -653,7 +739,6 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       _showTvFsToast('Buscando señal de respaldo en vivo...');
       unawaited(
         XuperService().validateAndRepairChannel(ch).then((repaired) {
-          _repairingChannel = false;
           if (!mounted || _currentChannel?.id != ch.id) return;
           if (repaired != null && repaired.sources.isNotEmpty) {
             _all = XuperService().channels;
@@ -667,6 +752,13 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
             setState(() => _playerLoading = false);
             _showTvFsToast('Señal temporalmente caída');
           }
+        }).catchError((Object _) {
+          if (mounted && _currentChannel?.id == ch.id) {
+            setState(() => _playerLoading = false);
+            _showTvFsToast('Señal temporalmente caída');
+          }
+        }).whenComplete(() {
+          _repairingChannel = false;
         }),
       );
       return;
@@ -679,20 +771,88 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _applyLiveMpvProfile({String? effectiveUrl}) {
+    final np = _player?.platform;
+    if (np is! NativePlayer) return;
+    final props = PlaybackQualityAndTiming.buildMpvProps(
+      isCellular: NetworkConfigService.instance.isCellular,
+      isTv: TvModeService.instance.isTv,
+      isVod: false,
+      ultraBuffer: AppSettingsService.instance.ultraBuffer,
+      audioNormalize: AppSettingsService.instance.audioNormalize,
+      liveTvPreview: true,
+    );
+    if (effectiveUrl != null) {
+      props['proxy-url'] =
+          NetworkConfigService.mpvProxyForUrl(effectiveUrl) ?? '';
+    }
+    for (final e in props.entries) {
+      try {
+        np.setProperty(e.key, e.value);
+      } catch (_) {
+        try {
+          np.command(['set_option', e.key, e.value]);
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _onNetworkTransportHandoff(
+    NetworkTransport from,
+    NetworkTransport to,
+  ) {
+    if (!mounted) return;
+    // Actualizamos perfil libmpv al vuelo (buffer/timeout) sin cortar el video.
+    _applyLiveMpvProfile();
+  }
+
   void _switchChannel(Channel ch, {int sourceIndex = 0}) {
     if (ch.sources.isEmpty) return;
     final verdict = LicenseGuard.check(ProtectedFeature.liveTvChannel);
     if (!verdict.allowed) {
       unawaited(_player?.stop());
+      if (mounted) {
+        setState(() {
+          _playerLoading = false;
+          _hasVideo = false;
+        });
+        _showTvFsToast('Canal no disponible');
+      }
       return;
     }
     _tuneWatchdogTimer?.cancel();
-    _needsRetune = false;
     final idx = sourceIndex.clamp(0, ch.sources.length - 1);
+    final player = _player;
+    if (player == null) {
+      // El reproductor está liberado (película fullscreen o pestaña oculta):
+      // recordar el canal y marcar `_needsRetune = true` en vez de dejar spinner infinito.
+      _needsRetune = true;
+      if (mounted) {
+        setState(() {
+          _currentChannel = ch;
+          _sourceIndex = idx;
+          _playerLoading = false;
+          _hasVideo = false;
+        });
+      }
+      return;
+    }
+    _needsRetune = false;
     final src = ch.sources[idx];
     final effectiveUrl = RemoteCatalogService.refreshFastSessionUrl(src.url);
+    _channelSwitchSw
+      ..reset()
+      ..start();
+    _channelTimingLogged = false;
+    _channelTimingSrc = PlaybackQualityAndTiming.hostLabelForUrl(
+      effectiveUrl,
+      fallback: ch.name,
+    );
 
-    _tuneWatchdogTimer = Timer(const Duration(seconds: 9), () {
+    final tuneTimeout = NetworkConfigService.instance.isCellular
+        ? const Duration(seconds: 7)
+        : const Duration(seconds: 9);
+    _tuneWatchdogTimer = Timer(tuneTimeout, () {
       if (!mounted || _hasVideo || _isInFullscreenRoute) return;
       if (_currentChannel?.id == ch.id && _sourceIndex == idx) {
         _handleChannelStreamFailure();
@@ -722,59 +882,30 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     unawaited(_recordRecent(ch));
     unawaited(EpgService.instance.recordChannelWatch(ch.id));
 
-    final np = _player?.platform;
-    if (np is NativePlayer) {
-      final isTv = TvModeService.instance.isTv;
-      final props = <String, String>{
-        'cache': 'yes',
-        'cache-pause': 'yes',
-        'cache-pause-wait': '1.0',
-        'demuxer-max-bytes': isTv
-            ? '10MiB'
-            : (AppSettingsService.instance.ultraBuffer ? '64MiB' : '24MiB'),
-        'demuxer-max-back-bytes': isTv ? '2MiB' : '8MiB',
-        'demuxer-readahead-secs': isTv ? '8' : '12',
-        'network-timeout': '15',
-        'stream-lavf-o':
-            'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,multiple_requests=1',
-        'framedrop': 'vo',
-        'video-sync': 'audio',
-        'hwdec-codecs': 'h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1',
-        'vd-lavc-threads': isTv ? '2' : '0',
-        'interpolation': 'no',
-        'deband': 'no',
-        'dither-depth': 'no',
-        'scale': 'bilinear',
-        'cscale': 'bilinear',
-        'dscale': 'bilinear',
-        'sws-scaler': 'fast-bilinear',
-        'audio-buffer': '0.4',
-        'af': AppSettingsService.instance.audioNormalize
-            ? 'lavfi=[dynaudnorm=f=150:g=15:p=0.9]'
-            : '',
-      };
-      // Canales en redes con proxy obligatorio o Modo VPN integrado: libmpv no
-      // hereda el proxy del sistema. Se limpia con '' si se apagó el proxy/VPN.
-      props['proxy-url'] =
-          NetworkConfigService.mpvProxyForUrl(effectiveUrl) ?? '';
-      for (final e in props.entries) {
-        try {
-          np.setProperty(e.key, e.value);
-        } catch (_) {
-          try {
-            np.command(['set_option', e.key, e.value]);
-          } catch (_) {}
-        }
-      }
-    }
+    _applyLiveMpvProfile(effectiveUrl: effectiveUrl);
 
-    _player?.setVolume(100.0);
-    _player?.open(
-      Media(
-        effectiveUrl,
-        httpHeaders: src.headers.isEmpty ? null : src.headers,
-      ),
-      play: true,
+    player.setVolume(100.0);
+    unawaited(
+      player
+          .open(
+            Media(
+              effectiveUrl,
+              httpHeaders: src.headers.isEmpty ? null : src.headers,
+            ),
+            play: true,
+          )
+          .timeout(const Duration(seconds: 8))
+          .catchError((Object e) {
+        if (e is TimeoutException && _usingZeroCopyTv) {
+          PlayerScreen.markTvZeroCopyPoisoned();
+        }
+        if (mounted &&
+            !_hasVideo &&
+            _currentChannel?.id == ch.id &&
+            _sourceIndex == idx) {
+          _handleChannelStreamFailure();
+        }
+      }),
     );
   }
 
@@ -837,8 +968,13 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
         _showTvFsToast('Reproduciendo');
         break;
       case 'volume_delta':
-        final delta = (cmd.payload['delta'] as num?)?.toDouble() ?? 10;
-        final nextVol = ((_player?.state.volume ?? 100.0) + delta).clamp(0.0, 100.0);
+        final rawDelta = cmd.payload['delta'];
+        final delta = (rawDelta is num
+                ? rawDelta.toDouble()
+                : double.tryParse('${rawDelta ?? ''}')) ??
+            10.0;
+        final nextVol =
+            ((_player?.state.volume ?? 100.0) + delta).clamp(0.0, 100.0);
         _player?.setVolume(nextVol);
         _showTvFsToast('Volumen: ${nextVol.round()}%');
         break;
@@ -862,7 +998,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       _tvZapBannerVisible = true;
     });
     AppSettingsService.instance.immersiveLandscape.value = true;
-    TvRemoteService.instance.registerActivePlayerHandler(_handleTvRemoteCommand);
+    TvRemoteService.instance
+        .registerActivePlayerHandler(_handleTvRemoteCommand);
     _showTvZapBanner();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _tvFullscreen) {
@@ -995,78 +1132,84 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       context: context,
       backgroundColor: AppColors.carbonSurface,
       builder: (ctx) => SafeArea(
-        child: SizedBox(
-          height: 320,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      _selectedCategory,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      '${_shown.length} canales',
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(color: Colors.white10),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: _shown.length,
-                  itemBuilder: (ctx, idx) {
-                    final ch = _shown[idx];
-                    final active = ch.id == _currentChannel?.id;
-                    return ListTile(
-                      dense: true,
-                      tileColor: active
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : null,
-                      leading: Text(
-                        '${idx + 1}'.padLeft(3, '0'),
-                        style: TextStyle(
-                          color: active ? Colors.white : Colors.white38,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12,
+        child: Builder(
+          builder: (sheetCtx) {
+            final heading = AppColors.contentHeadingFor(sheetCtx);
+            final sub = AppColors.contentSubtitleFor(sheetCtx);
+            final accent = AppColors.accentFor(sheetCtx);
+            final border = AppColors.cardBorderFor(sheetCtx);
+            return SizedBox(
+              height: 320,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          _selectedCategory,
+                          style: TextStyle(
+                            color: heading,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
-                      ),
-                      title: Text(
-                        ch.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: active ? Colors.white : Colors.white70,
-                          fontWeight:
-                              active ? FontWeight.w800 : FontWeight.w500,
+                        Text(
+                          '${_shown.length} canales',
+                          style: TextStyle(
+                            color: sub,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      trailing: active
-                          ? const Icon(Icons.equalizer_rounded,
-                              color: Colors.white)
-                          : null,
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _switchChannel(ch);
+                      ],
+                    ),
+                  ),
+                  Divider(color: border),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: _shown.length,
+                      itemBuilder: (ctx, idx) {
+                        final ch = _shown[idx];
+                        final active = ch.id == _currentChannel?.id;
+                        return ListTile(
+                          dense: true,
+                          tileColor:
+                              active ? accent.withValues(alpha: 0.12) : null,
+                          leading: Text(
+                            '${idx + 1}'.padLeft(3, '0'),
+                            style: TextStyle(
+                              color: active ? accent : sub,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                          title: Text(
+                            ch.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: active ? accent : heading,
+                              fontWeight:
+                                  active ? FontWeight.w800 : FontWeight.w500,
+                            ),
+                          ),
+                          trailing: active
+                              ? Icon(Icons.equalizer_rounded, color: accent)
+                              : null,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _switchChannel(ch);
+                          },
+                        );
                       },
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

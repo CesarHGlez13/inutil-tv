@@ -165,7 +165,8 @@ class OfflineDownloadItem {
 
   VodEpisode toVodEpisode() => VodEpisode(
         id: id,
-        title: episodeTitle.isNotEmpty ? episodeTitle : 'Episodio $episodeNumber',
+        title:
+            episodeTitle.isNotEmpty ? episodeTitle : 'Episodio $episodeNumber',
         episodeNumber: episodeNumber,
         seasonNumber: seasonNumber,
         provider: provider,
@@ -358,7 +359,8 @@ class OfflineVaultService extends ChangeNotifier {
   static const Duration _secureTimeout = Duration(seconds: 2);
 
   static const FlutterSecureStorage _secure = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: true, migrateOnAlgorithmChange: true),
+    aOptions:
+        AndroidOptions(resetOnError: true, migrateOnAlgorithmChange: true),
     wOptions: WindowsOptions(useBackwardCompatibility: false),
   );
 
@@ -799,8 +801,10 @@ class OfflineVaultService extends ChangeNotifier {
       final keys = await _getOrCreateKeyMaterial(downloadId);
 
       // Cachear póster en la bóveda privada (.nomedia) para 100% modo avión
-      if (item.localPosterPath.isEmpty && item.remotePosterUrl.startsWith('http')) {
-        final localPoster = await _cachePosterLocally(dir, item.remotePosterUrl);
+      if (item.localPosterPath.isEmpty &&
+          item.remotePosterUrl.startsWith('http')) {
+        final localPoster =
+            await _cachePosterLocally(dir, item.remotePosterUrl);
         if (localPoster != null) {
           update((c) => c.copyWith(localPosterPath: localPoster));
           await _persistMeta();
@@ -833,7 +837,8 @@ class OfflineVaultService extends ChangeNotifier {
         if (sources.isEmpty) {
           update((c) => c.copyWith(
                 status: DownloadStatus.failed,
-                errorMessage: 'Sin servidores disponibles para descargar ahora.',
+                errorMessage:
+                    'Sin servidores disponibles para descargar ahora.',
                 speedBytesPerSec: 0,
               ));
           await _persistMeta();
@@ -968,10 +973,10 @@ class OfflineVaultService extends ChangeNotifier {
       final variants = _parseMasterVariants(mediaText, mediaBaseUri);
       if (variants.isEmpty) return false;
       variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-      final chosenVariant = _quality == DownloadQuality.balanced &&
-              variants.length > 1
-          ? variants[variants.length ~/ 2]
-          : variants.first;
+      final chosenVariant =
+          _quality == DownloadQuality.balanced && variants.length > 1
+              ? variants[variants.length ~/ 2]
+              : variants.first;
 
       final varRes = await _fetchBytes(chosenVariant.url, headers);
       if (varRes == null || stopped()) return false;
@@ -1045,7 +1050,8 @@ class OfflineVaultService extends ChangeNotifier {
         HlsStreamProxy.vaultManifestNonceIndex,
       ),
     );
-    await File('${dir.path}/manifest.ivlt').writeAsBytes(encManifest, flush: true);
+    await File('${dir.path}/manifest.ivlt')
+        .writeAsBytes(encManifest, flush: true);
 
     // 5. Descargar segmentos en lotes paralelos de 4 (saltando los ya existentes)
     final totalSegs = segmentUrls.length;
@@ -1165,8 +1171,9 @@ class OfflineVaultService extends ChangeNotifier {
     final client = _newHttpClient();
     IOSink? sink;
     try {
-      final req =
-          await client.getUrl(Uri.parse(streamUrl)).timeout(const Duration(seconds: 15));
+      final req = await client
+          .getUrl(Uri.parse(streamUrl))
+          .timeout(const Duration(seconds: 15));
       _applyHeaders(req, headers);
       if (existingLen > 0) {
         req.headers.set('Range', 'bytes=$existingLen-');
@@ -1184,7 +1191,8 @@ class OfflineVaultService extends ChangeNotifier {
         existingLen = 0;
       }
 
-      var totalLen = existingLen + (res.contentLength > 0 ? res.contentLength : 0);
+      var totalLen =
+          existingLen + (res.contentLength > 0 ? res.contentLength : 0);
       final cr = res.headers.value(HttpHeaders.contentRangeHeader);
       if (cr != null) {
         final m = RegExp(r'/(\d+)$').firstMatch(cr);
@@ -1228,7 +1236,8 @@ class OfflineVaultService extends ChangeNotifier {
           update((c) => c.copyWith(
                 downloadedBytes: offset,
                 totalBytes: totalLen > 0 ? totalLen : offset,
-                progress: totalLen > 0 ? (offset / totalLen).clamp(0.0, 0.999) : 0.5,
+                progress:
+                    totalLen > 0 ? (offset / totalLen).clamp(0.0, 0.999) : 0.5,
                 speedBytesPerSec: speed,
               ));
         }
@@ -1399,8 +1408,7 @@ class OfflineVaultService extends ChangeNotifier {
     final client = _newHttpClient();
     try {
       final uri = Uri.parse(url);
-      final req =
-          await client.getUrl(uri).timeout(const Duration(seconds: 14));
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 14));
       _applyHeaders(req, headers);
       final res = await req.close().timeout(const Duration(seconds: 14));
       if (res.statusCode < 200 || res.statusCode >= 300) return null;

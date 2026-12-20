@@ -96,7 +96,8 @@ class InutilTvWrappedSummary {
       return (
         emoji: '☀️',
         title: 'Cine Matutino',
-        subtitle: 'Arrancas el día con un buen capítulo o las noticias en vivo.',
+        subtitle:
+            'Arrancas el día con un buen capítulo o las noticias en vivo.',
       );
     }
     if (peakHour >= 12 && peakHour < 18) {
@@ -200,7 +201,8 @@ class InutilTvWrappedService {
       _clock = clock ?? DateTime.now;
 
   String _uidForScope() =>
-      (_uidOverride ?? InutilAuthService.instance.currentUser?.uid ?? '').trim();
+      (_uidOverride ?? InutilAuthService.instance.currentUser?.uid ?? '')
+          .trim();
 
   /// Clave del cubo anual aislada por `uid`: `inutiltv_wrapped_stats_v1_<uid>_<año>`.
   @visibleForTesting
@@ -253,7 +255,8 @@ class InutilTvWrappedService {
     if (cleanId.isEmpty || deltaSeconds <= 0 || deltaSeconds > 120) return;
 
     final now = _clock();
-    final bucket = _buckets.putIfAbsent(now.year, () => _TvYearBucket(now.year));
+    final bucket =
+        _buckets.putIfAbsent(now.year, () => _TvYearBucket(now.year));
     bucket.totalSeconds += deltaSeconds;
     bucket.hourBuckets[now.hour] =
         (bucket.hourBuckets[now.hour] ?? 0) + deltaSeconds;
@@ -371,7 +374,8 @@ class InutilTvWrappedService {
           _dailyUsage[dayKey] = fromDisk;
           continue;
         }
-        if (fromDisk.seconds > current.seconds) current.seconds = fromDisk.seconds;
+        if (fromDisk.seconds > current.seconds)
+          current.seconds = fromDisk.seconds;
         if (fromDisk.sessions > current.sessions) {
           current.sessions = fromDisk.sessions;
         }
@@ -621,9 +625,7 @@ class InutilTvWrappedService {
     for (final h in hist) {
       final sec = h.positionSec > 30 ? h.positionSec.round() : 1200;
       totalSec += sec;
-      final cat = h.isAnime
-          ? 'Anime'
-          : (h.isSeries ? 'Series' : 'Películas');
+      final cat = h.isAnime ? 'Anime' : (h.isSeries ? 'Series' : 'Películas');
       catSec[cat] = (catSec[cat] ?? 0) + sec;
       stats.add(TvWrappedTitleStat(
         id: h.id,
@@ -680,7 +682,8 @@ class _TvDayUsage {
     ..sessions = (m['sessions'] as num?)?.toInt() ?? 0
     ..opens = (m['opens'] as num?)?.toInt() ?? 0
     ..sessionIds.addAll(
-      ((m['sessionIds'] as List?) ?? const <dynamic>[]).map((e) => e.toString()),
+      ((m['sessionIds'] as List?) ?? const <dynamic>[])
+          .map((e) => e.toString()),
     );
 }
 

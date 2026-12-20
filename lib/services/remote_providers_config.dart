@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'shared_http_pool.dart';
 
 import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
@@ -127,8 +128,7 @@ class RemoteProvidersConfig {
   }
 
   Future<void> _fetchRemote({http.Client? client}) async {
-    final httpClient = client ?? http.Client();
-    final ownsClient = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final res = await InutilFirestoreService.instance.sendWithRelayFallback(
         label: 'GET app_config/providers',
@@ -160,8 +160,6 @@ class RemoteProvidersConfig {
       } catch (_) {}
     } catch (e) {
       debugPrint('[RemoteProvidersConfig] Refresh remoto omitido: $e');
-    } finally {
-      if (ownsClient) httpClient.close();
     }
   }
 
@@ -241,7 +239,8 @@ class RemoteProvidersConfig {
     if (tio != null) _tioAnimeBaseUrl = tio;
 
     final poseidon = _cleanUrlList(map['poseidonMirrors']);
-    if (poseidon != null) _poseidonMirrors = List<String>.unmodifiable(poseidon);
+    if (poseidon != null)
+      _poseidonMirrors = List<String>.unmodifiable(poseidon);
 
     final pelisflix = _cleanUrlList(map['pelisflixMirrors']);
     if (pelisflix != null) {

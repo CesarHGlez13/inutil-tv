@@ -118,7 +118,8 @@ class SeriesHealthService {
     final empirical = rec.successes / total;
     final latencyBonus =
         rec.lastLatencyMs > 0 && rec.lastLatencyMs < 1500 ? 0.08 : 0.0;
-    return (providerBase * 0.4 + empirical * 0.6 + latencyBonus).clamp(0.0, 1.0);
+    return (providerBase * 0.4 + empirical * 0.6 + latencyBonus)
+        .clamp(0.0, 1.0);
   }
 
   /// Limpia títulos mal traducidos o con prefijos en escritura no-latina pegados
@@ -126,20 +127,27 @@ class SeriesHealthService {
   static String sanitizeVodTitle(String raw) => VodItem.sanitizeTitle(raw);
 
   /// Filtra títulos rotos conocidos (series o películas), aplica Modo Niños si
-  /// está activo, sanea títulos corruptos y prioriza títulos sanos.
-  List<VodItem> filterAndRankItems(List<VodItem> items) {
+  /// está activo, sanea títulos corruptos y (salvo [preserveOrder]) prioriza
+  /// títulos sanos.
+  List<VodItem> filterAndRankItems(
+    List<VodItem> items, {
+    bool preserveOrder = false,
+  }) {
     if (items.isEmpty) return items;
     final allowed = ProfileService.instance.isKidsMode
-        ? items.where(ProfileService.instance.isVodAllowed).toList()
+        ? items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
         : items;
     if (allowed.isEmpty) return const [];
     final clean = allowed.where((it) => !isKnownBroken(it.title)).toList();
-    final pool = (clean.isNotEmpty ? clean : List<VodItem>.of(allowed)).map((it) {
+    final pool =
+        (clean.isNotEmpty ? clean : List<VodItem>.of(allowed)).map((it) {
       final cleanTitle = sanitizeVodTitle(it.title);
       return cleanTitle == it.title ? it : it.copyWith(title: cleanTitle);
     }).toList();
-    // Orden estable: solo promovemos/relegamos si hay historial real registrado
-    pool.sort((a, b) => healthScore(b).compareTo(healthScore(a)));
+    if (!preserveOrder) {
+      // Orden estable: solo promovemos/relegamos si hay historial real registrado
+      pool.sort((a, b) => healthScore(b).compareTo(healthScore(a)));
+    }
     return pool;
   }
 

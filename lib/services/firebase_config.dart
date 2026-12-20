@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'network_config_service.dart';
+
 /// Configuración cliente de Firebase compartida por la familia INÚTIL
 /// (Inútil Music e InútilTV).
 ///
@@ -106,6 +108,7 @@ class FirebaseConfig {
     if (_hasInutixSession) return 'api.inutix.com';
     return '';
   }
+
   static String get _activeBackupRelayHost {
     final host = (backupRelayHostOverrideForTest ?? backupRelayHost).trim();
     if (host.isNotEmpty) return host;
@@ -139,11 +142,11 @@ class FirebaseConfig {
   static bool get dailyReportEndpointIsRelay =>
       !useEmulator &&
       ((_activeRelayHost.isNotEmpty && _relayReachable == true) ||
-       (_activeCloudRelayHost.isNotEmpty &&
-        (_cloudRelayFailedAt == null ||
-         DateTime.now().difference(_cloudRelayFailedAt!) >=
-             _cloudRelayCooldown)) ||
-       _activeBackupRelayHost.isNotEmpty);
+          (_activeCloudRelayHost.isNotEmpty &&
+              (_cloudRelayFailedAt == null ||
+                  DateTime.now().difference(_cloudRelayFailedAt!) >=
+                      _cloudRelayCooldown)) ||
+          _activeBackupRelayHost.isNotEmpty);
 
   static void markCloudRelayUnreachable() {
     _cloudRelayFailedAt = DateTime.now();
@@ -205,6 +208,12 @@ class FirebaseConfig {
       _relayReachable = false;
       return false;
     }
+    // En datos móviles jamás abrimos sockets TCP contra la IP privada LAN del
+    // relay (192.168.x.x): evitaría SYN-SENT inútiles que saturan el CGNAT.
+    if (NetworkConfigService.instance.isCellular && host == null) {
+      _relayReachable = false;
+      return false;
+    }
     final candidates = <int>{
       relayPortOverrideForTest ?? int.tryParse(relayPort.trim()) ?? 8080,
       5555,
@@ -240,6 +249,10 @@ class FirebaseConfig {
   /// lectura es la misma constante de siempre.
   static Future<void> probeRelayReachabilityAndCache() async {
     if (_activeRelayHost.isEmpty) return;
+    if (NetworkConfigService.instance.isCellular) {
+      _relayReachable = false;
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final cached = prefs.getBool(relayReachabilityCacheKey);
@@ -305,7 +318,10 @@ class FirebaseConfig {
   /// relación con él. Es la única puerta de la re-sonda de recuperación que
   /// `TvRemoteService` cuelga de su tick de 1.5 s. Nunca se sondea por sondear.
   static bool get relayRecoveryWorthy =>
-      !useEmulator && _relayReachable == false && _relayRecoveryDesired;
+      !useEmulator &&
+      !NetworkConfigService.instance.isCellular &&
+      _relayReachable == false &&
+      _relayRecoveryDesired;
 
   /// Restablece la medición (pruebas y re-sondas programadas).
   @visibleForTesting
@@ -371,8 +387,8 @@ class FirebaseConfig {
       if (trimmed.isEmpty) return;
       final normalized =
           trimmed.startsWith('http://') || trimmed.startsWith('https://')
-          ? trimmed
-          : 'https://$trimmed';
+              ? trimmed
+              : 'https://$trimmed';
       if (!urls.contains(normalized)) urls.add(normalized);
     }
 

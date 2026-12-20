@@ -137,42 +137,42 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
                   width: 0.8,
                 ),
               ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isB
-                      ? Icons.brightness_6_rounded
-                      : (val <= 0.01
-                          ? Icons.volume_off_rounded
-                          : Icons.volume_up_rounded),
-                  color: Colors.white,
-                  size: 24,
-                ),
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: val,
-                    minHeight: 4,
-                    backgroundColor: Colors.white.withValues(alpha: 0.18),
-                    valueColor: AlwaysStoppedAnimation(accent),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isB
+                        ? Icons.brightness_6_rounded
+                        : (val <= 0.01
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded),
+                    color: Colors.white,
+                    size: 24,
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '${(val * 100).round()}%',
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: val,
+                      minHeight: 4,
+                      backgroundColor: Colors.white.withValues(alpha: 0.18),
+                      valueColor: AlwaysStoppedAnimation(accent),
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 6),
+                  Text(
+                    '${(val * 100).round()}%',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -826,101 +826,169 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
           bottom: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 14, 0),
-            child: Row(
-              children: [
-                _iconCircle(
-                  icon: Icons.arrow_back_rounded,
-                  onTap: () => Navigator.of(context).pop(
-                    _hasChannels ? widget.channelList![_channelIndex] : null,
+            child: Builder(
+              builder: (context) {
+                // En vertical (~400 dp) los 10 iconos no caben junto al título:
+                // título en su propia fila y acciones en una fila deslizable.
+                final portrait = !isTv &&
+                    MediaQuery.orientationOf(context) == Orientation.portrait;
+                final header = <Widget>[
+                  _iconCircle(
+                    icon: Icons.arrow_back_rounded,
+                    onTap: () => Navigator.of(context).pop(
+                      _hasChannels ? widget.channelList![_channelIndex] : null,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: MarqueeText(
-                              _activeTitle,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.2,
-                              ),
-                            ),
-                          ),
-                          if (_detectedQuality.isNotEmpty) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                _detectedQuality,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: MarqueeText(
+                                _activeTitle,
                                 style: const TextStyle(
                                   color: Colors.white,
-                                  fontSize: 9.5,
+                                  fontSize: 15.5,
                                   fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.2,
                                 ),
                               ),
                             ),
+                            if (_detectedQuality.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  _detectedQuality,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
-                      ),
-                      if (_activeSubtitle.isNotEmpty)
-                        MarqueeText(
-                          _activeSubtitle,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.65),
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                          ),
                         ),
-                    ],
+                        if (_activeSubtitle.isNotEmpty)
+                          MarqueeText(
+                            _activeSubtitle,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.65),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                if (_hasChannels)
-                  _iconCircle(
-                    icon: Icons.list_rounded,
-                    tooltip: 'Canales',
-                    onTap: _openChannelsSheet,
-                  ),
-                if (_activePlayables.length > 1)
-                  _iconCircle(
-                    icon: Icons.dns_outlined,
-                    tooltip: 'Servidores',
-                    onTap: _openServersSheet,
-                  ),
-                if (_isVodMode) ...[
-                  _iconCircle(
-                    icon: Icons.speed_rounded,
-                    tooltip: 'Velocidad',
-                    onTap: _openSpeedSheet,
-                  ),
-                  _iconCircle(
-                    icon: Icons.subtitles_outlined,
-                    tooltip: 'Audio y subtítulos',
-                    onTap: _openTracksSheet,
-                  ),
+                ];
+                final actions = <Widget>[
+                  if (_hasChannels)
+                    _iconCircle(
+                      icon: Icons.list_rounded,
+                      tooltip: 'Canales',
+                      onTap: _openChannelsSheet,
+                    ),
+                  if (_activePlayables.length > 1)
+                    _iconCircle(
+                      icon: Icons.dns_outlined,
+                      tooltip: 'Servidores',
+                      onTap: _openServersSheet,
+                    ),
+                  if (_isVodMode) ...[
+                    _iconCircle(
+                      icon: Icons.speed_rounded,
+                      tooltip: 'Velocidad',
+                      onTap: _openSpeedSheet,
+                    ),
+                    _iconCircle(
+                      icon: Icons.subtitles_outlined,
+                      tooltip: 'Audio y subtítulos',
+                      onTap: _openTracksSheet,
+                    ),
+                    ListenableBuilder(
+                      listenable: WatchPartyService.instance,
+                      builder: (context, _) {
+                        final party = WatchPartyService.instance;
+                        final active = party.isInRoom;
+                        final count = party.memberCount;
+                        return Tooltip(
+                          message: active
+                              ? 'Sala ${party.room!.code} ($count)'
+                              : 'Sala de Cine (ver con amigos)',
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: TvFocusable(
+                              focusColor: const Color(0xFF38BDF8),
+                              borderRadius: BorderRadius.circular(19),
+                              descendantsAreFocusable: false,
+                              descendantsAreTraversable: false,
+                              onTap: _openWatchPartySheet,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: active
+                                      ? accent.withValues(alpha: 0.24)
+                                      : Colors.black.withValues(alpha: 0.38),
+                                  borderRadius: BorderRadius.circular(19),
+                                  border: Border.all(
+                                    color: active
+                                        ? accent.withValues(alpha: 0.72)
+                                        : Colors.white.withValues(alpha: 0.14),
+                                    width: 0.7,
+                                  ),
+                                ),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: active ? 10 : 9,
+                                  vertical: 9,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.groups_rounded,
+                                      size: 18,
+                                      color: active ? accent : Colors.white,
+                                    ),
+                                    if (active) ...[
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '${party.room!.code} · $count',
+                                        style: TextStyle(
+                                          color: accent,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                   ListenableBuilder(
-                    listenable: WatchPartyService.instance,
+                    listenable: SleepTimerService.instance,
                     builder: (context, _) {
-                      final party = WatchPartyService.instance;
-                      final active = party.isInRoom;
-                      final count = party.memberCount;
+                      final timer = SleepTimerService.instance;
                       return Tooltip(
-                        message: active
-                            ? 'Sala ${party.room!.code} ($count)'
-                            : 'Sala de Cine (ver con amigos)',
+                        message: timer.isActive
+                            ? 'Sueño: ${timer.shortLabel}'
+                            : 'Temporizador de sueño',
                         child: Padding(
                           padding: const EdgeInsets.only(left: 4),
                           child: TvFocusable(
@@ -928,36 +996,44 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
                             borderRadius: BorderRadius.circular(19),
                             descendantsAreFocusable: false,
                             descendantsAreTraversable: false,
-                            onTap: _openWatchPartySheet,
+                            onTap: () {
+                              InutilSleepTimerSheet.show(
+                                context,
+                                showEndOfEpisode: _hasEpisodes,
+                              );
+                              _resetHideTimer();
+                            },
                             child: Container(
                               decoration: BoxDecoration(
-                                color: active
+                                color: timer.isActive
                                     ? accent.withValues(alpha: 0.24)
                                     : Colors.black.withValues(alpha: 0.38),
                                 borderRadius: BorderRadius.circular(19),
                                 border: Border.all(
-                                  color: active
-                                      ? accent.withValues(alpha: 0.72)
+                                  color: timer.isActive
+                                      ? accent.withValues(alpha: 0.7)
                                       : Colors.white.withValues(alpha: 0.14),
                                   width: 0.7,
                                 ),
                               ),
                               padding: EdgeInsets.symmetric(
-                                horizontal: active ? 10 : 9,
+                                horizontal: timer.isActive ? 10 : 9,
                                 vertical: 9,
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    Icons.groups_rounded,
+                                  InutilIcon(
+                                    InutilGlyph.sleepTimer,
                                     size: 18,
-                                    color: active ? accent : Colors.white,
+                                    color:
+                                        timer.isActive ? accent : Colors.white,
+                                    filled: timer.isActive,
                                   ),
-                                  if (active) ...[
+                                  if (timer.isActive) ...[
                                     const SizedBox(width: 5),
                                     Text(
-                                      '${party.room!.code} · $count',
+                                      timer.shortLabel,
                                       style: TextStyle(
                                         color: accent,
                                         fontSize: 11,
@@ -973,116 +1049,73 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
                       );
                     },
                   ),
-                ],
-                ListenableBuilder(
-                  listenable: SleepTimerService.instance,
-                  builder: (context, _) {
-                    final timer = SleepTimerService.instance;
-                    return Tooltip(
-                      message: timer.isActive
-                          ? 'Sueño: ${timer.shortLabel}'
-                          : 'Temporizador de sueño',
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 4),
-                        child: TvFocusable(
-                          focusColor: const Color(0xFF38BDF8),
-                          borderRadius: BorderRadius.circular(19),
-                          descendantsAreFocusable: false,
-                          descendantsAreTraversable: false,
-                          onTap: () {
-                            InutilSleepTimerSheet.show(
-                              context,
-                              showEndOfEpisode: _hasEpisodes,
-                            );
-                            _resetHideTimer();
-                          },
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: timer.isActive
-                                  ? accent.withValues(alpha: 0.24)
-                                  : Colors.black.withValues(alpha: 0.38),
-                              borderRadius: BorderRadius.circular(19),
-                              border: Border.all(
-                                color: timer.isActive
-                                    ? accent.withValues(alpha: 0.7)
-                                    : Colors.white.withValues(alpha: 0.14),
-                                width: 0.7,
-                              ),
-                            ),
-                            padding: EdgeInsets.symmetric(
-                              horizontal: timer.isActive ? 10 : 9,
-                              vertical: 9,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                InutilIcon(
-                                  InutilGlyph.sleepTimer,
-                                  size: 18,
-                                  color: timer.isActive ? accent : Colors.white,
-                                  filled: timer.isActive,
-                                ),
-                                if (timer.isActive) ...[
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    timer.shortLabel,
-                                    style: TextStyle(
-                                      color: accent,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                if (!isTv) ...[
-                  _iconCircle(
-                    icon: Icons.picture_in_picture_alt_rounded,
-                    tooltip: 'Ventana flotante (PiP)',
-                    onTap: () async {
-                      final ok = await DeviceControlService.enterPipMode();
-                      if (!ok) {
-                        _showHudToast('PiP no disponible en este dispositivo');
-                      }
-                    },
-                  ),
-                  if (_activePlayables.isNotEmpty &&
-                      _current < _activePlayables.length &&
-                      _activePlayables[_current].url.startsWith('http'))
+                  if (!isTv) ...[
                     _iconCircle(
-                      icon: Icons.cast_rounded,
-                      tooltip: 'Enviar a Cast / DLNA externo',
+                      icon: Icons.picture_in_picture_alt_rounded,
+                      tooltip: 'Ventana flotante (PiP)',
                       onTap: () async {
-                        final url = _activePlayables[_current].url;
-                        final ok = await DeviceControlService.castExternalVideo(
-                          url,
-                          title: _activeTitle,
-                        );
+                        final ok = await DeviceControlService.enterPipMode();
                         if (!ok) {
                           _showHudToast(
-                            'Instala Web Video Caster o VLC para Cast/DLNA',
-                          );
+                              'PiP no disponible en este dispositivo');
                         }
                       },
                     ),
-                  _iconCircle(
-                    icon: Icons.lock_outline_rounded,
-                    tooltip: 'Bloquear pantalla',
-                    onTap: () => _applyState(() => _isLocked = true),
-                  ),
-                  _iconCircle(
-                    icon: Icons.screen_rotation_rounded,
-                    tooltip: 'Rotar',
-                    onTap: _toggleOrientation,
-                  ),
-                ],
-              ],
+                    if (_activePlayables.isNotEmpty &&
+                        _current < _activePlayables.length &&
+                        _activePlayables[_current].url.startsWith('http'))
+                      _iconCircle(
+                        icon: Icons.cast_rounded,
+                        tooltip: 'Enviar a Cast / DLNA externo',
+                        onTap: () async {
+                          final url = _activePlayables[_current].url;
+                          final ok =
+                              await DeviceControlService.castExternalVideo(
+                            url,
+                            title: _activeTitle,
+                          );
+                          if (!ok) {
+                            _showHudToast(
+                              'Instala Web Video Caster o VLC para Cast/DLNA',
+                            );
+                          }
+                        },
+                      ),
+                    _iconCircle(
+                      icon: Icons.lock_outline_rounded,
+                      tooltip: 'Bloquear pantalla',
+                      onTap: () => _applyState(() => _isLocked = true),
+                    ),
+                    _iconCircle(
+                      icon: Icons.screen_rotation_rounded,
+                      tooltip: 'Rotar',
+                      onTap: _toggleOrientation,
+                    ),
+                  ],
+                ];
+                if (!portrait) {
+                  return Row(children: [...header, ...actions]);
+                }
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(children: header),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        reverse: true,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: actions,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -1178,9 +1211,17 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
                       children: [
                         _glassPillButton(
                           icon: Icons.aspect_ratio_rounded,
-                          label: _fit == BoxFit.contain
-                              ? 'Original'
-                              : (_fit == BoxFit.cover ? 'Lleno' : 'Expandido'),
+                          // En vertical sólo icono: evita desbordar la fila
+                          // inferior junto a episodios y volumen.
+                          label: (!isTv &&
+                                  MediaQuery.orientationOf(context) ==
+                                      Orientation.portrait)
+                              ? ''
+                              : (_fit == BoxFit.contain
+                                  ? 'Original'
+                                  : (_fit == BoxFit.cover
+                                      ? 'Lleno'
+                                      : 'Expandido')),
                           onTap: _cycleAspectFit,
                         ),
                         const Spacer(),
@@ -1302,10 +1343,28 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
       stream: _player.stream.position,
       initialData: _player.state.position,
       builder: (context, posSnap) {
-        final pos = _scrubbingMs != null
-            ? Duration(milliseconds: _scrubbingMs!.round())
-            : (posSnap.data ?? Duration.zero);
+        final rawPos = posSnap.data ?? Duration.zero;
         final dur = _player.state.duration;
+        final canSeek = _hasVideo && dur > const Duration(seconds: 2);
+        // Mientras libmpv completa el salto tras soltar la barra, mantén la
+        // posición visual en el destino elegido (sin rebotar a 0:00/anterior).
+        var displayPos = rawPos;
+        if (_scrubbingMs != null) {
+          displayPos = Duration(milliseconds: _scrubbingMs!.round());
+        } else if (_pendingVisualSeekTarget != null &&
+            _pendingVisualSeekUntil != null) {
+          final now = DateTime.now();
+          final settled =
+              (rawPos - _pendingVisualSeekTarget!).abs() <=
+                  const Duration(seconds: 12);
+          if (settled || now.isAfter(_pendingVisualSeekUntil!)) {
+            _pendingVisualSeekTarget = null;
+            _pendingVisualSeekUntil = null;
+          } else {
+            displayPos = _pendingVisualSeekTarget!;
+          }
+        }
+        final pos = displayPos;
         final maxSec =
             dur.inMilliseconds > 0 ? dur.inMilliseconds.toDouble() : 1.0;
         final val = pos.inMilliseconds.clamp(0, maxSec.toInt()).toDouble();
@@ -1328,27 +1387,81 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
             value: val,
             min: 0,
             max: maxSec,
-            onChangeStart: (v) {
-              _hideTimer?.cancel();
-              _applyState(() => _scrubbingMs = v);
-            },
-            onChanged: (v) {
-              _applyState(() => _scrubbingMs = v);
-            },
-            onChangeEnd: (v) {
-              _applyState(() => _scrubbingMs = null);
-              final targetMs = v.round();
-              _player.seek(Duration(milliseconds: targetMs));
-              if (!_suppressWatchPartySync && WatchPartyService.instance.isHost) {
-                _publishWatchPartyState(force: true, overridePositionMs: targetMs);
-              }
-              _resetHideTimer();
-            },
+            onChangeStart: !canSeek
+                ? null
+                : (v) {
+                    _hideTimer?.cancel();
+                    // Pausa el video mientras se arrastra: se queda congelado
+                    // sin vaciar su buffer ni recargar segmentos hasta soltar.
+                    _wasPlayingBeforeScrub = _player.state.playing;
+                    if (_wasPlayingBeforeScrub) {
+                      unawaited(_player.pause().catchError((_) {}));
+                    }
+                    _scrubSessionGen++;
+                    _applyState(() {
+                      _scrubOriginMs =
+                          _player.state.position.inMilliseconds.toDouble();
+                      _scrubbingMs = v;
+                    });
+                    _previewScrubFrame(v);
+                  },
+            onChanged: !canSeek
+                ? null
+                : (v) {
+                    _applyState(() => _scrubbingMs = v);
+                    _previewScrubFrame(v);
+                  },
+            onChangeEnd: !canSeek
+                ? null
+                : (v) {
+                    _cancelPreviewScrub();
+                    final targetMs = v.round();
+                    final wasPlaying = _wasPlayingBeforeScrub;
+                    _wasPlayingBeforeScrub = false;
+                    final targetDur = Duration(milliseconds: targetMs);
+                    _applyState(() {
+                      _scrubbingMs = null;
+                      _scrubOriginMs = null;
+                      _pendingVisualSeekTarget = targetDur;
+                      _pendingVisualSeekUntil = DateTime.now()
+                          .add(const Duration(milliseconds: 3500));
+                    });
+                    // Seek serializado + reanudación segura + guardián anti-0:00.
+                    unawaited(
+                      _commitSeekAndResume(
+                        targetDur,
+                        resumePlayback: wasPlaying,
+                      ),
+                    );
+                    if (!_suppressWatchPartySync &&
+                        WatchPartyService.instance.isHost) {
+                      _publishWatchPartyState(
+                        force: true,
+                        overridePositionMs: targetMs,
+                      );
+                    }
+                    _resetHideTimer();
+                  },
           ),
         );
 
         return Column(
           children: [
+            if (_scrubbingMs != null && _isVodMode && dur > Duration.zero)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: LayoutBuilder(
+                  builder: (context, constraints) =>
+                      _buildTrickPlayPreviewBubble(
+                    accent: accent,
+                    target: pos,
+                    duration: dur,
+                    barWidth: constraints.maxWidth,
+                    thumbBytes: _scrubThumbBytes,
+                    thumbMs: _scrubThumbMs,
+                  ),
+                ),
+              ),
             if (isTv)
               Focus(
                 focusNode: _scrubberFocusNode,
@@ -1437,4 +1550,283 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
     );
   }
 
+  /// Burbuja de tiempo al arrastrar/saltar: tiempo exacto, delta relativo
+  /// Burbuja de scrubbing preview estilo Netflix/YouTube: miniatura 16:9
+  /// extraída por [ScrubThumbnailEngine] (sin tocar el reproductor principal) +
+  /// tiempo exacto, delta relativo (`+05:20` / `-01:10`) y capítulo SmartSkip.
+  Widget _buildTrickPlayPreviewBubble({
+    required Color accent,
+    required Duration target,
+    required Duration duration,
+    required double barWidth,
+    Uint8List? thumbBytes,
+    double? thumbMs,
+  }) {
+    const cardW = 132.0;
+    const cardH = 40.0;
+    const thumbW = 160.0;
+    const thumbH = 90.0;
+    final showThumbSlot = _scrubThumbEngine.enabled && !widget.isTrailer;
+    final hasThumb = thumbBytes != null && thumbBytes.isNotEmpty;
+    final thumbFresh = hasThumb &&
+        _scrubThumbAtMs != null &&
+        DateTime.now().millisecondsSinceEpoch - _scrubThumbAtMs! < 12000;
+
+    final durMs = duration.inMilliseconds.clamp(1, 1 << 30);
+    final fraction = (target.inMilliseconds / durMs).clamp(0.0, 1.0);
+    final cardW2 = (showThumbSlot || thumbFresh) ? thumbW : cardW;
+    final idealLeft = (fraction * barWidth) - (cardW2 / 2);
+    final maxLeft = (barWidth - cardW2 - 6).clamp(6.0, double.infinity);
+    final left = idealLeft.clamp(6.0, maxLeft);
+
+    final deltaSec = _scrubOriginMs != null
+        ? ((target.inMilliseconds - _scrubOriginMs!) / 1000).round()
+        : 0;
+    final absDelta = Duration(seconds: deltaSec.abs());
+    final deltaText =
+        deltaSec == 0 ? '' : '${deltaSec > 0 ? '+' : '-'}${_fmt(absDelta)}';
+
+    final targetSec = target.inMilliseconds / 1000.0;
+    String chapterLabel = '';
+    for (final seg in _smartSkipSegments) {
+      if (targetSec >= seg.startSec && targetSec <= seg.endSec) {
+        chapterLabel = switch (seg.kind) {
+          SkipSegmentKind.intro => 'Intro',
+          SkipSegmentKind.recap => 'Resumen',
+          SkipSegmentKind.ending => 'Créditos',
+        };
+        break;
+      }
+    }
+
+    return SizedBox(
+      height: (showThumbSlot || thumbFresh) ? thumbH + 30 : cardH,
+      width: barWidth,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: left,
+            top: 0,
+            width: cardW2,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0xF00E1015),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.24),
+                  width: 1.0,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: (showThumbSlot || thumbFresh)
+                  ? ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: thumbW,
+                            height: thumbH,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                const ColoredBox(color: Color(0xFF141720)),
+                                ValueListenableBuilder<VideoController?>(
+                                  valueListenable:
+                                      _scrubThumbEngine.controllerNotifier,
+                                  builder: (context, vc, _) {
+                                    if (vc == null) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return IgnorePointer(
+                                      child: Video(
+                                        controller: vc,
+                                        width: thumbW,
+                                        height: thumbH,
+                                        fit: BoxFit.cover,
+                                        fill: const Color(0xFF141720),
+                                        filterQuality: FilterQuality.low,
+                                        controls: NoVideoControls,
+                                        wakelock: false,
+                                        pauseUponEnteringBackgroundMode: false,
+                                        resumeUponEnteringForegroundMode: false,
+                                      ),
+                                    );
+                                  },
+                                ),
+                                ValueListenableBuilder<bool>(
+                                  valueListenable:
+                                      _scrubThumbEngine.frameReadyNotifier,
+                                  builder: (context, ready, _) {
+                                    if (ready) return const SizedBox.shrink();
+                                    if (thumbFresh) {
+                                      return Image.memory(
+                                        thumbBytes,
+                                        width: thumbW,
+                                        height: thumbH,
+                                        fit: BoxFit.cover,
+                                        gaplessPlayback: true,
+                                      );
+                                    }
+                                    return const ColoredBox(
+                                      color: Color(0xFF141720),
+                                      child: Center(
+                                        child: SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white54,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                ValueListenableBuilder<bool>(
+                                  valueListenable:
+                                      _scrubThumbEngine.seekingNotifier,
+                                  builder: (context, seeking, _) {
+                                    if (!seeking ||
+                                        !_scrubThumbEngine
+                                            .frameReadyNotifier.value) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Positioned(
+                                      top: 6,
+                                      right: 6,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(3),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.55),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const SizedBox(
+                                          width: 10,
+                                          height: 10,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.6,
+                                            color: Colors.white70,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: _buildBubbleTextRow(
+                              target: target,
+                              deltaText: deltaText,
+                              chapterLabel: chapterLabel,
+                              accent: accent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: _buildBubbleTextRow(
+                        target: target,
+                        deltaText: deltaText,
+                        chapterLabel: chapterLabel,
+                        accent: accent,
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Contenido de texto de la burbuja: tiempo objetivo + delta relativo +
+  /// capítulo SmartSkip (Intro/Resumen/Créditos).
+  Widget _buildBubbleTextRow({
+    required Duration target,
+    required String deltaText,
+    required String chapterLabel,
+    required Color accent,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              _fmt(target),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            if (deltaText.isNotEmpty) ...[
+              const SizedBox(width: 6),
+              Text(
+                deltaText,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (chapterLabel.isNotEmpty)
+          Text(
+            chapterLabel,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.7),
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Solicita la miniatura para [targetMs] al motor aislado [ScrubThumbnailEngine].
+  ///
+  /// El reproductor principal JAMÁS recibe seeks ni `screenshot()` durante el
+  /// arrastre: permanece pausado con su buffer intacto hasta que el usuario
+  /// suelta la barra en `onChangeEnd`.
+  void _previewScrubFrame(double targetMs) {
+    if (!_isVodMode || widget.isTrailer) return;
+    final sessionGen = _scrubSessionGen;
+    _scrubThumbEngine.requestFrame(
+      targetMs,
+      onFrame: (bytes, capturedMs) {
+        if (!mounted || sessionGen != _scrubSessionGen || _scrubbingMs == null) {
+          return;
+        }
+        _applyState(() {
+          _scrubThumbBytes = bytes;
+          _scrubThumbMs = capturedMs;
+          _scrubThumbAtMs = DateTime.now().millisecondsSinceEpoch;
+        });
+      },
+    );
+  }
+
+  void _cancelPreviewScrub() {
+    _scrubSessionGen++;
+    _scrubThumbEngine.cancelPending();
+  }
 }

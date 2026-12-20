@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:http/http.dart' as http;
+import 'shared_http_pool.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -211,7 +211,8 @@ class InutilUser {
 ///   * Licencias y roles gobernados por Firestore `users/{uid}` y sus reglas.
 class InutilAuthService extends ChangeNotifier {
   InutilAuthService._() {
-    FirebaseConfig.activeSessionTokenProvider = () => _currentUser?.idToken ?? '';
+    FirebaseConfig.activeSessionTokenProvider =
+        () => _currentUser?.idToken ?? '';
   }
   static final InutilAuthService instance = InutilAuthService._();
 
@@ -284,7 +285,8 @@ class InutilAuthService extends ChangeNotifier {
   }
 
   static const FlutterSecureStorage _secure = FlutterSecureStorage(
-    aOptions: AndroidOptions(resetOnError: true, migrateOnAlgorithmChange: true),
+    aOptions:
+        AndroidOptions(resetOnError: true, migrateOnAlgorithmChange: true),
     wOptions: WindowsOptions(useBackwardCompatibility: false),
   );
 
@@ -400,9 +402,8 @@ class InutilAuthService extends ChangeNotifier {
 
   bool _tvSessionOk(InutilUser user) {
     if (user.isAdmin) return true;
-    final bound = _isSmartTvSlot
-        ? user.currentSmartTvDeviceId
-        : user.currentTvDeviceId;
+    final bound =
+        _isSmartTvSlot ? user.currentSmartTvDeviceId : user.currentTvDeviceId;
     return bound.isEmpty || bound == _deviceId;
   }
 
@@ -648,9 +649,9 @@ class InutilAuthService extends ChangeNotifier {
     String path,
     Map<String, dynamic> body,
   ) async {
-    final url =
-        Uri.parse('${FirebaseConfig.authBaseUrl}/$path?${FirebaseConfig.keyParam}');
-    final response = await http
+    final url = Uri.parse(
+        '${FirebaseConfig.authBaseUrl}/$path?${FirebaseConfig.keyParam}');
+    final response = await SharedHttpPool.metadata.client
         .post(
           url,
           headers: {'Content-Type': 'application/json'},
@@ -680,8 +681,7 @@ class InutilAuthService extends ChangeNotifier {
 
   /// `true` cuando un token pertenece a la autenticación nativa de Inutix Relay
   /// (`inutix_ses_*` / `inutix_ref_*`) y no a Firebase Auth REST.
-  static bool isInutixToken(String token) =>
-      token.trim().startsWith('inutix_');
+  static bool isInutixToken(String token) => token.trim().startsWith('inutix_');
 
   /// Hook opcional para pruebas unitarias de refresco de sesión Inutix.
   @visibleForTesting
@@ -717,7 +717,7 @@ class InutilAuthService extends ChangeNotifier {
     for (final base in _inutixAuthBaseCandidates()) {
       final isLan = base.startsWith('http://');
       try {
-        final res = await http
+        final res = await SharedHttpPool.metadata.client
             .post(
               Uri.parse('$base/auth/refresh'),
               headers: {'Content-Type': 'application/json'},
@@ -746,12 +746,10 @@ class InutilAuthService extends ChangeNotifier {
     for (final base in _inutixAuthBaseCandidates()) {
       final isLan = base.startsWith('http://');
       try {
-        final res = await http
-            .get(
-              Uri.parse('$base/v1/auth/license-check'),
-              headers: {'Authorization': 'Bearer $idToken'},
-            )
-            .timeout(Duration(seconds: isLan ? 4 : 8));
+        final res = await SharedHttpPool.metadata.client.get(
+          Uri.parse('$base/v1/auth/license-check'),
+          headers: {'Authorization': 'Bearer $idToken'},
+        ).timeout(Duration(seconds: isLan ? 4 : 8));
         if (res.statusCode == 200) {
           final decoded = _tryDecode(res.body);
           final uid = (decoded['uid'] as String? ?? '').trim();
@@ -796,7 +794,7 @@ class InutilAuthService extends ChangeNotifier {
       final url = Uri.parse(
         '${FirebaseConfig.secureTokenUrl}?${FirebaseConfig.keyParam}',
       );
-      final response = await http
+      final response = await SharedHttpPool.metadata.client
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
@@ -899,10 +897,9 @@ class InutilAuthService extends ChangeNotifier {
     final user = InutilUser(
       uid: data['localId'] as String,
       email: trimmedEmail,
-      displayName:
-          (data['displayName'] as String?)?.isNotEmpty == true
-              ? data['displayName'] as String
-              : trimmedEmail.split('@').first,
+      displayName: (data['displayName'] as String?)?.isNotEmpty == true
+          ? data['displayName'] as String
+          : trimmedEmail.split('@').first,
       idToken: data['idToken'] as String? ?? '',
       refreshToken: data['refreshToken'] as String? ?? '',
       accountExpiresAt: null,
@@ -945,7 +942,8 @@ class InutilAuthService extends ChangeNotifier {
         );
       }
       if (msg.contains('ApiException: 7') || msg.contains('network')) {
-        throw Exception('Sin conexión a internet para iniciar sesión con Google.');
+        throw Exception(
+            'Sin conexión a internet para iniciar sesión con Google.');
       }
       if (msg.contains('MissingPluginException') ||
           msg.contains('not available')) {
@@ -972,7 +970,7 @@ class InutilAuthService extends ChangeNotifier {
     Map<String, dynamic>? data;
     // 1. Intento primario: autenticación directa contra Inutix Relay (100% independiente de Firebase Auth)
     try {
-      final res = await http
+      final res = await SharedHttpPool.metadata.client
           .post(
             Uri.parse('https://api.inutix.com/auth/google'),
             headers: {'Content-Type': 'application/json'},
@@ -989,7 +987,8 @@ class InutilAuthService extends ChangeNotifier {
         }
       }
     } catch (e) {
-      debugPrint('Autenticación nativa Inutix falló ($e), usando respaldo Firebase');
+      debugPrint(
+          'Autenticación nativa Inutix falló ($e), usando respaldo Firebase');
     }
 
     // 2. Respaldo secundario: intercambio contra Firebase Auth REST
@@ -1017,21 +1016,20 @@ class InutilAuthService extends ChangeNotifier {
     final rawRole = (data['role'] as String?) ??
         (data['fields']?['role'] as String?) ??
         (isBootstrapAdminEmail(email) ? 'admin' : 'user');
-    final isAdminAccount =
-        rawRole == 'admin' || isBootstrapAdminEmail(email);
+    final isAdminAccount = rawRole == 'admin' || isBootstrapAdminEmail(email);
     final role = isAdminAccount ? 'admin' : rawRole;
     final rawStatus = (data['status'] as String?) ??
         (data['fields']?['status'] as String?) ??
         (isAdminAccount ? 'active' : 'pending');
     final status = isAdminAccount ? 'active' : rawStatus;
-    final rawIsActive = (data['isActive'] as bool?) ??
-        (data['fields']?['isActive'] as bool?);
+    final rawIsActive =
+        (data['isActive'] as bool?) ?? (data['fields']?['isActive'] as bool?);
     // Nivel 1: nunca dejar isActive=true ni accountExpiresAt!=null cuando
     // status != 'active' y role != 'admin'.
     final isActive =
         isAdminAccount || (status == 'active' && rawIsActive != false);
-    final expiresAtRaw = data['accountExpiresAt'] ??
-        data['fields']?['accountExpiresAt'];
+    final expiresAtRaw =
+        data['accountExpiresAt'] ?? data['fields']?['accountExpiresAt'];
     final parsedExpiresAt = expiresAtRaw != null
         ? (expiresAtRaw is DateTime
             ? expiresAtRaw
@@ -1051,7 +1049,8 @@ class InutilAuthService extends ChangeNotifier {
       status: status,
       isActive: isActive,
       accountExpiresAt: expiresAt,
-      accountDurationDays: isAdminAccount ? 9999 : (status == 'active' ? 30 : 0),
+      accountDurationDays:
+          isAdminAccount ? 9999 : (status == 'active' ? 30 : 0),
       createdAt: DateTime.now(),
       lastLoginAt: DateTime.now(),
     );
@@ -1315,8 +1314,8 @@ class InutilAuthService extends ChangeNotifier {
           return;
         case 'DEVICE_CONFLICT':
         case 'PHONE_CONFLICT':
-          final canRecoverOnline = !testSkipOnlineValidation ||
-              ticketServiceOverrideForTest != null;
+          final canRecoverOnline =
+              !testSkipOnlineValidation || ticketServiceOverrideForTest != null;
           if (canRecoverOnline && user.licenseValid) {
             await _claimTvDevice(checkMonthlyQuota: true);
             final claimedUser = _currentUser ?? user;
@@ -1333,8 +1332,7 @@ class InutilAuthService extends ChangeNotifier {
                 notifyListeners();
                 return;
               }
-              if (retry.status ==
-                  LicenseTicketRefreshStatus.rejectedByServer) {
+              if (retry.status == LicenseTicketRefreshStatus.rejectedByServer) {
                 _kickedOutReason = retry.rejectionMessage.isNotEmpty
                     ? retry.rejectionMessage
                     : res.rejectionMessage;
@@ -1414,14 +1412,14 @@ class InutilAuthService extends ChangeNotifier {
       displayName: (remote['displayName'] as String?)?.isNotEmpty == true
           ? remote['displayName'] as String
           : user.displayName,
-      currentPhoneDeviceId:
-          remote['currentPhoneDeviceId'] as String? ?? user.currentPhoneDeviceId,
+      currentPhoneDeviceId: remote['currentPhoneDeviceId'] as String? ??
+          user.currentPhoneDeviceId,
       currentTvDeviceId:
           remote['currentTvDeviceId'] as String? ?? user.currentTvDeviceId,
       currentSmartTvDeviceId: remote['currentSmartTvDeviceId'] as String? ??
           user.currentSmartTvDeviceId,
-      phoneSwitchCount:
-          (remote['phoneSwitchCount'] as num?)?.toInt() ?? user.phoneSwitchCount,
+      phoneSwitchCount: (remote['phoneSwitchCount'] as num?)?.toInt() ??
+          user.phoneSwitchCount,
       phoneSwitchMonth:
           remote['phoneSwitchMonth'] as String? ?? user.phoneSwitchMonth,
     );
@@ -1445,8 +1443,7 @@ class InutilAuthService extends ChangeNotifier {
     if (user == null || !user.licenseValid) return;
 
     final isTvSlot = _isSmartTvSlot;
-    final fieldName =
-        isTvSlot ? 'currentSmartTvDeviceId' : 'currentTvDeviceId';
+    final fieldName = isTvSlot ? 'currentSmartTvDeviceId' : 'currentTvDeviceId';
     final alreadyMine = isTvSlot
         ? user.currentSmartTvDeviceId == deviceId
         : user.currentTvDeviceId == deviceId;
@@ -1461,7 +1458,8 @@ class InutilAuthService extends ChangeNotifier {
     var nextSwitchMonth = user.phoneSwitchMonth;
 
     if (checkMonthlyQuota) {
-      final doc = await InutilFirestoreService.instance.getUserProfile(user.uid);
+      final doc =
+          await InutilFirestoreService.instance.getUserProfile(user.uid);
       if (doc == null) return;
       final holder = (doc[fieldName] as String? ?? '').trim();
       if (holder == deviceId) {
@@ -1553,9 +1551,10 @@ class InutilAuthService extends ChangeNotifier {
           return 'El celular debe tener sesión activa vigente para vincular la TV.';
         }
         idToken = (data['idToken'] as String? ?? '').trim();
-        newRefresh = (data['refreshToken'] as String?)?.trim().isNotEmpty == true
-            ? (data['refreshToken'] as String).trim()
-            : token;
+        newRefresh =
+            (data['refreshToken'] as String?)?.trim().isNotEmpty == true
+                ? (data['refreshToken'] as String).trim()
+                : token;
         final respUid = (data['uid'] as String? ?? '').trim();
         if (uid.isEmpty && respUid.isNotEmpty) uid = respUid;
         if (uid.isEmpty && idToken.isNotEmpty) {
@@ -1568,7 +1567,7 @@ class InutilAuthService extends ChangeNotifier {
         final tokenUrl = Uri.parse(
           '${FirebaseConfig.secureTokenUrl}?${FirebaseConfig.keyParam}',
         );
-        final tokenRes = await http
+        final tokenRes = await SharedHttpPool.metadata.client
             .post(
               tokenUrl,
               headers: {'Content-Type': 'application/json'},
@@ -1594,7 +1593,7 @@ class InutilAuthService extends ChangeNotifier {
           final lookupUrl = Uri.parse(
             '${FirebaseConfig.authBaseUrl}/accounts:lookup?${FirebaseConfig.keyParam}',
           );
-          final lookupRes = await http
+          final lookupRes = await SharedHttpPool.metadata.client
               .post(
                 lookupUrl,
                 headers: {'Content-Type': 'application/json'},
@@ -1807,9 +1806,8 @@ class InutilAuthService extends ChangeNotifier {
     if (user == null) return;
     await _loadInactivityPolicy();
     final lastActiveAt = _parseRemoteDate(remote['lastActiveAt']);
-    final exempt = user.isAdmin ||
-        user.isPermanent ||
-        remote['inactivityExempt'] == true;
+    final exempt =
+        user.isAdmin || user.isPermanent || remote['inactivityExempt'] == true;
     final days = inactivityPauseDays(
       lastActiveAt: lastActiveAt,
       exempt: exempt,
@@ -2195,7 +2193,8 @@ class InutilAuthService extends ChangeNotifier {
       await signOut();
       return;
     }
-    final ok = await InutilFirestoreService.instance.deleteDocument('users/$uid');
+    final ok =
+        await InutilFirestoreService.instance.deleteDocument('users/$uid');
     if (!ok) {
       throw Exception('No se pudo eliminar la cuenta en la nube.');
     }

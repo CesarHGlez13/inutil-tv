@@ -27,13 +27,21 @@ import 'vault_crypto.dart';
 ///    esos bloques en <5 ms desde `127.0.0.1` al cambiar de episodio y haciendo
 ///    proxy transparente del resto del archivo.
 class HlsStreamProxy {
-  HlsStreamProxy._();
+  HlsStreamProxy._() {
+    NetworkConfigService.instance.registerHttpClientResetter(
+      'hls_stream_proxy',
+      resetHttpClient,
+    );
+  }
   static final HlsStreamProxy instance = HlsStreamProxy._();
 
   static const int _maxTotalCacheBytes = 42 * 1024 * 1024; // 42 MB máx. global
   static const int _maxSessions = 6;
-  static const Duration _connectTimeout = Duration(seconds: 7);
-  static const Duration _upstreamTimeout = Duration(seconds: 12);
+  static Duration get _connectTimeout => const Duration(seconds: 5);
+  static Duration get _upstreamTimeout =>
+      NetworkConfigService.instance.isCellular
+          ? const Duration(seconds: 7)
+          : const Duration(seconds: 12);
 
   HttpServer? _server;
   HttpClient? _sharedHttpClient;
@@ -66,10 +74,11 @@ class HlsStreamProxy {
   HttpClient get _httpClient {
     final existing = _sharedHttpClient;
     if (existing != null) return existing;
+    final isCellular = NetworkConfigService.instance.isCellular;
     final c = HttpClient()
       ..connectionTimeout = _connectTimeout
-      ..idleTimeout = const Duration(seconds: 30)
-      ..maxConnectionsPerHost = 8
+      ..idleTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = isCellular ? 2 : 6
       ..badCertificateCallback = (_, __, ___) => true;
     // Video: atraviesa el proxy corporativo / DNS seguro cuando están activos.
     NetworkConfigService.instance.apply(
@@ -81,8 +90,10 @@ class HlsStreamProxy {
     return c;
   }
 
-  /// Un cambio de proxy o de DNS seguro invalida el cliente con pool antiguo:
-  /// la siguiente conexión ya usa la configuración nueva.
+  /// Un cambio de red (Wi-Fi ↔ Datos), proxy o DNS seguro invalida el pool
+  /// keep-alive antiguo para no arrastrar sockets zombis.
+  void resetHttpClient() => _resetUpstreamClient();
+
   void _resetUpstreamClient() {
     final c = _sharedHttpClient;
     if (c == null) return;
@@ -129,6 +140,8 @@ class HlsStreamProxy {
     Map<String, String> headers = const {},
     String? tag,
     bool eagerWarmup = false,
+    List<HlsMirrorSource> fallbackMirrors = const [],
+    bool? avoidCrossResolutionSplice,
   }) async {
     await ensureStarted();
     _evictOldSessionsIfNeeded();
@@ -140,6 +153,9 @@ class HlsStreamProxy {
       upstreamMasterUrl: upstreamUrl,
       headers: Map<String, String>.from(headers),
       tag: tag ?? '',
+      fallbackMirrors: List<HlsMirrorSource>.unmodifiable(fallbackMirrors),
+      avoidCrossResolutionSplice:
+          avoidCrossResolutionSplice ?? TvModeService.instance.isTv,
     );
     _sessions[id] = session;
 
@@ -347,14 +363,22 @@ class HlsStreamProxy {
 
       final builder = BytesBuilder(copy: false);
       var lastReported = 0;
+      var stoppedEarly = false;
       await for (final chunk in res) {
-        if (isCancelled?.call() ?? false) break;
+        if (isCancelled?.call() ?? false) {
+          stoppedEarly = true;
+          break;
+        }
         final remaining = maxBytes - builder.length;
-        if (remaining <= 0) break;
+        if (remaining <= 0) {
+          stoppedEarly = true;
+          break;
+        }
         if (chunk.length <= remaining) {
           builder.add(chunk);
         } else {
           builder.add(chunk.sublist(0, remaining));
+          stoppedEarly = true;
           break;
         }
         if (builder.length - lastReported >= 512 * 1024) {
@@ -365,6 +389,9 @@ class HlsStreamProxy {
             builder.length,
           );
         }
+      }
+      if (stoppedEarly) {
+        unawaited(res.drain<void>().catchError((_) {}));
       }
 
       if (isCancelled?.call() ?? false) {
@@ -397,6 +424,10 @@ class HlsStreamProxy {
     int subtitleCount = 0,
   }) async {
     await ensureStarted();
+    while (_vaultSessions.length >= 4) {
+      final oldestKey = _vaultSessions.keys.first;
+      _vaultSessions.remove(oldestKey)?.clearCache();
+    }
     final id = 'v${++_nextSessionSeq}_${DateTime.now().millisecondsSinceEpoch}';
     _vaultSessions[id] = _VaultPlaybackSession(
       id: id,
@@ -423,7 +454,7 @@ class HlsStreamProxy {
   /// Libera una sesión específica y su caché en RAM.
   void releaseSession(String? sessionId) {
     if (sessionId == null || sessionId.isEmpty) return;
-    _sessions.remove(sessionId)?.clearCache();
+    _sessions.remove(sessionId)?.release();
     _vaultSessions.remove(sessionId)?.clearCache();
   }
 
@@ -433,7 +464,7 @@ class HlsStreamProxy {
         .where((id) => id != keepSessionId)
         .toList(growable: false);
     for (final id in toRemove) {
-      _sessions.remove(id)?.clearCache();
+      _sessions.remove(id)?.release();
     }
     final vaultToRemove = _vaultSessions.keys
         .where((id) => id != keepSessionId)
@@ -446,7 +477,7 @@ class HlsStreamProxy {
   /// Detiene el servidor local (solo en shutdown/pruebas).
   Future<void> close() async {
     for (final s in _sessions.values) {
-      s.clearCache();
+      s.release();
     }
     for (final v in _vaultSessions.values) {
       v.clearCache();
@@ -465,12 +496,26 @@ class HlsStreamProxy {
   /// antepuesta a un segmento MPEG-TS real (`0x47 ... 188B ... 0x47`).
   /// Si ya inicia en `0x47` o es fMP4/ID3/AES-128 válido, se devuelve intacto.
   static Uint8List stripDisguisedHeader(Uint8List bytes) {
-    if (bytes.length < 16) return bytes;
+    return validateAndStripSegment(bytes) ?? bytes;
+  }
+
+  /// Valida y limpia un segmento HLS descargado antes de entregarlo a `libmpv`.
+  ///
+  /// Devuelve `null` si el CDN entregó basura que provocaría un salto de
+  /// 10–20 segundos en la reproducción:
+  /// - Segmento disfrazado de imagen (PNG/JPEG/GIF/BMP/WebP) **hueco** (sin
+  ///   ningún paquete MPEG-TS `0x47`, p. ej. el PNG vacío de 70 bytes que
+  ///   devuelve TikTok CDN / `embedwish` / `smoothpre` cuando recorta un chunk).
+  /// - Respuestas diminutas (< 188 bytes) o páginas de error HTML/JSON/XML.
+  static Uint8List? validateAndStripSegment(Uint8List bytes) {
+    // Un solo paquete MPEG-TS mide 188 bytes; cualquier payload menor que eso
+    // (como los 70 B de cabecera PNG hueca o 36 B de JSON 404) nunca es video.
+    if (bytes.length < 188) return null;
 
     // Ya inicia en sync byte MPEG-TS
     if (bytes[0] == 0x47) return bytes;
 
-    // fMP4 (ftyp / moof / styp) o ID3 al inicio -> no tocar
+    // fMP4 (ftyp / moof / styp) o ID3 al inicio -> válido sin recortar
     if (bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33) return bytes;
     if (bytes.length >= 8) {
       final box = String.fromCharCodes(bytes.sublist(4, 8));
@@ -479,7 +524,9 @@ class HlsStreamProxy {
       }
     }
 
-    // Cabecera de imagen disfrazada (PNG, JPEG, GIF, BMP, WebP)
+    // Cabecera de imagen disfrazada (PNG, JPEG, GIF, BMP, WebP):
+    // DEBE contener un flujo MPEG-TS real detrás; si no lo tiene, es un chunk
+    // hueco/recortado por el CDN y jamás debe servirse como HTTP 200.
     final isDisguisedImage = (bytes[0] == 0x89 &&
             bytes[1] == 0x50 &&
             bytes[2] == 0x4E &&
@@ -494,8 +541,26 @@ class HlsStreamProxy {
 
     if (isDisguisedImage) {
       final tsOff = StreamValidator.findMpegTsSyncOffset(bytes);
-      if (tsOff > 0) {
+      if (tsOff > 0 && bytes.length - tsOff >= 188) {
         return Uint8List.sublistView(bytes, tsOff);
+      }
+      return null;
+    }
+
+    // Rechazar páginas de error HTML/JSON/XML devueltas con HTTP 200
+    if (bytes[0] == 0x3C || bytes[0] == 0x7B) {
+      final head = utf8
+          .decode(bytes.sublist(0, bytes.length < 64 ? bytes.length : 64),
+              allowMalformed: true)
+          .trimLeft()
+          .toLowerCase();
+      if (head.startsWith('<!doctype') ||
+          head.startsWith('<html') ||
+          head.startsWith('<?xml') ||
+          head.startsWith('{"error') ||
+          head.startsWith('{"code') ||
+          head.startsWith('{"message')) {
+        return null;
       }
     }
 
@@ -644,7 +709,11 @@ class HlsStreamProxy {
 
     final future = () async {
       try {
-        final fetched = await _fetchAndRewritePlaylist(session, upstream);
+        final fetched = await _fetchAndRewritePlaylist(
+          session,
+          upstream,
+          variantIdx: idx,
+        );
         if (fetched != null) {
           session.rewrittenSubPlaylists[idx] = fetched.rewrittenBody;
           session.rewrittenSubPlaylistResults[idx] = fetched;
@@ -756,21 +825,28 @@ class HlsStreamProxy {
       bytes = await _fetchSegmentBytes(session, idx, storeInCache: false);
     } else {
       // Ventana deslizante compacta en Smart TV (2 GB RAM): libera segmentos ya
-      // entregados para evitar presión de GC y swap, manteniendo 2 atrás para -10s.
+      // entregados ordenados por índice (no orden de inserción) para evitar
+      // retener segmentos viejos o expulsar futuros tras un seek hacia atrás.
       final maxKeep = TvModeService.instance.isTv ? 6 : 24;
       final behindKeep = TvModeService.instance.isTv ? 2 : 4;
-      while (session.cachedSegments.length > maxKeep) {
-        final oldest = session.cachedSegments.keys.first;
-        if (oldest < idx - behindKeep) {
-          session.removeCachedSegment(oldest);
-        } else {
-          break;
+      if (session.cachedSegments.length > maxKeep) {
+        final sortedKeys = session.cachedSegments.keys.toList()..sort();
+        for (final oldest in sortedKeys) {
+          if (session.cachedSegments.length <= maxKeep) break;
+          if (oldest < idx - behindKeep) {
+            session.removeCachedSegment(oldest);
+          } else {
+            break;
+          }
         }
       }
     }
 
     if (bytes == null || bytes.isEmpty) {
-      req.response.statusCode = HttpStatus.badGateway;
+      // Devolver 404 (y NO 502): con `reconnect=1` FFmpeg reintenta 5xx en
+      // bucle infinito sobre un segmento hueco permanente, congelando el
+      // demuxer; 404 hace que libmpv avance de inmediato sin bucle de reintentos.
+      req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
       return;
     }
@@ -786,6 +862,9 @@ class HlsStreamProxy {
       {int? maxAhead}) {
     final isTv = TvModeService.instance.isTv;
     var ahead = maxAhead ?? adaptiveLookaheadForThroughput(_ewmaBytesPerSec);
+    if (NetworkConfigService.instance.isCellular && ahead > 1) {
+      ahead = 1;
+    }
     if (isTv && ahead > 2) ahead = 2;
     final maxSessionBytes = isTv ? 14 * 1024 * 1024 : 28 * 1024 * 1024;
     for (var offset = 1; offset <= ahead; offset++) {
@@ -794,7 +873,11 @@ class HlsStreamProxy {
       if (session.cachedSegments.containsKey(nextIdx)) continue;
       if (session.inFlightSegments.containsKey(nextIdx)) continue;
       if (session.totalCachedBytes > maxSessionBytes) break;
-      unawaited(_fetchSegmentBytes(session, nextIdx, storeInCache: true));
+      unawaited(
+        _fetchSegmentBytes(session, nextIdx, storeInCache: true).whenComplete(
+          () => _enforceGlobalByteBudget(protectedSessionId: session.id),
+        ),
+      );
     }
   }
 
@@ -823,46 +906,97 @@ class HlsStreamProxy {
     final prefix = session.mp4PrefixBytes;
     final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
 
-    // Si tenemos el prefijo precargado y el rango cabe en memoria -> 0 ms!
+    // Servir desde el prefijo precargado SIN truncar jamás a 3 MiB:
+    // - Si el cliente pidió un rango acotado completamente dentro del prefijo
+    //   (`requestedEnd < prefix.length`), responder al instante en 0 ms.
+    // - Si el rango es abierto (`bytes=0-` o sin `Range`, o excede el prefijo),
+    //   enviar primero el prefijo en RAM y continuar en la MISMA respuesta HTTP
+    //   haciendo streaming desde `prefix.length` hacia arriba, evitando el EOF
+    //   prematuro (`Stream ends prematurely at 3145728`) que corrompía MP4/seeks.
     if (prefix != null && prefix.isNotEmpty) {
       var start = 0;
       int? requestedEnd;
+      var hasValidRange = false;
       if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
         final spec = rangeHeader.substring('bytes='.length).split(',').first;
         final parts = spec.split('-');
-        start = int.tryParse(parts[0].trim()) ?? 0;
-        if (parts.length > 1 && parts[1].trim().isNotEmpty) {
-          requestedEnd = int.tryParse(parts[1].trim());
+        final parsedStart = int.tryParse(parts[0].trim());
+        if (parsedStart != null && parsedStart >= 0) {
+          start = parsedStart;
+          hasValidRange = true;
+          if (parts.length > 1 && parts[1].trim().isNotEmpty) {
+            requestedEnd = int.tryParse(parts[1].trim());
+          }
         }
       }
 
-      if (start < prefix.length) {
-        final totalLen = session.mp4TotalLength;
-        final availableEnd = prefix.length - 1;
-        final end = requestedEnd != null
-            ? (requestedEnd < availableEnd ? requestedEnd : availableEnd)
-            : availableEnd;
+      final totalLen = session.mp4TotalLength;
+      if (start < prefix.length &&
+          requestedEnd != null &&
+          requestedEnd < prefix.length &&
+          requestedEnd >= start) {
+        final slice = Uint8List.sublistView(prefix, start, requestedEnd + 1);
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers
+            .set(HttpHeaders.contentTypeHeader, session.mp4ContentType);
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers
+            .set(HttpHeaders.contentLengthHeader, slice.length);
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$requestedEnd/${totalLen ?? "*"}',
+        );
+        req.response.add(slice);
+        await req.response.close();
+        return;
+      }
 
-        if (end >= start) {
-          final slice = Uint8List.sublistView(prefix, start, end + 1);
-          req.response.statusCode = HttpStatus.partialContent;
-          req.response.headers
-              .set(HttpHeaders.contentTypeHeader, session.mp4ContentType);
-          req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-          req.response.headers
-              .set(HttpHeaders.contentLengthHeader, slice.length);
-          req.response.headers.set(
-            HttpHeaders.contentRangeHeader,
-            'bytes $start-$end/${totalLen ?? "*"}',
-          );
-          req.response.add(slice);
-          await req.response.close();
-          return;
+      if (start < prefix.length &&
+          totalLen != null &&
+          totalLen > prefix.length) {
+        final targetEnd = (requestedEnd != null && requestedEnd < totalLen - 1)
+            ? requestedEnd
+            : (totalLen - 1);
+        if (targetEnd >= prefix.length) {
+          try {
+            final upReq = await _httpClient
+                .getUrl(Uri.parse(session.upstreamMasterUrl))
+                .timeout(_upstreamTimeout);
+            _applyUpstreamHeaders(upReq, session.headers);
+            upReq.headers.set(
+              HttpHeaders.rangeHeader,
+              'bytes=${prefix.length}-$targetEnd',
+            );
+            final upRes = await upReq.close().timeout(_upstreamTimeout);
+            if (upRes.statusCode == HttpStatus.partialContent) {
+              final fullSliceLen = targetEnd - start + 1;
+              req.response.statusCode =
+                  hasValidRange ? HttpStatus.partialContent : HttpStatus.ok;
+              req.response.headers
+                  .set(HttpHeaders.contentTypeHeader, session.mp4ContentType);
+              req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+              req.response.headers
+                  .set(HttpHeaders.contentLengthHeader, fullSliceLen);
+              if (hasValidRange) {
+                req.response.headers.set(
+                  HttpHeaders.contentRangeHeader,
+                  'bytes $start-$targetEnd/$totalLen',
+                );
+              }
+              req.response.add(Uint8List.sublistView(prefix, start));
+              await req.response.addStream(upRes);
+              await req.response.close();
+              return;
+            }
+            unawaited(upRes.drain<void>().catchError((_) {}));
+          } catch (_) {
+            // Si falló la continuación empalmada, caer al proxy directo limpio.
+          }
         }
       }
     }
 
-    // Fuera del prefijo precargado: proxy streaming directo con pool Keep-Alive
+    // Proxy streaming directo con pool Keep-Alive (rango exacto del cliente)
     try {
       final upReq = await _httpClient
           .getUrl(Uri.parse(session.upstreamMasterUrl))
@@ -885,6 +1019,8 @@ class HlsStreamProxy {
       final ar = upRes.headers.value(HttpHeaders.acceptRangesHeader);
       if (ar != null) {
         req.response.headers.set(HttpHeaders.acceptRangesHeader, ar);
+      } else if (upRes.statusCode == HttpStatus.partialContent) {
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       }
       if (upRes.contentLength >= 0) {
         req.response.headers
@@ -1164,8 +1300,9 @@ class HlsStreamProxy {
 
   Future<_RewrittenPlaylist?> _fetchAndRewritePlaylist(
     _ProxySession session,
-    String upstreamUrl,
-  ) async {
+    String upstreamUrl, {
+    int? variantIdx,
+  }) async {
     final uri = Uri.parse(upstreamUrl);
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
@@ -1200,11 +1337,17 @@ class HlsStreamProxy {
 
         final lines = text.split(RegExp(r'\r?\n'));
         final out = StringBuffer();
+        final masterHeaderLines = <String>[];
+        final masterVariantBlocks =
+            <({int plIdx, String? streamInfLine, String localUrl})>[];
         final variantIndices = <int>[];
         final segmentIndices = <int>[];
         var lastLineWasStreamInf = false;
+        String? lastStreamInfLine;
         var lastBandwidth = 0;
+        ({int width, int height})? lastResolution;
         var bestBandwidth = -1;
+        var totalDurationSec = 0.0;
         int? preferredVariantIdx;
         final preferLowBitrate =
             _ewmaBytesPerSec > 0 && _ewmaBytesPerSec < 350 * 1024;
@@ -1217,8 +1360,21 @@ class HlsStreamProxy {
           if (line.startsWith('#')) {
             if (line.startsWith('#EXT-X-STREAM-INF')) {
               lastLineWasStreamInf = true;
+              lastStreamInfLine = line;
               final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
               lastBandwidth = int.tryParse(bwMatch?.group(1) ?? '') ?? 0;
+              final resMatch = RegExp(
+                r'RESOLUTION=(\d+)x(\d+)',
+                caseSensitive: false,
+              ).firstMatch(line);
+              if (resMatch != null) {
+                final w = int.tryParse(resMatch.group(1) ?? '') ?? 0;
+                final h = int.tryParse(resMatch.group(2) ?? '') ?? 0;
+                lastResolution =
+                    (w > 0 && h > 0) ? (width: w, height: h) : null;
+              } else {
+                lastResolution = null;
+              }
               out.writeln(line);
             } else if (line.startsWith('#EXT-X-KEY') ||
                 line.startsWith('#EXT-X-MAP') ||
@@ -1238,8 +1394,16 @@ class HlsStreamProxy {
                 },
               );
               out.writeln(rewrittenTag);
+              masterHeaderLines.add(rewrittenTag);
             } else {
+              if (line.startsWith('#EXTINF:')) {
+                final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(line);
+                if (m != null) {
+                  totalDurationSec += double.tryParse(m.group(1)!) ?? 0.0;
+                }
+              }
               out.writeln(line);
+              masterHeaderLines.add(line);
             }
             continue;
           }
@@ -1253,6 +1417,9 @@ class HlsStreamProxy {
           if (looksLikePlaylist) {
             final plIdx = session.registerSubPlaylist(absUrl);
             variantIndices.add(plIdx);
+            if (lastResolution != null) {
+              session.variantResolutions[plIdx] = lastResolution;
+            }
             if (preferLowBitrate && lastBandwidth > 0) {
               if (lastBandwidth < bestSlowBandwidth) {
                 bestSlowBandwidth = lastBandwidth;
@@ -1262,8 +1429,14 @@ class HlsStreamProxy {
               bestBandwidth = lastBandwidth;
               preferredVariantIdx = plIdx;
             }
-            out.writeln(
-                'http://127.0.0.1:$_port/s/${session.id}/pl/$plIdx.m3u8');
+            final localPlUrl =
+                'http://127.0.0.1:$_port/s/${session.id}/pl/$plIdx.m3u8';
+            out.writeln(localPlUrl);
+            masterVariantBlocks.add((
+              plIdx: plIdx,
+              streamInfLine: lastStreamInfLine,
+              localUrl: localPlUrl,
+            ));
           } else {
             final segIdx = session.registerSegment(absUrl);
             segmentIndices.add(segIdx);
@@ -1271,11 +1444,58 @@ class HlsStreamProxy {
                 'http://127.0.0.1:$_port/s/${session.id}/seg/$segIdx.ts');
           }
           lastLineWasStreamInf = false;
+          lastStreamInfLine = null;
           lastBandwidth = 0;
+          lastResolution = null;
+        }
+
+        if (segmentIndices.isNotEmpty) {
+          final plLen = segmentIndices.length;
+          for (var pos = 0; pos < plLen; pos++) {
+            final segId = segmentIndices[pos];
+            // No sobrescribir origen de variante válida si se re-procesa sin variantIdx
+            if (variantIdx != null || !session.segmentOrigins.containsKey(segId)) {
+              session.segmentOrigins[segId] = (
+                variantIdx: variantIdx,
+                posInPl: pos,
+                playlistLen: plLen,
+                playlistDurationSec: totalDurationSec,
+              );
+            }
+          }
+        }
+
+        // En Android TV (`vo=mediacodec_embed` + `hwdec=mediacodec`, Amlogic
+        // `c2.amlogic.avc.decoder`), exponer múltiples resoluciones en el master
+        // permite a FFmpeg/libmpv alternar 720p <-> 1080p en medio del stream,
+        // lo que dispara el deadlock de `C2BqBuffer` (`Discard frames from
+        // previous generation`). Exponemos ÚNICAMENTE la variante óptima
+        // seleccionada manteniendo todas las variantes hermanas registradas en
+        // `session.subPlaylists` para rescate consistente en `seg#0` o igual
+        // resolución.
+        var finalBody = out.toString();
+        if (variantIdx == null &&
+            session.avoidCrossResolutionSplice &&
+            masterVariantBlocks.length > 1) {
+          final chosenIdx =
+              preferredVariantIdx ?? masterVariantBlocks.first.plIdx;
+          final chosen = masterVariantBlocks.firstWhere(
+            (b) => b.plIdx == chosenIdx,
+            orElse: () => masterVariantBlocks.first,
+          );
+          final lockedOut = StringBuffer();
+          for (final h in masterHeaderLines) {
+            lockedOut.writeln(h);
+          }
+          if (chosen.streamInfLine != null) {
+            lockedOut.writeln(chosen.streamInfLine);
+          }
+          lockedOut.writeln(chosen.localUrl);
+          finalBody = lockedOut.toString();
         }
 
         return _RewrittenPlaylist(
-          rewrittenBody: out.toString(),
+          rewrittenBody: finalBody,
           variantIndices: variantIndices,
           preferredVariantIndex: preferredVariantIdx,
           segmentIndices: segmentIndices,
@@ -1300,6 +1520,7 @@ class HlsStreamProxy {
   }) async {
     final existing = session.cachedSegments[segIdx];
     if (existing != null) return existing;
+    if (session.deadSegments.contains(segIdx)) return null;
 
     final inFlight = session.inFlightSegments[segIdx];
     if (inFlight != null) return inFlight;
@@ -1309,44 +1530,97 @@ class HlsStreamProxy {
 
     final future = () async {
       try {
-        for (var attempt = 0; attempt < 2; attempt++) {
-          try {
-            final sw = Stopwatch()..start();
-            final req = await _httpClient
-                .getUrl(Uri.parse(upstream))
-                .timeout(_connectTimeout);
-            _applyUpstreamHeaders(req, session.headers);
-            final res = await req.close().timeout(_upstreamTimeout);
-            if (res.statusCode < 200 || res.statusCode >= 300) {
-              await res.drain<void>().catchError((_) {});
-              if (attempt == 0) {
-                await Future<void>.delayed(const Duration(milliseconds: 220));
-              }
-              continue;
-            }
-
-            final raw = await _readAllBytes(res).timeout(_upstreamTimeout);
-            sw.stop();
-            if (raw.isEmpty) continue;
-            _recordThroughput(raw.length, sw.elapsedMilliseconds);
-            StreamHostHealth.instance.recordThroughput(
-              upstream,
-              bytes: raw.length,
-              elapsedMs: sw.elapsedMilliseconds,
+        // 0) Si esta variante ya fue fijada a una variante hermana sana al
+        //    arrancar (p. ej. seg#0 estaba hueco en 720p y se rescató en 1080p),
+        //    servir todos los segmentos desde esa misma variante para mantener
+        //    resolución 100 % constante y evitar reconfiguraciones de MediaCodec.
+        final origin = session.segmentOrigins[segIdx];
+        final pinnedAlt = (origin != null && origin.variantIdx != null)
+            ? session.pinnedVariantOverrides[origin.variantIdx!]
+            : null;
+        if (pinnedAlt != null && origin != null) {
+          final altUrls = await _loadSiblingVariantUrls(session, pinnedAlt);
+          if (altUrls != null && origin.posInPl < altUrls.length) {
+            final pinnedBytes = await _fetchValidRawSegment(
+              altUrls[origin.posInPl],
+              session.headers,
+              maxAttempts: 3,
+              recordHealth: true,
             );
-
-            final clean = stripDisguisedHeader(raw);
-            if (storeInCache) {
-              session.putCachedSegment(segIdx, clean);
-            }
-            return clean;
-          } catch (_) {
-            StreamHostHealth.instance.recordStallOrTimeout(upstream);
-            if (attempt == 0) {
-              await Future<void>.delayed(const Duration(milliseconds: 220));
+            if (pinnedBytes != null) {
+              if (storeInCache) {
+                session.putCachedSegment(segIdx, pinnedBytes);
+              }
+              return pinnedBytes;
             }
           }
+          // En Smart TV (pos > 0) no caer de vuelta a la variante vieja de
+          // otra resolución; intentar rescate seguro (misma resolución) y si
+          // no existe, marcar segmento irrecuperable para evitar bucle 502.
+          if (session.avoidCrossResolutionSplice && origin.posInPl > 0) {
+            final rescued = await _rescueBrokenSegment(session, segIdx);
+            if (rescued != null) {
+              if (storeInCache) {
+                session.putCachedSegment(segIdx, rescued);
+              }
+              return rescued;
+            }
+            session.deadSegments.add(segIdx);
+            return null;
+          }
         }
+
+        // 1) Descarga primaria con hasta 3 intentos y detección estricta de
+        //    segmentos huecos (p. ej. PNG vacío de 70 B de TikTok CDN).
+        final primary = await _fetchValidRawSegment(
+          upstream,
+          session.headers,
+          maxAttempts: 3,
+          recordHealth: true,
+        );
+        if (primary != null) {
+          // Si mientras descargábamos este segmento en paralelo (`lookahead`)
+          // `seg#0` fijó otra variante hermana, descartar el bloque de la
+          // variante vieja para no mezclar resoluciones.
+          if (origin != null &&
+              origin.variantIdx != null &&
+              session.pinnedVariantOverrides.containsKey(origin.variantIdx!)) {
+            final newlyPinned =
+                session.pinnedVariantOverrides[origin.variantIdx!]!;
+            final altUrls = await _loadSiblingVariantUrls(session, newlyPinned);
+            if (altUrls != null && origin.posInPl < altUrls.length) {
+              final pinnedBytes = await _fetchValidRawSegment(
+                altUrls[origin.posInPl],
+                session.headers,
+                maxAttempts: 3,
+                recordHealth: true,
+              );
+              if (pinnedBytes != null) {
+                if (storeInCache) {
+                  session.putCachedSegment(segIdx, pinnedBytes);
+                }
+                return pinnedBytes;
+              }
+            }
+          }
+          if (storeInCache) {
+            session.putCachedSegment(segIdx, primary);
+          }
+          return primary;
+        }
+
+        // 2) Auto-reparación al vuelo (cero saltos de 10-20s): si el CDN
+        //    devolvió 404 o un PNG hueco de 70 B, rescatar el mismo índice
+        //    de segmento desde una variante hermana (480p/720p/1080p) o desde
+        //    un servidor espejo del mismo episodio e idioma.
+        final rescued = await _rescueBrokenSegment(session, segIdx);
+        if (rescued != null) {
+          if (storeInCache) {
+            session.putCachedSegment(segIdx, rescued);
+          }
+          return rescued;
+        }
+        session.deadSegments.add(segIdx);
         return null;
       } finally {
         session.inFlightSegments.remove(segIdx);
@@ -1355,6 +1629,400 @@ class HlsStreamProxy {
 
     session.inFlightSegments[segIdx] = future;
     return future;
+  }
+
+  Future<Uint8List?> _fetchValidRawSegment(
+    String upstreamUrl,
+    Map<String, String> headers, {
+    int maxAttempts = 2,
+    bool recordHealth = false,
+  }) async {
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        final sw = Stopwatch()..start();
+        final req = await _httpClient
+            .getUrl(Uri.parse(upstreamUrl))
+            .timeout(_connectTimeout);
+        _applyUpstreamHeaders(req, headers);
+        if (attempt > 0) {
+          req.headers.set('Cache-Control', 'no-cache');
+        }
+        final res = await req.close().timeout(_upstreamTimeout);
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          await res.drain<void>().catchError((_) {});
+          if (attempt + 1 < maxAttempts) {
+            await Future<void>.delayed(
+              Duration(milliseconds: attempt == 0 ? 220 : 550),
+            );
+          }
+          continue;
+        }
+
+        final raw = await _readAllBytes(res).timeout(_upstreamTimeout);
+        sw.stop();
+        if (raw.isEmpty) continue;
+
+        final clean = validateAndStripSegment(raw);
+        if (clean == null) {
+          // Segmento hueco/corrupto (p. ej. PNG de 70 B sin MPEG-TS): jamás
+          // entregarlo a libmpv ni cachearlo.
+          debugPrint(
+            '[HlsStreamProxy] Segmento hueco/corrupto (${raw.length} B, '
+            'intento ${attempt + 1}/$maxAttempts): $upstreamUrl',
+          );
+          if (attempt + 1 < maxAttempts) {
+            await Future<void>.delayed(
+              Duration(milliseconds: attempt == 0 ? 120 : 240),
+            );
+          }
+          continue;
+        }
+
+        if (recordHealth) {
+          _recordThroughput(raw.length, sw.elapsedMilliseconds);
+          StreamHostHealth.instance.recordThroughput(
+            upstreamUrl,
+            bytes: raw.length,
+            elapsedMs: sw.elapsedMilliseconds,
+          );
+        }
+        return clean;
+      } catch (_) {
+        if (recordHealth) {
+          StreamHostHealth.instance.recordStallOrTimeout(upstreamUrl);
+        }
+        if (attempt + 1 < maxAttempts) {
+          await Future<void>.delayed(
+            Duration(milliseconds: attempt == 0 ? 220 : 550),
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  static bool _isSameResolution(
+    ({int width, int height})? a,
+    ({int width, int height})? b,
+  ) {
+    if (a == null || b == null) return false;
+    return a.width == b.width && a.height == b.height;
+  }
+
+  /// Rescata un segmento faltante (404) o hueco (PNG de 70 B) probando:
+  /// 1. Variantes hermanas del mismo `master.m3u8` (idéntica línea de tiempo PTS).
+  ///    - Si el fallo ocurre en `seg#0` (`posInPl == 0`), fija toda la sesión a
+  ///      la variante hermana sana para no mezclar resoluciones al iniciar.
+  ///    - En Smart TV (`avoidCrossResolutionSplice == true`, `mediacodec_embed`
+  ///      en Amlogic) jamás empalma en medio del video una resolución distinta
+  ///      (p. ej. 1080p dentro de 720p), porque provoca `Discard frames from
+  ///      previous generation` y deadlock permanente de `C2BqBuffer`.
+  /// 2. Servidores espejo HLS del mismo episodio/idioma con igual conteo de
+  ///    segmentos y duración alineada (±4 s), priorizando misma resolución.
+  Future<Uint8List?> _rescueBrokenSegment(
+    _ProxySession session,
+    int segIdx,
+  ) async {
+    final origin = session.segmentOrigins[segIdx];
+    if (origin == null) return null;
+
+    final effectiveVarIdx = origin.variantIdx != null
+        ? (session.pinnedVariantOverrides[origin.variantIdx!] ??
+            origin.variantIdx!)
+        : null;
+    final origRes = effectiveVarIdx != null
+        ? session.variantResolutions[effectiveVarIdx]
+        : null;
+    final strictSameResMidStream =
+        session.avoidCrossResolutionSplice && origin.posInPl > 0;
+
+    Future<Uint8List?> trySiblings({required bool sameResOnly}) async {
+      if (session.subPlaylists.length <= 1) return null;
+      final siblingKeys = session.subPlaylists.keys
+          .where((k) => k != effectiveVarIdx && k != origin.variantIdx)
+          .toList()
+        ..sort((a, b) => b.compareTo(a)); // preferir mayor calidad primero
+      for (final altVarIdx in siblingKeys) {
+        final altRes = session.variantResolutions[altVarIdx];
+        final matchesRes = _isSameResolution(origRes, altRes);
+        if (sameResOnly && !matchesRes) continue;
+        if (!sameResOnly && matchesRes) continue;
+        final altUrls = await _loadSiblingVariantUrls(session, altVarIdx);
+        if (altUrls == null || altUrls.isEmpty) continue;
+        if ((altUrls.length - origin.playlistLen).abs() > 1) continue;
+        if (origin.posInPl >= altUrls.length) continue;
+        final rescued = await _fetchValidRawSegment(
+          altUrls[origin.posInPl],
+          session.headers,
+          maxAttempts: 2,
+          recordHealth: false,
+        );
+        if (rescued != null) {
+          if (origin.posInPl == 0 && origin.variantIdx != null) {
+            final oldVarIdx = origin.variantIdx!;
+            session.pinnedVariantOverrides[oldVarIdx] = altVarIdx;
+            // Purgar cualquier segmento adelantado (`lookahead`) de la variante
+            // vieja ya guardado en caché antes de que `seg#0` terminara.
+            final staleKeys = session.cachedSegments.keys
+                .where((k) =>
+                    k != segIdx &&
+                    session.segmentOrigins[k]?.variantIdx == oldVarIdx)
+                .toList();
+            for (final k in staleKeys) {
+              session.removeCachedSegment(k);
+            }
+          }
+          debugPrint(
+            '[HlsStreamProxy] Auto-reparado seg#$segIdx (pos ${origin.posInPl}) '
+            'desde variante hermana #$altVarIdx (${rescued.length} B)'
+            '${origin.posInPl == 0 ? ' [variante fijada]' : ''}',
+          );
+          return rescued;
+        }
+      }
+      return null;
+    }
+
+    Future<Uint8List?> tryMirrors({required bool sameResOnly}) async {
+      for (var mIdx = 0; mIdx < session.fallbackMirrors.length; mIdx++) {
+        final mirror = session.fallbackMirrors[mIdx];
+        final mirrorPl = await _loadMirrorPlaylist(session, mIdx, mirror);
+        if (mirrorPl == null || mirrorPl.urls.isEmpty) continue;
+        final countAligned =
+            (mirrorPl.urls.length - origin.playlistLen).abs() <= 1;
+        final durationAligned = origin.playlistDurationSec <= 0 ||
+            mirrorPl.totalDurationSec <= 0 ||
+            (mirrorPl.totalDurationSec - origin.playlistDurationSec).abs() <=
+                4.0;
+        if (!countAligned || !durationAligned) continue;
+        if (origin.posInPl >= mirrorPl.urls.length) continue;
+
+        for (final candidate in mirrorPl.variants) {
+          if (origin.posInPl >= candidate.urls.length) continue;
+          final candRes = (candidate.width > 0 && candidate.height > 0)
+              ? (width: candidate.width, height: candidate.height)
+              : null;
+          final matchesRes = origRes == null ||
+              candRes == null ||
+              _isSameResolution(origRes, candRes);
+          if (sameResOnly && !matchesRes) continue;
+          if (!sameResOnly && matchesRes) continue;
+          final rescued = await _fetchValidRawSegment(
+            candidate.urls[origin.posInPl],
+            mirror.headers,
+            maxAttempts: 2,
+            recordHealth: false,
+          );
+          if (rescued != null) {
+            debugPrint(
+              '[HlsStreamProxy] Auto-reparado seg#$segIdx (pos ${origin.posInPl}) '
+              'desde servidor espejo #$mIdx (${rescued.length} B)',
+            );
+            return rescued;
+          }
+        }
+      }
+      return null;
+    }
+
+    // Capa 1: variantes hermanas de la MISMA resolución (cero reconfiguración).
+    final sameResSibling = await trySiblings(sameResOnly: true);
+    if (sameResSibling != null) return sameResSibling;
+
+    // Capa 2: en Smart TV a mitad de reproducción (pos > 0), priorizar espejos
+    // de la MISMA resolución y jamás inyectar una resolución distinta que
+    // bloquee el decodificador hardware Amlogic `c2.amlogic.avc.decoder`.
+    if (strictSameResMidStream) {
+      final sameResMirror = await tryMirrors(sameResOnly: true);
+      if (sameResMirror != null) return sameResMirror;
+      debugPrint(
+        '[HlsStreamProxy] Omitiendo empalme de resolución distinta en TV para '
+        'seg#$segIdx (pos ${origin.posInPl}) para evitar bloqueo de MediaCodec',
+      );
+      return null;
+    }
+
+    // Capa 3 (móvil o arranque `pos == 0`): variante hermana de otra resolución
+    // (en `pos == 0` fija toda la variante para mantener resolución uniforme).
+    final anySibling = await trySiblings(sameResOnly: false);
+    if (anySibling != null) return anySibling;
+
+    // Capa 4: servidores espejo (primero igual resolución, luego cualquiera).
+    final sameResMirror = await tryMirrors(sameResOnly: true);
+    if (sameResMirror != null) return sameResMirror;
+    return tryMirrors(sameResOnly: false);
+  }
+
+  Future<List<String>?> _loadSiblingVariantUrls(
+    _ProxySession session,
+    int variantIdx,
+  ) {
+    final cached = session.siblingVariantUrls[variantIdx];
+    if (cached != null) return Future<List<String>?>.value(cached);
+    final inFlight = session.siblingVariantLoaders[variantIdx];
+    if (inFlight != null) return inFlight;
+
+    final upstream = session.subPlaylists[variantIdx];
+    if (upstream == null) return Future<List<String>?>.value(null);
+
+    final fut = () async {
+      try {
+        final parsed = await _fetchRawMediaPlaylistUrls(
+          upstream,
+          session.headers,
+        );
+        if (parsed != null && parsed.urls.isNotEmpty) {
+          session.siblingVariantUrls[variantIdx] = parsed.urls;
+          return parsed.urls;
+        }
+        return null;
+      } finally {
+        session.siblingVariantLoaders.remove(variantIdx);
+      }
+    }();
+    session.siblingVariantLoaders[variantIdx] = fut;
+    return fut;
+  }
+
+  Future<_MirrorPlaylistInfo?> _loadMirrorPlaylist(
+    _ProxySession session,
+    int mirrorIdx,
+    HlsMirrorSource mirror,
+  ) {
+    final cached = session.mirrorPlaylists[mirrorIdx];
+    if (cached != null) return Future<_MirrorPlaylistInfo?>.value(cached);
+    final inFlight = session.mirrorLoaders[mirrorIdx];
+    if (inFlight != null) return inFlight;
+
+    final fut = () async {
+      try {
+        final first = await _fetchRawPlaylistText(mirror.url, mirror.headers);
+        if (first == null) return null;
+
+        final variantEntries = <({String url, int width, int height})>[];
+        final directSegs = <String>[];
+        var totalDur = 0.0;
+        var nextIsVariant = false;
+        var nextW = 0;
+        var nextH = 0;
+        for (final rawLine in first.text.split(RegExp(r'\r?\n'))) {
+          final line = rawLine.trim();
+          if (line.isEmpty) continue;
+          if (line.startsWith('#')) {
+            if (line.startsWith('#EXT-X-STREAM-INF')) {
+              nextIsVariant = true;
+              final resMatch = RegExp(
+                r'RESOLUTION=(\d+)x(\d+)',
+                caseSensitive: false,
+              ).firstMatch(line);
+              nextW = int.tryParse(resMatch?.group(1) ?? '') ?? 0;
+              nextH = int.tryParse(resMatch?.group(2) ?? '') ?? 0;
+            } else if (line.startsWith('#EXTINF:')) {
+              final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(line);
+              if (m != null) totalDur += double.tryParse(m.group(1)!) ?? 0.0;
+            }
+            continue;
+          }
+          final abs = first.resolvedBase.resolve(line).toString();
+          if (nextIsVariant ||
+              abs.toLowerCase().contains('.m3u8') ||
+              abs.toLowerCase().contains('index-')) {
+            variantEntries.add((url: abs, width: nextW, height: nextH));
+          } else {
+            directSegs.add(abs);
+          }
+          nextIsVariant = false;
+          nextW = 0;
+          nextH = 0;
+        }
+
+        if (directSegs.isNotEmpty) {
+          final info = _MirrorPlaylistInfo(
+            urls: directSegs,
+            variants: [(urls: directSegs, width: 0, height: 0)],
+            totalDurationSec: totalDur,
+          );
+          session.mirrorPlaylists[mirrorIdx] = info;
+          return info;
+        }
+
+        // Master playlist: cargar variantes ordenadas de mayor a menor calidad
+        final orderedVars = variantEntries.reversed.toList();
+        final variants = <({List<String> urls, int width, int height})>[];
+        var dur = 0.0;
+        for (final v in orderedVars.take(3)) {
+          final sub = await _fetchRawMediaPlaylistUrls(v.url, mirror.headers);
+          if (sub != null && sub.urls.isNotEmpty) {
+            variants.add((urls: sub.urls, width: v.width, height: v.height));
+            if (dur <= 0) dur = sub.totalDurationSec;
+          }
+        }
+        if (variants.isEmpty) return null;
+        final info = _MirrorPlaylistInfo(
+          urls: variants.first.urls,
+          variants: variants,
+          totalDurationSec: dur,
+        );
+        session.mirrorPlaylists[mirrorIdx] = info;
+        return info;
+      } catch (_) {
+        return null;
+      } finally {
+        session.mirrorLoaders.remove(mirrorIdx);
+      }
+    }();
+    session.mirrorLoaders[mirrorIdx] = fut;
+    return fut;
+  }
+
+  Future<({Uri resolvedBase, String text})?> _fetchRawPlaylistText(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    try {
+      final uri = Uri.parse(url);
+      final req = await _httpClient.getUrl(uri).timeout(_connectTimeout);
+      _applyUpstreamHeaders(req, headers);
+      final res = await req.close().timeout(_upstreamTimeout);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        await res.drain<void>().catchError((_) {});
+        return null;
+      }
+      var resolvedBase = uri;
+      for (final r in res.redirects) {
+        resolvedBase = resolvedBase.resolveUri(r.location);
+      }
+      final rawBytes = await _readAllBytes(res).timeout(_upstreamTimeout);
+      final text = utf8.decode(rawBytes, allowMalformed: true);
+      if (!text.contains('#EXTM3U')) return null;
+      return (resolvedBase: resolvedBase, text: text);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<({List<String> urls, double totalDurationSec})?>
+      _fetchRawMediaPlaylistUrls(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    final fetched = await _fetchRawPlaylistText(url, headers);
+    if (fetched == null) return null;
+    final urls = <String>[];
+    var totalDur = 0.0;
+    for (final rawLine in fetched.text.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#')) {
+        if (line.startsWith('#EXTINF:')) {
+          final m = RegExp(r'#EXTINF:([0-9.]+)').firstMatch(line);
+          if (m != null) totalDur += double.tryParse(m.group(1)!) ?? 0.0;
+        }
+        continue;
+      }
+      urls.add(fetched.resolvedBase.resolve(line).toString());
+    }
+    return (urls: urls, totalDurationSec: totalDur);
   }
 
   Future<Uint8List?> _fetchKeyBytes(_ProxySession session, int keyIdx) async {
@@ -1394,9 +2062,16 @@ class HlsStreamProxy {
     });
   }
 
-  Future<Uint8List> _readAllBytes(HttpClientResponse res) async {
+  Future<Uint8List> _readAllBytes(
+    HttpClientResponse res, {
+    int maxBytes = 24 * 1024 * 1024,
+  }) async {
     final builder = BytesBuilder(copy: false);
     await for (final chunk in res) {
+      if (builder.length + chunk.length > maxBytes) {
+        unawaited(res.drain<void>().catchError((_) {}));
+        throw StateError('Upstream response exceeded ${maxBytes ~/ (1024 * 1024)} MiB');
+      }
       builder.add(chunk);
     }
     return builder.takeBytes();
@@ -1413,7 +2088,7 @@ class HlsStreamProxy {
         }
       }
       if (oldestId == null) break;
-      _sessions.remove(oldestId)?.clearCache();
+      _sessions.remove(oldestId)?.release();
     }
   }
 
@@ -1439,6 +2114,30 @@ class HlsStreamProxy {
       s.clearCache();
     }
   }
+}
+
+/// Espejo HLS alternativo del mismo episodio e idioma utilizado para
+/// auto-reparar segmentos faltantes (`404`) o huecos (`PNG 70 B`).
+class HlsMirrorSource {
+  final String url;
+  final Map<String, String> headers;
+
+  const HlsMirrorSource({
+    required this.url,
+    this.headers = const {},
+  });
+}
+
+class _MirrorPlaylistInfo {
+  final List<String> urls;
+  final List<({List<String> urls, int width, int height})> variants;
+  final double totalDurationSec;
+
+  const _MirrorPlaylistInfo({
+    required this.urls,
+    required this.variants,
+    required this.totalDurationSec,
+  });
 }
 
 class ProxyRegistration {
@@ -1527,6 +2226,8 @@ class _ProxySession {
   final String upstreamMasterUrl;
   final Map<String, String> headers;
   final String tag;
+  final List<HlsMirrorSource> fallbackMirrors;
+  final bool avoidCrossResolutionSplice;
   DateTime lastAccessedAt = DateTime.now();
 
   String? rewrittenMaster;
@@ -1534,13 +2235,28 @@ class _ProxySession {
   Future<_RewrittenPlaylist?>? inFlightMaster;
   final Map<int, String> subPlaylists = {};
   final Map<String, int> _subPlaylistToIdx = {};
+  final Map<int, ({int width, int height})> variantResolutions = {};
+  final Map<int, int> pinnedVariantOverrides = {};
   final Map<int, String> rewrittenSubPlaylists = {};
   final Map<int, _RewrittenPlaylist> rewrittenSubPlaylistResults = {};
   final Map<int, Future<_RewrittenPlaylist?>> inFlightSubPlaylists = {};
+  final Map<int, List<String>> siblingVariantUrls = {};
+  final Map<int, Future<List<String>?>> siblingVariantLoaders = {};
+  final Map<int, _MirrorPlaylistInfo> mirrorPlaylists = {};
+  final Map<int, Future<_MirrorPlaylistInfo?>> mirrorLoaders = {};
 
   final Map<int, String> segments = {};
   final Map<String, int> _segmentToIdx = {};
+  final Map<
+      int,
+      ({
+        int? variantIdx,
+        int posInPl,
+        int playlistLen,
+        double playlistDurationSec
+      })> segmentOrigins = {};
   final Map<int, Uint8List> cachedSegments = {};
+  final Set<int> deadSegments = {};
   final Map<int, Future<Uint8List?>> inFlightSegments = {};
   List<int> activeMediaSegmentIndices = [];
 
@@ -1560,7 +2276,11 @@ class _ProxySession {
     required this.upstreamMasterUrl,
     required this.headers,
     required this.tag,
+    this.fallbackMirrors = const [],
+    this.avoidCrossResolutionSplice = false,
   });
+
+  bool released = false;
 
   int get totalCachedBytes => _cachedBytes + (mp4PrefixBytes?.length ?? 0);
 
@@ -1583,6 +2303,7 @@ class _ProxySession {
       });
 
   void putCachedSegment(int idx, Uint8List data) {
+    if (released) return;
     final prev = cachedSegments[idx];
     if (prev != null) _cachedBytes -= prev.length;
     cachedSegments[idx] = data;
@@ -1590,8 +2311,14 @@ class _ProxySession {
   }
 
   void removeCachedSegment(int idx) {
+    if (released) return;
     final prev = cachedSegments.remove(idx);
     if (prev != null) _cachedBytes -= prev.length;
+  }
+
+  void release() {
+    released = true;
+    clearCache();
   }
 
   void clearCache() {

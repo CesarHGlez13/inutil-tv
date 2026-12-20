@@ -515,7 +515,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('Panel de Control'), findsNothing);
-      final mainScroll = find.byType(Scrollable).first;
+      final mainScroll = find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .first;
       await tester.scrollUntilVisible(
         find.text('Respaldar biblioteca en la nube'),
         250,
@@ -541,16 +545,22 @@ void main() {
       await tester.pumpAndSettle();
       // La lista de la pantalla creció (v3.3.x): las filas se construyen al
       // hacer scroll, igual que en SettingsScreen.
-      final aboutScroll = find.byType(Scrollable).first;
+      final aboutScroll = find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .first;
       await tester.scrollUntilVisible(
         find.byKey(const ValueKey('about-wrapped')),
-        250,
+        120,
+        maxScrolls: 80,
         scrollable: aboutScroll,
       );
       expect(find.byKey(const ValueKey('about-wrapped')), findsOneWidget);
       await tester.scrollUntilVisible(
         find.byKey(const ValueKey('about-onboarding')),
-        250,
+        120,
+        maxScrolls: 80,
         scrollable: aboutScroll,
       );
       expect(find.byKey(const ValueKey('about-onboarding')), findsOneWidget);

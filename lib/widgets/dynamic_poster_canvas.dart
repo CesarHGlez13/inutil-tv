@@ -221,7 +221,8 @@ class _CanvasPosterPainter extends CustomPainter {
 
     // 3. Curva orgánica de luz (cinta cinematográfica)
     final ribbon = Path()
-      ..moveTo(-size.width * 0.1, size.height * (0.62 + ((seed >> 3) % 16) / 100))
+      ..moveTo(
+          -size.width * 0.1, size.height * (0.62 + ((seed >> 3) % 16) / 100))
       ..cubicTo(
         size.width * 0.32,
         size.height * (0.28 + ((seed >> 9) % 18) / 100),

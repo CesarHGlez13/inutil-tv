@@ -181,6 +181,8 @@ class TvTasteProfileService extends ChangeNotifier {
   final List<TvTasteEvent> _events = [];
   final Map<String, int> _completedIds = {};
   final Map<String, int> _abandonedIds = {};
+  final Set<String> _likedIds = {};
+  final Set<String> _dislikedIds = {};
   final List<String> _recentSearches = [];
   final Map<String, List<String>> _enrichedGenres = {};
   final Map<String, int> _recentImpressions = {};
@@ -193,6 +195,16 @@ class TvTasteProfileService extends ChangeNotifier {
   List<TvTasteEvent> get events => List.unmodifiable(_events);
   List<String> get recentSearches => List.unmodifiable(_recentSearches);
   Set<String> get completedIds => Set.unmodifiable(_completedIds.keys);
+
+  /// Devuelve `1` si el usuario marcó «Me gusta», `-1` si «No es para mí», `0` si neutro.
+  int feedbackFor(String itemId) {
+    if (_likedIds.contains(itemId)) return 1;
+    if (_dislikedIds.contains(itemId)) return -1;
+    return 0;
+  }
+
+  bool isLiked(String itemId) => _likedIds.contains(itemId);
+  bool isDisliked(String itemId) => _dislikedIds.contains(itemId);
 
   /// Carga el perfil desde disco y, si el usuario ya tenía historial/Mi Lista
   /// antes de esta actualización, realiza un bootstrap suave sin perder nada.
@@ -249,8 +261,7 @@ class TvTasteProfileService extends ChangeNotifier {
         : (completed ? 1.0 : 0.0);
 
     // Determinar tipo de evento según tasa de finalización vs abandono rápido
-    final bool isCompleted =
-        completed || (durationSec > 60 && ratio >= 0.80);
+    final bool isCompleted = completed || (durationSec > 60 && ratio >= 0.80);
     final bool isQuickAbandon = !isCompleted &&
         durationSec >= 600 && // al menos 10 min de duración real
         watchedSec >= 20 &&
@@ -269,9 +280,8 @@ class TvTasteProfileService extends ChangeNotifier {
       _rememberEnrichedGenres(item.id, genres);
     }
 
-    final normAudio = normalizeAudioLang(audioLang.isNotEmpty
-        ? audioLang
-        : '${item.genre} ${item.quality}');
+    final normAudio = normalizeAudioLang(
+        audioLang.isNotEmpty ? audioLang : '${item.genre} ${item.quality}');
 
     final event = TvTasteEvent(
       type: eventType,
@@ -310,7 +320,8 @@ class TvTasteProfileService extends ChangeNotifier {
   }
 
   /// Registra una preferencia explícita de idioma/audio al cambiar servidor.
-  Future<void> recordAudioChoice(String label, {VodItem? item, DateTime? now}) async {
+  Future<void> recordAudioChoice(String label,
+      {VodItem? item, DateTime? now}) async {
     await load();
     final norm = normalizeAudioLang(label);
     if (norm.isEmpty) return;
@@ -359,6 +370,65 @@ class TvTasteProfileService extends ChangeNotifier {
     _cachedSummary = null;
     notifyListeners();
     _schedulePersist(triggerBackup: true);
+  }
+
+  /// Registra valoración explícita estilo Netflix/Crunchyroll:
+  /// `liked == true` (👍 Me gusta) o `liked == false` (👎 No es para mí).
+  /// Pulsar de nuevo la misma opción vuelve a neutro (`0`).
+  Future<int> toggleExplicitFeedback(
+    VodItem item, {
+    required bool liked,
+    DateTime? now,
+  }) async {
+    await load();
+    if (item.id.isEmpty) return 0;
+    final ts = now ?? DateTime.now();
+    final genres = resolveGenresForItem(item);
+    if (genres.isNotEmpty) _rememberEnrichedGenres(item.id, genres);
+
+    int nextState;
+    if (liked) {
+      if (_likedIds.remove(item.id)) {
+        nextState = 0;
+      } else {
+        _likedIds.add(item.id);
+        _dislikedIds.remove(item.id);
+        _abandonedIds.remove(item.id);
+        nextState = 1;
+        _appendEvent(TvTasteEvent(
+          type: 'my_list_add',
+          itemId: item.id,
+          title: item.title,
+          format: formatOf(item),
+          genres: genres,
+          audioLang: normalizeAudioLang('${item.genre} ${item.quality}'),
+          hour: ts.hour,
+          timestampMs: ts.millisecondsSinceEpoch,
+        ));
+      }
+    } else {
+      if (_dislikedIds.remove(item.id)) {
+        nextState = 0;
+      } else {
+        _dislikedIds.add(item.id);
+        _likedIds.remove(item.id);
+        nextState = -1;
+        _appendEvent(TvTasteEvent(
+          type: 'play_abandoned',
+          itemId: item.id,
+          title: item.title,
+          format: formatOf(item),
+          genres: genres,
+          audioLang: normalizeAudioLang('${item.genre} ${item.quality}'),
+          hour: ts.hour,
+          timestampMs: ts.millisecondsSinceEpoch,
+        ));
+      }
+    }
+    _cachedSummary = null;
+    notifyListeners();
+    _schedulePersist(triggerBackup: true);
+    return nextState;
   }
 
   /// Registra una búsqueda realizada por el usuario (con los géneros de los
@@ -729,6 +799,11 @@ class TvTasteProfileService extends ChangeNotifier {
     if (isRecentlyAbandoned(item, now: now)) {
       score -= 7.5;
     }
+    if (_likedIds.contains(item.id)) {
+      score += 2.8;
+    } else if (_dislikedIds.contains(item.id)) {
+      score -= 14.0;
+    }
     if (applyImpressionPenalty) {
       final lastShown = _recentImpressions[item.id];
       if (lastShown != null) {
@@ -786,6 +861,8 @@ class TvTasteProfileService extends ChangeNotifier {
         'events': _events.map((e) => e.toJson()).toList(),
         'completedIds': _completedIds,
         'abandonedIds': _abandonedIds,
+        if (_likedIds.isNotEmpty) 'likedIds': _likedIds.toList(),
+        if (_dislikedIds.isNotEmpty) 'dislikedIds': _dislikedIds.toList(),
         'recentSearches': _recentSearches,
         'enrichedGenres': _enrichedGenres,
         'recentImpressions': _recentImpressions,
@@ -893,7 +970,8 @@ class TvTasteProfileService extends ChangeNotifier {
   }) {
     if (text.isEmpty) return;
 
-    void check(String canonical, List<String> strong, [List<String> soft = const []]) {
+    void check(String canonical, List<String> strong,
+        [List<String> soft = const []]) {
       for (final kw in strong) {
         if (text.contains(kw)) {
           out.add(canonical);
@@ -910,21 +988,98 @@ class TvTasteProfileService extends ChangeNotifier {
       }
     }
 
-    check('accion', ['accion', 'action', 'superhero', 'artes marciales', 'combate', 'mercenari'], ['pelea']);
-    check('ciencia_ficcion', ['ciencia ficcion', 'sci-fi', 'scifi', 'science fiction', 'espacial', 'extraterrestre', 'futurista', 'distopi', 'cyberpunk', 'robot', 'galaxia']);
-    check('terror', ['terror', 'horror', 'zombi', 'vampiro', 'demonio', 'exorcism', 'sobrenatural', 'asesino serial', 'maldicion', 'fantasma']);
-    check('comedia', ['comedia', 'comedy', 'sitcom', 'humor', 'divertid', 'parodia']);
+    check('accion', [
+      'accion',
+      'action',
+      'superhero',
+      'artes marciales',
+      'combate',
+      'mercenari'
+    ], [
+      'pelea'
+    ]);
+    check('ciencia_ficcion', [
+      'ciencia ficcion',
+      'sci-fi',
+      'scifi',
+      'science fiction',
+      'espacial',
+      'extraterrestre',
+      'futurista',
+      'distopi',
+      'cyberpunk',
+      'robot',
+      'galaxia'
+    ]);
+    check('terror', [
+      'terror',
+      'horror',
+      'zombi',
+      'vampiro',
+      'demonio',
+      'exorcism',
+      'sobrenatural',
+      'asesino serial',
+      'maldicion',
+      'fantasma'
+    ]);
+    check('comedia',
+        ['comedia', 'comedy', 'sitcom', 'humor', 'divertid', 'parodia']);
     check('drama', ['drama', 'melodrama', 'tragedia']);
-    check('suspenso', ['suspenso', 'suspense', 'thriller', 'psicologic', 'secuestro', 'conspiracion']);
-    check('animacion', ['animacion', 'animation', 'animada', 'caricatura', 'pixar', 'dreamworks']);
-    check('fantasia', ['fantasia', 'fantasy', 'magia', 'hechic', 'dragon', 'reino', 'isekai', 'shonen', 'mitologi']);
-    check('crimen', ['crimen', 'crime', 'policial', 'narco', 'mafia', 'detective', 'cartel', 'robo', 'heist', 'asesinato']);
-    check('aventura', ['aventura', 'adventure', 'expedicion', 'tesoro', 'viaje epico', 'supervivencia']);
+    check('suspenso', [
+      'suspenso',
+      'suspense',
+      'thriller',
+      'psicologic',
+      'secuestro',
+      'conspiracion'
+    ]);
+    check('animacion', [
+      'animacion',
+      'animation',
+      'animada',
+      'caricatura',
+      'pixar',
+      'dreamworks'
+    ]);
+    check('fantasia', [
+      'fantasia',
+      'fantasy',
+      'magia',
+      'hechic',
+      'dragon',
+      'reino',
+      'isekai',
+      'shonen',
+      'mitologi'
+    ]);
+    check('crimen', [
+      'crimen',
+      'crime',
+      'policial',
+      'narco',
+      'mafia',
+      'detective',
+      'cartel',
+      'robo',
+      'heist',
+      'asesinato'
+    ]);
+    check('aventura', [
+      'aventura',
+      'adventure',
+      'expedicion',
+      'tesoro',
+      'viaje epico',
+      'supervivencia'
+    ]);
     check('romance', ['romance', 'romantic', 'historia de amor', 'enamora']);
     check('familia', ['familia', 'family', 'infantil', 'ninos', 'familiar']);
     check('documental', ['documental', 'documentary', 'biografic']);
-    check('misterio', ['misterio', 'mystery', 'enigma', 'desaparicion', 'investigacion']);
-    check('belica', ['belica', 'guerra', 'war', 'militar', 'soldado', 'ejercito']);
+    check('misterio',
+        ['misterio', 'mystery', 'enigma', 'desaparicion', 'investigacion']);
+    check('belica',
+        ['belica', 'guerra', 'war', 'militar', 'soldado', 'ejercito']);
     check('dorama', ['dorama', 'k-drama', 'kdrama', 'corean']);
   }
 
@@ -1043,6 +1198,8 @@ class TvTasteProfileService extends ChangeNotifier {
     _events.clear();
     _completedIds.clear();
     _abandonedIds.clear();
+    _likedIds.clear();
+    _dislikedIds.clear();
     _recentSearches.clear();
     _enrichedGenres.clear();
     _recentImpressions.clear();
@@ -1057,7 +1214,8 @@ class TvTasteProfileService extends ChangeNotifier {
 
     // 1. Eventos deduplicados por (tipo, id, minuto)
     final seen = <String>{
-      for (final e in _events) '${e.type}|${e.itemId}|${e.timestampMs ~/ 60000}',
+      for (final e in _events)
+        '${e.type}|${e.itemId}|${e.timestampMs ~/ 60000}',
     };
     final rawEvents = map['events'];
     if (rawEvents is List) {
@@ -1091,6 +1249,18 @@ class TvTasteProfileService extends ChangeNotifier {
 
     mergeTsMap(_completedIds, map['completedIds'], _maxCompleted);
     mergeTsMap(_abandonedIds, map['abandonedIds'], _maxAbandoned);
+    if (map['likedIds'] is List) {
+      for (final x in map['likedIds'] as List) {
+        final s = x.toString();
+        if (s.isNotEmpty) _likedIds.add(s);
+      }
+    }
+    if (map['dislikedIds'] is List) {
+      for (final x in map['dislikedIds'] as List) {
+        final s = x.toString();
+        if (s.isNotEmpty) _dislikedIds.add(s);
+      }
+    }
 
     // 3. Búsquedas recientes
     final rawSearches = map['recentSearches'];
@@ -1113,7 +1283,8 @@ class TvTasteProfileService extends ChangeNotifier {
       rawEnriched.forEach((k, v) {
         if (v is List) {
           final id = k.toString();
-          final list = v.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+          final list =
+              v.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
           if (id.isNotEmpty && list.isNotEmpty) {
             final existing = _enrichedGenres[id] ?? const <String>[];
             _enrichedGenres[id] = {...existing, ...list}.toList();

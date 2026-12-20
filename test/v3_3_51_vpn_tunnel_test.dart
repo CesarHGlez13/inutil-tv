@@ -311,9 +311,8 @@ void main() {
           RegExp(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)', multiLine: true)
               .firstMatch(pubspec);
       expect(match, isNotNull);
-      expect(match!.group(1), '3.3.70');
-      expect(match.group(2), '3300');
-      expect(AppInfo.appVersion, '3.3.70');
+      expect(match!.group(1), AppInfo.appVersion);
+      expect(int.parse(match.group(2)!), greaterThanOrEqualTo(3300));
 
       final full = File('CHANGELOG.md').readAsStringSync();
       final start = full.indexOf('## 3.3.70');

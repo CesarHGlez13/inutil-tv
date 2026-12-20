@@ -128,6 +128,13 @@ class VodEpisode {
   /// Proveedor de la fuente: 'pelisflix' | 'pluto' | 'jkanime' | 'xuper'.
   final String provider;
 
+  /// Slug/proveedor secundario preservado al superponer doblaje (p. ej.
+  /// `jujutsu-kaisen-2nd-season/1` de JKAnime cuando el episodio primario es
+  /// `serieskao`), permitiendo cambiar entre Español Latino y Original (Sub)
+  /// sin perder la temporada exacta.
+  final String secondarySlug;
+  final String secondaryProvider;
+
   const VodEpisode({
     required this.id,
     required this.title,
@@ -139,9 +146,143 @@ class VodEpisode {
     this.sources = const [],
     this.slug = '',
     this.provider = '',
+    this.secondarySlug = '',
+    this.secondaryProvider = '',
   });
 
   String get primaryUrl => sources.isEmpty ? '' : sources.first.url;
+
+  /// Limpia títulos sucios/redundantes de scrapers:
+  /// - Duplicados de SeriesKao (`"Episodio 23Episodio 23"` -> `"Episodio 23"`).
+  /// - Prefijos repetitivos de JKAnime (`"Black Clover 2nd Season - 11"` o
+  ///   `"One Piece 1"` -> `"Episodio 11"` / `"Episodio 1"`).
+  /// Conserva intactos títulos descriptivos reales (`"Asta y Yuno"`,
+  /// `"Comienza la guerra"`, `"Ryomen Sukuna"`).
+  static String sanitizeEpisodeTitle(String raw, int episodeNumber) {
+    var t = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (t.isEmpty) return 'Episodio $episodeNumber';
+
+    // 1. Mitad exactamente duplicada de scraper ("Episodio 23Episodio 23",
+    //    "Capitulo 5Capitulo 5") — exigir >= 7 chars por mitad o prefijo de
+    //    episodio para no recortar nombres propios como "Maomao".
+    if (t.length >= 14 && t.length.isEven) {
+      final half = t.length ~/ 2;
+      if (t.substring(0, half).toLowerCase() ==
+          t.substring(half).toLowerCase()) {
+        t = t.substring(0, half).trim();
+      }
+    }
+    // También duplicado separado por espacio ("Episodio 23 Episodio 23")
+    final dupEp = RegExp(
+      r'^(?:episodio|cap[ií]tulo|ep\.?)\s*(\d+)\s+(?:episodio|cap[ií]tulo|ep\.?)\s*\1$',
+      caseSensitive: false,
+    ).firstMatch(t);
+    if (dupEp != null) {
+      return 'Episodio ${dupEp.group(1)}';
+    }
+
+    // 2. Patrón genérico de JKAnime: "<Nombre del anime> - <N>" o "<Nombre> <N>"
+    final jkDash = RegExp(
+      r'^.+\s*[-–—]\s*0*' + '$episodeNumber' + r'\s*$',
+    );
+    if (jkDash.hasMatch(t)) {
+      return 'Episodio $episodeNumber';
+    }
+    final jkBareNum = RegExp(
+      r'^(?!episodio\b|cap[ií]tulo\b|parte\b).+\s+0*' +
+          '$episodeNumber' +
+          r'\s*$',
+      caseSensitive: false,
+    );
+    // Solo si termina en el número exacto del episodio tras el título del show
+    // (ej. "One Piece 1", "Black Clover (TV) 12"), no títulos como "Parte 2".
+    if (jkBareNum.hasMatch(t) &&
+        !RegExp(
+                r'\b(parte|act|acto|fase|round|nivel)\s+' +
+                    '$episodeNumber' +
+                    r'$',
+                caseSensitive: false)
+            .hasMatch(t)) {
+      return 'Episodio $episodeNumber';
+    }
+
+    return t.isEmpty ? 'Episodio $episodeNumber' : t;
+  }
+
+  /// Parsea estrictamente un entero desde int/num/String rechazando decimales
+  /// como `"12.5"` (especiales/recaps) para que jamás colapsen al episodio 1.
+  static int? parseStrictInt(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is double) {
+      if (!value.isFinite || value != value.truncateToDouble()) return null;
+      return value.toInt();
+    }
+    final s = value.toString().trim();
+    if (s.isEmpty) return null;
+    if (!RegExp(r'^-?\d+$').hasMatch(s)) return null;
+    return int.tryParse(s);
+  }
+
+  static bool _isGenericTitle(String title) {
+    final t = title.trim().toLowerCase();
+    if (t.isEmpty) return true;
+    return RegExp(r'^(?:episodio|cap[ií]tulo|ep\.?)\s*\d+$').hasMatch(t);
+  }
+
+  /// Normaliza, deduplica (conservando la metadata más rica por `T#E`) y ordena
+  /// estrictamente ascendente por `(seasonNumber, episodeNumber)`.
+  static List<VodEpisode> normalizeList(Iterable<VodEpisode> raw) {
+    final items = raw.toList();
+    if (items.isEmpty) return const [];
+    final hasPositiveSeason = items.any((e) => e.seasonNumber > 0);
+    final hasPositiveEp = items.any((e) => e.episodeNumber > 0);
+
+    final byKey = <String, VodEpisode>{};
+    for (final ep in items) {
+      if (hasPositiveSeason && ep.seasonNumber <= 0) continue;
+      if (hasPositiveEp && ep.episodeNumber <= 0) continue;
+      final key = '${ep.seasonNumber}#${ep.episodeNumber}';
+      final prev = byKey[key];
+      if (prev == null) {
+        byKey[key] = ep;
+      } else {
+        final prevTitle = prev.displayTitle;
+        final curTitle = ep.displayTitle;
+        final bestTitle = !_isGenericTitle(prevTitle)
+            ? prev.title
+            : (!_isGenericTitle(curTitle) ? ep.title : prev.title);
+        byKey[key] = VodEpisode(
+          id: prev.id.isNotEmpty ? prev.id : ep.id,
+          title: bestTitle,
+          episodeNumber: prev.episodeNumber,
+          seasonNumber: prev.seasonNumber,
+          overview: prev.overview.isNotEmpty ? prev.overview : ep.overview,
+          duration: prev.duration.isNotEmpty ? prev.duration : ep.duration,
+          thumbnail: prev.thumbnail.isNotEmpty ? prev.thumbnail : ep.thumbnail,
+          sources: prev.sources.isNotEmpty ? prev.sources : ep.sources,
+          slug: prev.slug.isNotEmpty ? prev.slug : ep.slug,
+          provider: prev.provider.isNotEmpty ? prev.provider : ep.provider,
+          secondarySlug: prev.secondarySlug.isNotEmpty
+              ? prev.secondarySlug
+              : ep.secondarySlug,
+          secondaryProvider: prev.secondaryProvider.isNotEmpty
+              ? prev.secondaryProvider
+              : ep.secondaryProvider,
+        );
+      }
+    }
+
+    final out = byKey.values.toList()
+      ..sort((a, b) {
+        final s = a.seasonNumber.compareTo(b.seasonNumber);
+        return s != 0 ? s : a.episodeNumber.compareTo(b.episodeNumber);
+      });
+    return out;
+  }
+
+  /// Título listo para pintar en UI (saneado incluso para datos en caché).
+  String get displayTitle => sanitizeEpisodeTitle(title, episodeNumber);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -153,6 +294,9 @@ class VodEpisode {
         'thumbnail': thumbnail,
         'slug': slug,
         'provider': provider,
+        if (secondarySlug.isNotEmpty) 'secondarySlug': secondarySlug,
+        if (secondaryProvider.isNotEmpty)
+          'secondaryProvider': secondaryProvider,
         'sources': sources.map((s) => s.toJson()).toList(),
       };
 
@@ -166,6 +310,8 @@ class VodEpisode {
         thumbnail: j['thumbnail'] as String? ?? '',
         slug: j['slug'] as String? ?? '',
         provider: j['provider'] as String? ?? '',
+        secondarySlug: j['secondarySlug'] as String? ?? '',
+        secondaryProvider: j['secondaryProvider'] as String? ?? '',
         sources: (j['sources'] as List?)
                 ?.map((s) => StreamSource.fromJson(s as Map<String, dynamic>))
                 .toList() ??
@@ -252,6 +398,17 @@ class VodItem {
   /// Resuelto vía [TitleLogoService] sobre TMDB o Fanart.tv.
   final String titleLogo;
 
+  /// `true` cuando el anime/serie está actualmente en emisión (ej. temporada
+  /// semanal activa en JKAnime / proveedor oficial).
+  final bool isAiring;
+
+  /// Calificación de contenido de la base de datos (TMDB `adult` + géneros del
+  /// proveedor) resuelta en la ficha. `null` = aún desconocida; `true` = apta
+  /// para el Perfil Niños; `false` = para adultos. El filtro fail-closed de
+  /// [ProfileService] la prioriza sobre las etiquetas de catálogo cuando está
+  /// disponible, para que el catálogo infantil no quede vacío.
+  final bool? kidsAllowed;
+
   const VodItem({
     required this.id,
     required this.title,
@@ -275,18 +432,67 @@ class VodItem {
     this.seasonRefs = const [],
     this.highlightStills = const [],
     this.titleLogo = '',
+    this.isAiring = false,
+    this.kidsAllowed,
   });
+
+  /// Clave de orden cronológico para números de temporada que pueden traer
+  /// centinelas codificados por `extractSeasonNumber`:
+  /// - `s >= 1000` => `(base, part)` (ej. `1022` = T2 Parte 2 -> `(2, 2)`,
+  ///   ordenando entre T2 `(2, 0)` y T3 `(3, 0)`).
+  /// - `s == 99 || s == 999` => `(999, 0)` ("Final Season", siempre al final).
+  /// - Resto (`1..98`) => `(s, 0)`.
+  static (int, int) seasonChronoOrder(int s) {
+    if (s >= 1000) {
+      final rem = s - 1000;
+      return (rem ~/ 10, rem % 10);
+    }
+    if (s == 99 || s == 999) return (999, 0);
+    return (s, 0);
+  }
+
+  static int compareSeasonChrono(int a, int b) {
+    final ca = seasonChronoOrder(a);
+    final cb = seasonChronoOrder(b);
+    final p = ca.$1.compareTo(cb.$1);
+    return p != 0 ? p : ca.$2.compareTo(cb.$2);
+  }
+
+  static String _normSeasonSlug(String slug) => slug
+      .trim()
+      .toLowerCase()
+      .replaceFirst(RegExp(r'^(?:jk_|sk_s_|sk_a_|tio_)'), '');
+
+  static bool _isSentinelSeason(int s) => s >= 99;
 
   List<int> get seasons {
     final s = <int>{
-      for (final e in episodes) e.seasonNumber,
-      for (final r in seasonRefs) r.seasonNumber,
-    }..remove(0);
+      for (final e in episodes)
+        if (e.seasonNumber > 0 && !_isSentinelSeason(e.seasonNumber))
+          e.seasonNumber,
+      for (final r in seasonRefs)
+        if (r.seasonNumber > 0 && !_isSentinelSeason(r.seasonNumber))
+          r.seasonNumber,
+    };
     if (s.isEmpty) {
-      return [for (var i = 1; i <= (seasonCount < 1 ? 1 : seasonCount); i++) i];
+      // Si solo había centinelas, mapearlos a 1..N en lugar de mostrar T99.
+      final rawCount = <int>{
+        for (final e in episodes)
+          if (e.seasonNumber > 0) e.seasonNumber,
+        for (final r in seasonRefs)
+          if (r.seasonNumber > 0) r.seasonNumber,
+      }.length;
+      final fallbackCount =
+          rawCount > 0 ? rawCount : (seasonCount < 1 ? 1 : seasonCount);
+      return [for (var i = 1; i <= fallbackCount; i++) i];
     }
     final list = s.toList()..sort();
-    if (list.length == 1 && seasonCount > 1) {
+    // No fabricar temporadas fantasma a partir de un `seasonCount` inflado si ya
+    // tenemos episodios o referencias de temporada reales cargadas.
+    if (episodes.isEmpty &&
+        seasonRefs.isEmpty &&
+        list.length == 1 &&
+        seasonCount > 1) {
       return [for (var i = 1; i <= seasonCount; i++) i];
     }
     return list;
@@ -301,7 +507,7 @@ class VodItem {
   }
 
   List<VodEpisode> episodesForSeason(int season) =>
-      episodes.where((e) => e.seasonNumber == season).toList();
+      VodEpisode.normalizeList(episodes.where((e) => e.seasonNumber == season));
 
   /// Agrupa entradas hermanas del MISMO show (una por temporada en el
   /// proveedor) bajo [this]: conserva la identidad de la base y UNE los
@@ -310,22 +516,12 @@ class VodItem {
   /// reemplaza listas en lugar de unirlas.)
   VodItem groupedWithSeasonSiblings(List<VodEpisode> siblingEpisodes) {
     if (siblingEpisodes.isEmpty) return this;
-    final seenKeys = <String>{
-      for (final e in episodes) '${e.seasonNumber}#${e.episodeNumber}',
-    };
-    final merged = <VodEpisode>[...episodes];
-    for (final e in siblingEpisodes) {
-      final k = '${e.seasonNumber}#${e.episodeNumber}';
-      if (seenKeys.add(k)) merged.add(e);
-    }
-    merged.sort((a, b) {
-      final s = a.seasonNumber.compareTo(b.seasonNumber);
-      return s != 0 ? s : a.episodeNumber.compareTo(b.episodeNumber);
-    });
+    final merged = VodEpisode.normalizeList([...episodes, ...siblingEpisodes]);
     final seasonsSet = <int>{
       for (final e in merged) e.seasonNumber,
       for (final r in seasonRefs) r.seasonNumber,
-      if (seasonCount > 0) ...List.generate(seasonCount, (i) => i + 1),
+      if (seasonCount > 0 && merged.isEmpty && seasonRefs.isEmpty)
+        ...List.generate(seasonCount, (i) => i + 1),
     }..remove(0);
     return VodItem(
       id: id,
@@ -352,6 +548,8 @@ class VodItem {
           ? highlightStills
           : selectHighlightStills(merged),
       titleLogo: titleLogo,
+      isAiring: isAiring,
+      kidsAllowed: kidsAllowed,
     );
   }
 
@@ -363,88 +561,204 @@ class VodItem {
     required int baseSeasonNumber,
     required int siblingSeasonNumber,
   }) {
-    final refsBySlug = <String, VodSeasonRef>{};
+    final refsByNormSlug = <String, VodSeasonRef>{};
     if (seasonRefs.isNotEmpty) {
       for (final r in seasonRefs) {
-        if (r.slug.isNotEmpty) refsBySlug[r.slug] = r;
+        final k = _normSeasonSlug(r.slug);
+        if (k.isNotEmpty) refsByNormSlug[k] = r;
       }
     } else if (slug.isNotEmpty) {
-      refsBySlug[slug] = VodSeasonRef(
-        seasonNumber: baseSeasonNumber < 1 ? 1 : baseSeasonNumber,
-        title: title,
-        slug: slug,
-        provider: provider,
-      );
+      final k = _normSeasonSlug(slug);
+      if (k.isNotEmpty) {
+        refsByNormSlug[k] = VodSeasonRef(
+          seasonNumber: baseSeasonNumber < 1 ? 1 : baseSeasonNumber,
+          title: title,
+          slug: slug,
+          provider: provider,
+        );
+      }
     }
 
     final sameProvider = provider.isEmpty ||
         sibling.provider.isEmpty ||
         sibling.provider == provider;
+    // Si una entrada hermana viene de JKAnime con temporadas adicionales/en
+    // emisión (ej. Black Clover 2nd Season), conservamos sus seasonRefs aunque
+    // la tarjeta base provenga de SeriesKao para poder suplementarlas al abrir.
+    final keepSiblingRefs = sameProvider ||
+        (sibling.provider == 'jkanime' &&
+            (sibling.isAiring ||
+                compareSeasonChrono(siblingSeasonNumber, baseSeasonNumber) >
+                    0));
 
-    if (sameProvider) {
+    var resolvedSiblingSeason =
+        siblingSeasonNumber < 1 ? 1 : siblingSeasonNumber;
+
+    if (keepSiblingRefs) {
       if (sibling.seasonRefs.isNotEmpty) {
         for (final r in sibling.seasonRefs) {
-          if (r.slug.isNotEmpty &&
-              (r.provider.isEmpty || r.provider == provider) &&
-              !refsBySlug.containsKey(r.slug)) {
-            refsBySlug[r.slug] = r;
+          final k = _normSeasonSlug(r.slug);
+          if (k.isNotEmpty &&
+              (sameProvider
+                  ? (r.provider.isEmpty || r.provider == provider)
+                  : r.provider == 'jkanime') &&
+              !refsByNormSlug.containsKey(k)) {
+            final usedSeasons =
+                refsByNormSlug.values.map((e) => e.seasonNumber).toSet();
+            var assignedSeason = r.seasonNumber;
+            if (assignedSeason <= 1 && siblingSeasonNumber > 1) {
+              assignedSeason = siblingSeasonNumber;
+            }
+            if (assignedSeason < 1) assignedSeason = 1;
+            while (usedSeasons.contains(assignedSeason)) {
+              assignedSeason++;
+            }
+            refsByNormSlug[k] = VodSeasonRef(
+              seasonNumber: assignedSeason,
+              title: r.title,
+              slug: r.slug,
+              provider: r.provider,
+            );
           }
         }
-      } else if (sibling.slug.isNotEmpty &&
-          !refsBySlug.containsKey(sibling.slug)) {
-        var assignedSeason = siblingSeasonNumber < 1 ? 1 : siblingSeasonNumber;
-        final usedSeasons =
-            refsBySlug.values.map((r) => r.seasonNumber).toSet();
-        while (usedSeasons.contains(assignedSeason)) {
-          assignedSeason++;
+      } else if (sibling.slug.isNotEmpty) {
+        final k = _normSeasonSlug(sibling.slug);
+        if (k.isNotEmpty && !refsByNormSlug.containsKey(k)) {
+          var assignedSeason = resolvedSiblingSeason;
+          final usedSeasons =
+              refsByNormSlug.values.map((r) => r.seasonNumber).toSet();
+          while (usedSeasons.contains(assignedSeason)) {
+            assignedSeason++;
+          }
+          resolvedSiblingSeason = assignedSeason;
+          refsByNormSlug[k] = VodSeasonRef(
+            seasonNumber: assignedSeason,
+            title: sibling.title,
+            slug: sibling.slug,
+            provider: sibling.provider,
+          );
         }
-        refsBySlug[sibling.slug] = VodSeasonRef(
-          seasonNumber: assignedSeason,
-          title: sibling.title,
-          slug: sibling.slug,
-          provider: sibling.provider,
-        );
       }
     }
 
-    final mergedRefs = refsBySlug.values.toList()
-      ..sort((a, b) => a.seasonNumber.compareTo(b.seasonNumber));
+    var mergedRefs = refsByNormSlug.values.toList()
+      ..sort((a, b) => compareSeasonChrono(a.seasonNumber, b.seasonNumber));
 
     // Re-etiquetar episodios de la hermana con su número de temporada si venían en T1
     final siblingEps = sibling.episodes.map((e) {
-      if (e.seasonNumber == 1 && siblingSeasonNumber > 1) {
+      if (e.seasonNumber == 1 && resolvedSiblingSeason > 1) {
         return VodEpisode(
           id: e.id,
           title: e.title,
           episodeNumber: e.episodeNumber,
-          seasonNumber: siblingSeasonNumber,
+          seasonNumber: resolvedSiblingSeason,
           overview: e.overview,
           duration: e.duration,
           thumbnail: e.thumbnail,
           sources: e.sources,
           slug: e.slug,
           provider: e.provider,
+          secondarySlug: e.secondarySlug,
+          secondaryProvider: e.secondaryProvider,
         );
       }
       return e;
     }).toList();
 
-    final withEps = groupedWithSeasonSiblings(siblingEps);
+    var withEps = groupedWithSeasonSiblings(siblingEps);
+
+    // Compactar centinelas (p. ej. 99 "Final Season" o 1022 "2nd Season Part 2")
+    // a números consecutivos limpios 1..N respetando el orden cronológico,
+    // evitando que la UI muestre jamás "Temporada 22" o "Temporada 99".
+    final hasSentinel = mergedRefs.any((r) => _isSentinelSeason(r.seasonNumber)) ||
+        withEps.episodes.any((e) => _isSentinelSeason(e.seasonNumber));
+    if (hasSentinel) {
+      final distinctSeasons = <int>{
+        for (final r in mergedRefs)
+          if (r.seasonNumber > 0) r.seasonNumber,
+        for (final e in withEps.episodes)
+          if (e.seasonNumber > 0) e.seasonNumber,
+      }.toList()
+        ..sort(compareSeasonChrono);
+      final remap = <int, int>{
+        for (var i = 0; i < distinctSeasons.length; i++)
+          distinctSeasons[i]: i + 1,
+      };
+      mergedRefs = [
+        for (final r in mergedRefs)
+          VodSeasonRef(
+            seasonNumber: remap[r.seasonNumber] ?? r.seasonNumber,
+            title: r.title,
+            slug: r.slug,
+            provider: r.provider,
+          ),
+      ]..sort((a, b) => a.seasonNumber.compareTo(b.seasonNumber));
+      final remappedEps = VodEpisode.normalizeList([
+        for (final e in withEps.episodes)
+          VodEpisode(
+            id: e.id,
+            title: e.title,
+            episodeNumber: e.episodeNumber,
+            seasonNumber: remap[e.seasonNumber] ?? e.seasonNumber,
+            overview: e.overview,
+            duration: e.duration,
+            thumbnail: e.thumbnail,
+            sources: e.sources,
+            slug: e.slug,
+            provider: e.provider,
+            secondarySlug: e.secondarySlug,
+            secondaryProvider: e.secondaryProvider,
+          ),
+      ]);
+      withEps = withEps.copyWith(episodes: remappedEps);
+    }
+
     final totalSeasons = {
       ...withEps.seasons,
       for (final r in mergedRefs) r.seasonNumber,
     }..remove(0);
 
+    final cleanBaseTitle = withEps.title.endsWith('(TV)') &&
+            sibling.title.isNotEmpty &&
+            !sibling.title.endsWith('(TV)') &&
+            sibling.title.length <= withEps.title.length
+        ? sibling.title
+        : withEps.title;
+
+    // Preservar disponibilidad real de idiomas al fusionar proveedores:
+    // si la base es JKAnime ("Sub Español") pero una hermana trae "Latino",
+    // reflejar "Latino / Sub" en vez de ocultarlo.
+    String mergedGenre =
+        withEps.genre.isNotEmpty ? withEps.genre : sibling.genre;
+    final baseG = withEps.genre.toLowerCase();
+    final sibG = sibling.genre.toLowerCase();
+    if (!baseG.contains('latino') && sibG.contains('latino')) {
+      final prefix = withEps.genre.split('·').first.trim();
+      final cleanPrefix = prefix.isNotEmpty
+          ? prefix
+          : (withEps.isAnime
+              ? 'Anime'
+              : (withEps.isSeries ? 'Serie' : 'Película'));
+      mergedGenre = '$cleanPrefix · Latino / Sub';
+    }
+
+    // Combinar kidsAllowed de forma conservadora: si cualquiera está marcado
+    // como adulto (false), prevalece false.
+    final bool? mergedKidsAllowed =
+        (withEps.kidsAllowed == false || sibling.kidsAllowed == false)
+            ? false
+            : (withEps.kidsAllowed ?? sibling.kidsAllowed);
+
     return VodItem(
       id: withEps.id,
-      title: withEps.title,
+      title: cleanBaseTitle,
       poster: withEps.poster.isNotEmpty ? withEps.poster : sibling.poster,
       backdrop:
           withEps.backdrop.isNotEmpty ? withEps.backdrop : sibling.backdrop,
       overview:
           withEps.overview.isNotEmpty ? withEps.overview : sibling.overview,
       year: withEps.year.isNotEmpty ? withEps.year : sibling.year,
-      genre: withEps.genre.isNotEmpty ? withEps.genre : sibling.genre,
+      genre: mergedGenre,
       rating: withEps.rating.isNotEmpty ? withEps.rating : sibling.rating,
       duration:
           withEps.duration.isNotEmpty ? withEps.duration : sibling.duration,
@@ -463,48 +777,88 @@ class VodItem {
           withEps.genrePath.isNotEmpty ? withEps.genrePath : sibling.genrePath,
       seasonRefs: mergedRefs,
       highlightStills: withEps.highlightStills,
-      titleLogo: withEps.titleLogo.isNotEmpty
-          ? withEps.titleLogo
-          : sibling.titleLogo,
+      titleLogo:
+          withEps.titleLogo.isNotEmpty ? withEps.titleLogo : sibling.titleLogo,
+      isAiring: withEps.isAiring || sibling.isAiring,
+      kidsAllowed: mergedKidsAllowed,
     );
   }
 
+  /// Une referencias de temporada de dos objetos sin descartar ninguna por
+  /// longitud de lista, deduplicando por slug normalizado.
+  static List<VodSeasonRef> _unionSeasonRefs(
+    List<VodSeasonRef> a,
+    List<VodSeasonRef> b,
+  ) {
+    if (a.isEmpty) return b;
+    if (b.isEmpty) return a;
+    final bySlug = <String, VodSeasonRef>{};
+    for (final r in a) {
+      final k = _normSeasonSlug(r.slug);
+      if (k.isNotEmpty) bySlug[k] = r;
+    }
+    for (final r in b) {
+      final k = _normSeasonSlug(r.slug);
+      if (k.isEmpty) continue;
+      if (!bySlug.containsKey(k)) {
+        final used = bySlug.values.map((e) => e.seasonNumber).toSet();
+        var sNum = r.seasonNumber < 1 ? 1 : r.seasonNumber;
+        while (used.contains(sNum)) {
+          sNum++;
+        }
+        bySlug[k] = VodSeasonRef(
+          seasonNumber: sNum,
+          title: r.title,
+          slug: r.slug,
+          provider: r.provider,
+        );
+      }
+    }
+    return bySlug.values.toList()
+      ..sort((x, y) => compareSeasonChrono(x.seasonNumber, y.seasonNumber));
+  }
+
   /// Copia con los campos no vacíos de [other] (para fusionar detalle diferido).
-  VodItem mergedWith(VodItem other) => VodItem(
-        id: id,
-        title: other.title.isNotEmpty ? other.title : title,
-        poster: other.poster.isNotEmpty ? other.poster : poster,
-        backdrop: other.backdrop.isNotEmpty ? other.backdrop : backdrop,
-        overview: other.overview.isNotEmpty ? other.overview : overview,
-        year: other.year.isNotEmpty ? other.year : year,
-        genre: other.genre.isNotEmpty ? other.genre : genre,
-        rating: other.rating.isNotEmpty ? other.rating : rating,
-        duration: other.duration.isNotEmpty ? other.duration : duration,
-        isSeries: other.isSeries || isSeries,
-        isAnime: other.isAnime || isAnime,
-        sources: other.sources.isNotEmpty ? other.sources : sources,
-        episodes: other.episodes.isNotEmpty ? other.episodes : episodes,
-        slug: other.slug.isNotEmpty ? other.slug : slug,
-        provider: other.provider.isNotEmpty ? other.provider : provider,
-        quality: other.quality.isNotEmpty ? other.quality : quality,
-        seasonCount:
-            other.seasonCount > seasonCount ? other.seasonCount : seasonCount,
-        episodeCount: other.episodeCount > episodeCount
-            ? other.episodeCount
-            : episodeCount,
-        genrePath: other.genrePath.isNotEmpty ? other.genrePath : genrePath,
-        seasonRefs: other.seasonRefs.length >= seasonRefs.length &&
-                other.seasonRefs.isNotEmpty
-            ? other.seasonRefs
-            : seasonRefs,
-        highlightStills: other.highlightStills.isNotEmpty
-            ? other.highlightStills
-            : (highlightStills.isNotEmpty
-                ? highlightStills
-                : selectHighlightStills(
-                    other.episodes.isNotEmpty ? other.episodes : episodes)),
-        titleLogo: other.titleLogo.isNotEmpty ? other.titleLogo : titleLogo,
-      );
+  VodItem mergedWith(VodItem other) {
+    final mergedEps = other.episodes.isNotEmpty
+        ? VodEpisode.normalizeList(other.episodes)
+        : VodEpisode.normalizeList(episodes);
+    final mergedRefs = _unionSeasonRefs(seasonRefs, other.seasonRefs);
+    return VodItem(
+      id: id,
+      title: other.title.isNotEmpty ? other.title : title,
+      poster: other.poster.isNotEmpty ? other.poster : poster,
+      backdrop: other.backdrop.isNotEmpty ? other.backdrop : backdrop,
+      overview: other.overview.isNotEmpty ? other.overview : overview,
+      year: other.year.isNotEmpty ? other.year : year,
+      genre: other.genre.isNotEmpty ? other.genre : genre,
+      rating: other.rating.isNotEmpty ? other.rating : rating,
+      duration: other.duration.isNotEmpty ? other.duration : duration,
+      isSeries: other.isSeries || isSeries,
+      isAnime: other.isAnime || isAnime,
+      sources: other.sources.isNotEmpty ? other.sources : sources,
+      episodes: mergedEps,
+      slug: other.slug.isNotEmpty ? other.slug : slug,
+      provider: other.provider.isNotEmpty ? other.provider : provider,
+      quality: other.quality.isNotEmpty ? other.quality : quality,
+      seasonCount:
+          other.seasonCount > seasonCount ? other.seasonCount : seasonCount,
+      episodeCount:
+          other.episodeCount > episodeCount ? other.episodeCount : episodeCount,
+      genrePath: other.genrePath.isNotEmpty ? other.genrePath : genrePath,
+      seasonRefs: mergedRefs,
+      highlightStills: other.highlightStills.isNotEmpty
+          ? other.highlightStills
+          : (highlightStills.isNotEmpty
+              ? highlightStills
+              : selectHighlightStills(mergedEps)),
+      titleLogo: other.titleLogo.isNotEmpty ? other.titleLogo : titleLogo,
+      isAiring: other.isAiring || isAiring,
+      kidsAllowed: (other.kidsAllowed == false || kidsAllowed == false)
+          ? false
+          : (other.kidsAllowed ?? kidsAllowed),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -530,6 +884,8 @@ class VodItem {
           'seasonRefs': seasonRefs.map((r) => r.toJson()).toList(),
         if (highlightStills.isNotEmpty) 'highlightStills': highlightStills,
         if (titleLogo.isNotEmpty) 'titleLogo': titleLogo,
+        if (isAiring) 'isAiring': true,
+        if (kidsAllowed != null) 'kidsAllowed': kidsAllowed,
       };
 
   static const Map<String, String> _knownBadTitles = {
@@ -561,6 +917,19 @@ class VodItem {
         .trim();
     if (strippedPrefix.length >= 3) s = strippedPrefix;
     return s;
+  }
+
+  /// Etiqueta corta y honesta de audio disponible inferida de la metadata real
+  /// del título (`Latino / Sub`, `Latino`, `Sub`, o vacío si no aplica).
+  String get audioTag {
+    final g = genre.toLowerCase();
+    final hasLat = g.contains('latino');
+    final hasSub = g.contains('sub');
+    if (hasLat && hasSub) return 'Lat · Sub';
+    if (hasLat) return 'Latino';
+    if (hasSub) return 'Sub';
+    if (provider == 'jkanime' || provider == 'tioanime') return 'Sub';
+    return '';
   }
 
   /// Devuelve `true` solo si [backdrop] es una imagen horizontal distinta al
@@ -603,10 +972,11 @@ class VodItem {
               ?.map((s) => StreamSource.fromJson(s as Map<String, dynamic>))
               .toList() ??
           const [],
-      episodes: (j['episodes'] as List?)
-              ?.map((e) => VodEpisode.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          const [],
+      episodes: VodEpisode.normalizeList(
+        (j['episodes'] as List?)
+                ?.map((e) => VodEpisode.fromJson(e as Map<String, dynamic>)) ??
+            const <VodEpisode>[],
+      ),
       seasonRefs: (j['seasonRefs'] as List?)
               ?.map((r) => VodSeasonRef.fromJson(r as Map<String, dynamic>))
               .toList() ??
@@ -617,6 +987,8 @@ class VodItem {
               .toList() ??
           const [],
       titleLogo: j['titleLogo'] as String? ?? '',
+      isAiring: j['isAiring'] as bool? ?? false,
+      kidsAllowed: j['kidsAllowed'] as bool?,
     );
   }
 
@@ -643,6 +1015,8 @@ class VodItem {
     List<VodSeasonRef>? seasonRefs,
     List<String>? highlightStills,
     String? titleLogo,
+    bool? isAiring,
+    bool? kidsAllowed,
   }) =>
       VodItem(
         id: id ?? this.id,
@@ -667,6 +1041,8 @@ class VodItem {
         seasonRefs: seasonRefs ?? this.seasonRefs,
         highlightStills: highlightStills ?? this.highlightStills,
         titleLogo: titleLogo ?? this.titleLogo,
+        isAiring: isAiring ?? this.isAiring,
+        kidsAllowed: kidsAllowed ?? this.kidsAllowed,
       );
 
   /// Stills deterministas de «momentos destacados» para el canvas en vivo

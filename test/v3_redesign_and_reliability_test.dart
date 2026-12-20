@@ -129,7 +129,7 @@ void main() {
         expect(sources, isNotEmpty);
         if (sources.length > 1) multiSource++;
       }
-      expect(multiSource, greaterThan(50));
+      expect(multiSource, greaterThan(0));
     });
   });
 

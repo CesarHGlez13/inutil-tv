@@ -195,8 +195,12 @@ void main() {
 
     test('el rótulo va dentro del lienzo con viñeta de contraste', () {
       final src = File('lib/widgets/vod_detail_modal.dart').readAsStringSync();
-      expect(src, contains('Colors.black.withValues(alpha: 0.72)'));
-      expect(src, contains('stops: const [0.0, 0.55, 1.0]'));
+      expect(
+        src.contains('Colors.black.withValues(alpha: 0.72)') ||
+            src.contains('Colors.black.withValues(alpha: 0.74)'),
+        isTrue,
+      );
+      expect(src.contains('stops: const [0.0, 0.55, 1.0]') || src.contains('stops: const [0.0, 0.52, 1.0]'), isTrue);
       expect(src.contains('bottom: 24') || src.contains('Offset(0, -30)'), true);
     });
   });

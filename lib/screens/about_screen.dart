@@ -129,7 +129,8 @@ class AboutScreen extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Row(
           children: [
-            InutilIcon(InutilGlyph.heart, size: 20, color: Colors.pinkAccent, filled: true),
+            InutilIcon(InutilGlyph.heart,
+                size: 20, color: Colors.pinkAccent, filled: true),
             SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -331,7 +332,8 @@ class AboutScreen extends StatelessWidget {
             key: const ValueKey('about-ota'),
             glyph: InutilGlyph.update,
             title: 'Buscar actualizaciones (OTA)',
-            subtitle: 'Descarga e instala nuevas versiones sin salir de Inutix TV',
+            subtitle:
+                'Descarga e instala nuevas versiones sin salir de Inutix TV',
             onTap: () async {
               final release =
                   await InutilUpdateService.instance.checkForUpdate();
@@ -508,7 +510,8 @@ class AboutScreen extends StatelessWidget {
                   color: accent.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(appListCardIconRadius),
                 ),
-                child: Center(child: InutilIcon(glyph, size: 21, color: accent)),
+                child:
+                    Center(child: InutilIcon(glyph, size: 21, color: accent)),
               ),
               const SizedBox(width: 13),
               Expanded(
@@ -563,7 +566,8 @@ class AboutScreen extends StatelessWidget {
               children: [
                 Text(
                   'Cuéntanos brevemente qué ocurrió. El diagnóstico no incluye contraseñas ni datos privados.',
-                  style: TextStyle(color: subColor, fontSize: 12.5, height: 1.4),
+                  style:
+                      TextStyle(color: subColor, fontSize: 12.5, height: 1.4),
                 ),
                 const SizedBox(height: 10),
                 TextField(

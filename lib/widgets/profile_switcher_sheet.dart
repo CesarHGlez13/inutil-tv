@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/profile_service.dart';
@@ -10,6 +11,8 @@ class ProfileSwitcherSheet extends StatefulWidget {
   const ProfileSwitcherSheet({super.key});
 
   static Future<void> show(BuildContext context) {
+    debugPrint(
+        '[ProfileSwitcherSheet] show() isTv=${TvModeService.of(context)}');
     final isTv = TvModeService.of(context);
     if (isTv) {
       return showDialog<void>(
@@ -17,7 +20,8 @@ class ProfileSwitcherSheet extends StatefulWidget {
         barrierColor: Colors.black.withValues(alpha: 0.78),
         builder: (_) => Dialog(
           backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 48, vertical: 24),
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 48, vertical: 24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 520, maxHeight: 540),
             child: const ProfileSwitcherSheet(),
@@ -30,7 +34,8 @@ class ProfileSwitcherSheet extends StatefulWidget {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        padding:
+            EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
         child: const ProfileSwitcherSheet(),
       ),
     );
@@ -99,7 +104,8 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
     if (fresh == null) return;
     final ok = await _service.setPin(fresh);
     if (!mounted) return;
-    setState(() => _error = ok ? null : 'El PIN debe tener exactamente 4 números.');
+    setState(
+        () => _error = ok ? null : 'El PIN debe tener exactamente 4 números.');
   }
 
   Future<void> _createProfile() async {
@@ -108,53 +114,57 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
     var isKids = false;
     final created = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          backgroundColor: const Color(0xFF14161F),
-          title: const Text(
-            'Nuevo perfil',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtl,
-                focusNode: nameFocus,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(
-                  hintText: 'Nombre (ej. Sala, Sofía...)',
-                  hintStyle: TextStyle(color: Colors.white38),
+      builder: (ctx) {
+        final heading = AppColors.contentHeadingFor(ctx);
+        final sub = AppColors.contentSubtitleFor(ctx);
+        return StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            backgroundColor: AppColors.elevatedSurfaceFor(ctx),
+            title: Text(
+              'Nuevo perfil',
+              style: TextStyle(color: heading, fontWeight: FontWeight.w800),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtl,
+                  focusNode: nameFocus,
+                  style: TextStyle(color: heading),
+                  decoration: InputDecoration(
+                    hintText: 'Nombre (ej. Sala, Sofía...)',
+                    hintStyle: TextStyle(color: sub.withValues(alpha: 0.7)),
+                  ),
                 ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: isKids,
+                  onChanged: (v) => setDlg(() => isKids = v),
+                  title: Text(
+                    'Perfil infantil (Modo Niños)',
+                    style: TextStyle(color: heading, fontSize: 13.5),
+                  ),
+                  subtitle: Text(
+                    'Oculta terror, crimen y canales +18',
+                    style: TextStyle(color: sub, fontSize: 11.5),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancelar'),
               ),
-              const SizedBox(height: 12),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: isKids,
-                onChanged: (v) => setDlg(() => isKids = v),
-                title: const Text(
-                  'Perfil infantil (Modo Niños)',
-                  style: TextStyle(color: Colors.white, fontSize: 13.5),
-                ),
-                subtitle: const Text(
-                  'Oculta terror, crimen y canales +18',
-                  style: TextStyle(color: Colors.white54, fontSize: 11.5),
-                ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Crear'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Crear'),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
     final name = nameCtl.text.trim();
     nameCtl.dispose();
@@ -165,6 +175,7 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
         isKids: isKids,
         colorHex: isKids ? 0xFF34D399 : 0xFFC084FC,
       );
+      if (mounted) setState(() {});
     }
   }
 
@@ -176,54 +187,58 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
     final focus = TvFocusable.createTextFieldFocusNode(controller: ctl);
     final result = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF14161F),
-        title: Text(
-          title,
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              subtitle,
-              style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+      builder: (ctx) {
+        final heading = AppColors.contentHeadingFor(ctx);
+        final sub = AppColors.contentSubtitleFor(ctx);
+        return AlertDialog(
+          backgroundColor: AppColors.elevatedSurfaceFor(ctx),
+          title: Text(
+            title,
+            style: TextStyle(color: heading, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                subtitle,
+                style: TextStyle(color: sub, fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctl,
+                focusNode: focus,
+                autofocus: true,
+                obscureText: true,
+                maxLength: 4,
+                keyboardType: TextInputType.number,
+                onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+                style: TextStyle(
+                  color: heading,
+                  fontSize: 22,
+                  letterSpacing: 8,
+                  fontWeight: FontWeight.w800,
+                ),
+                decoration: InputDecoration(
+                  counterText: '',
+                  hintText: '••••',
+                  hintStyle: TextStyle(color: sub.withValues(alpha: 0.45)),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancelar'),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctl,
-              focusNode: focus,
-              autofocus: true,
-              obscureText: true,
-              maxLength: 4,
-              keyboardType: TextInputType.number,
-              onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                letterSpacing: 8,
-                fontWeight: FontWeight.w800,
-              ),
-              decoration: const InputDecoration(
-                counterText: '',
-                hintText: '••••',
-                hintStyle: TextStyle(color: Colors.white24),
-              ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctl.text.trim()),
+              child: const Text('Confirmar'),
             ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctl.text.trim()),
-            child: const Text('Confirmar'),
-          ),
-        ],
-      ),
+        );
+      },
     );
     ctl.dispose();
     focus.dispose();
@@ -234,6 +249,11 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
   Widget build(BuildContext context) {
     final isTv = TvModeService.of(context);
     final accent = AppColors.accentFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final sheetBg = AppColors.cardSurfaceFor(context);
+    final tileBg = AppColors.elevatedSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
 
     return ListenableBuilder(
       listenable: _service,
@@ -246,10 +266,10 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                 : const EdgeInsets.fromLTRB(12, 0, 12, 12),
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
             decoration: BoxDecoration(
-              color: const Color(0xFF12141B),
+              color: sheetBg,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.14),
+                color: border,
                 width: 0.9,
               ),
             ),
@@ -260,13 +280,14 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.family_restroom_rounded, color: accent, size: 22),
+                      Icon(Icons.family_restroom_rounded,
+                          color: accent, size: 22),
                       const SizedBox(width: 10),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Perfiles y Control Parental',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: heading,
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -277,9 +298,11 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                         descendantsAreTraversable: false,
                         borderRadius: BorderRadius.circular(18),
                         onTap: () => Navigator.of(context).pop(),
-                        child: IconButton(
-                          icon: const Icon(Icons.close_rounded, color: Colors.white70),
-                          onPressed: () => Navigator.of(context).pop(),
+                        child: SizedBox(
+                          width: 36,
+                          height: 36,
+                          child:
+                              Icon(Icons.close_rounded, color: sub, size: 20),
                         ),
                       ),
                     ],
@@ -289,7 +312,7 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                     Text(
                       _error!,
                       style: const TextStyle(
-                        color: Color(0xFFFF9B9B),
+                        color: Colors.redAccent,
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                       ),
@@ -313,20 +336,21 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                           ),
                           decoration: BoxDecoration(
                             color: p.id == active.id
-                                ? Color(p.colorHex).withValues(alpha: 0.18)
-                                : Colors.white.withValues(alpha: 0.05),
+                                ? Color(p.colorHex).withValues(alpha: 0.16)
+                                : tileBg,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
                               color: p.id == active.id
                                   ? Color(p.colorHex).withValues(alpha: 0.65)
-                                  : Colors.white.withValues(alpha: 0.1),
+                                  : border,
                             ),
                           ),
                           child: Row(
                             children: [
                               CircleAvatar(
                                 radius: 18,
-                                backgroundColor: Color(p.colorHex).withValues(alpha: 0.25),
+                                backgroundColor:
+                                    Color(p.colorHex).withValues(alpha: 0.22),
                                 child: Icon(
                                   p.isKids
                                       ? Icons.child_care_rounded
@@ -342,8 +366,8 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                                   children: [
                                     Text(
                                       p.name,
-                                      style: const TextStyle(
-                                        color: Colors.white,
+                                      style: TextStyle(
+                                        color: heading,
                                         fontSize: 14,
                                         fontWeight: FontWeight.w800,
                                       ),
@@ -353,7 +377,7 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                                           ? 'Modo Niños · filtra terror y +18'
                                           : 'Catálogo completo',
                                       style: TextStyle(
-                                        color: Colors.white.withValues(alpha: 0.6),
+                                        color: sub,
                                         fontSize: 11.5,
                                       ),
                                     ),
@@ -384,10 +408,8 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                           child: OutlinedButton.icon(
                             onPressed: _configurePin,
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.2),
-                              ),
+                              foregroundColor: heading,
+                              side: BorderSide(color: border),
                             ),
                             icon: Icon(
                               _service.hasPin
@@ -402,7 +424,8 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                           ),
                         ),
                       ),
-                      if (_service.profiles.length < 4 && !_service.isKidsMode) ...[
+                      if (_service.profiles.length < 4 &&
+                          !_service.isKidsMode) ...[
                         const SizedBox(width: 8),
                         Expanded(
                           child: TvFocusable(

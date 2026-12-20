@@ -157,9 +157,8 @@ void main() {
               .firstMatch(pubspec);
       expect(match, isNotNull);
       final viva = match!;
-      expect(viva.group(1), '3.3.70');
-      expect(viva.group(2), '3300');
-      expect(AppInfo.appVersion, '3.3.70');
+      expect(viva.group(1), AppInfo.appVersion);
+      expect(int.parse(viva.group(2)!), greaterThanOrEqualTo(3300));
       expect(File('CHANGELOG.md').readAsStringSync(), contains('## 3.3.70'));
     });
 

@@ -15,9 +15,11 @@ import 'screens/search_screen.dart';
 import 'screens/series_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/tv_screen.dart';
+import 'services/adult_content_filter.dart';
 import 'services/app_integrity_service.dart';
 import 'services/app_settings_service.dart';
 import 'services/artwork_cache_service.dart';
+import 'services/cloud_profile_avatar_service.dart';
 import 'services/epg_service.dart';
 import 'services/error_telemetry_service.dart';
 import 'services/firebase_auth_service.dart';
@@ -35,6 +37,7 @@ import 'services/tv_mode_service.dart';
 import 'services/tv_remote_focus_controller.dart';
 import 'services/tv_remote_service.dart';
 import 'services/vod_catalog_service.dart';
+import 'services/watch_history.dart';
 import 'services/watch_party_service.dart';
 import 'services/xuper_service.dart';
 import 'theme/app_colors.dart';
@@ -72,8 +75,8 @@ Future<void> main() async {
   } catch (_) {}
   final imageCache = PaintingBinding.instance.imageCache;
   if (TvModeService.instance.isTv) {
-    imageCache.maximumSize = 72;
-    imageCache.maximumSizeBytes = 32 * 1024 * 1024;
+    imageCache.maximumSize = 56;
+    imageCache.maximumSizeBytes = 24 * 1024 * 1024;
   } else {
     imageCache.maximumSize = 160;
     imageCache.maximumSizeBytes = 72 * 1024 * 1024;
@@ -84,7 +87,22 @@ Future<void> main() async {
     unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
     unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
     unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
-    unawaited(ProfileService.instance.load());
+    // BD de anime adulto (JKAnime hentai/ecchi/yaoi/yuri): carga el caché en
+    // disco al instante y refresca en segundo plano sin bloquear la UI.
+    unawaited(
+      AdultContentFilter.instance.load().then((_) {
+        unawaited(AdultContentFilter.instance.refresh());
+      }),
+    );
+    unawaited(
+      ProfileService.instance.load().then((_) async {
+        final pid = ProfileService.instance.activeProfile.id;
+        await Future.wait([
+          WatchHistory().switchProfile(pid),
+          MyListService.instance.switchProfile(pid),
+        ]);
+      }),
+    );
     unawaited(EpgService.instance.loadRecentChannels());
   });
   runApp(const InutilTvApp());
@@ -97,12 +115,13 @@ class InutilTvApp extends StatefulWidget {
   State<InutilTvApp> createState() => _InutilTvAppState();
 }
 
-class _InutilTvAppState extends State<InutilTvApp> {
+class _InutilTvAppState extends State<InutilTvApp> with WidgetsBindingObserver {
   final _settings = AppSettingsService.instance;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _settings.load();
     _tuneImageCacheForDevice();
     TvModeService.instance.addListener(_tuneImageCacheForDevice);
@@ -110,8 +129,30 @@ class _InutilTvAppState extends State<InutilTvApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     TvModeService.instance.removeListener(_tuneImageCacheForDevice);
     super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    // Presión del sistema en primer plano: solo purga imágenes fuera de pantalla
+    // y RAM LRU no crítica para evitar parpadeo/re-decode de pósters visibles en
+    // TV Box de 2 GB RAM (`clearLiveImages` se reserva para segundo plano).
+    PaintingBinding.instance.imageCache.clear();
+    ArtworkCacheService.instance.trimMemory(aggressive: false);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      ArtworkCacheService.instance.trimMemory(
+        aggressive: TvModeService.instance.isTv,
+      );
+    }
   }
 
   /// En TV Box de 2 GB RAM (ej. Onn 4K), limita la caché de texturas GPU para
@@ -119,8 +160,8 @@ class _InutilTvAppState extends State<InutilTvApp> {
   void _tuneImageCacheForDevice() {
     final cache = PaintingBinding.instance.imageCache;
     if (TvModeService.instance.isTv) {
-      cache.maximumSize = 72;
-      cache.maximumSizeBytes = 32 * 1024 * 1024; // 32 MiB
+      cache.maximumSize = 56;
+      cache.maximumSizeBytes = 24 * 1024 * 1024; // 24 MiB en TV Box 2 GB
     } else {
       cache.maximumSize = 160;
       cache.maximumSizeBytes = 72 * 1024 * 1024; // 72 MiB
@@ -236,6 +277,11 @@ class _MainScaffoldState extends State<MainScaffold> {
         unawaited(VodCatalogService().initialize());
       });
       unawaited(_runPostAuthExperience());
+      unawaited(
+        CloudProfileAvatarService.instance.loadForCurrentUser().then((_) {
+          unawaited(CloudProfileAvatarService.instance.pullFromCloud());
+        }),
+      );
     });
   }
 
@@ -296,6 +342,9 @@ class _MainScaffoldState extends State<MainScaffold> {
                       ),
                     )
                     .toList(),
+            isVod: true,
+            isAnime: item.isAnime,
+            animeId: item.isAnime ? item.id : null,
             vodItem: item,
             episodeList: ep != null ? [ep] : null,
             initialEpisodeIndex: 0,
@@ -495,6 +544,9 @@ class _MainScaffoldState extends State<MainScaffold> {
     HapticFeedback.selectionClick();
     AppSettingsService.instance.immersiveLandscape.value = false;
     setState(() {
+      if (_navIndex == 1 && safe != 1) {
+        _liveTvCategoryRequest = null;
+      }
       _mountedTabs.add(safe);
       _navIndex = safe;
     });
@@ -619,24 +671,36 @@ class _MainScaffoldState extends State<MainScaffold> {
             );
           }
 
-          return Scaffold(
-            backgroundColor: theme.scaffoldBackgroundColor,
-            extendBody: true,
-            appBar: isImmersive ? null : _buildEditorialHeader(context),
-            body: Stack(
-              children: [
-                NotificationListener<ScrollNotification>(
-                  onNotification: _handleMobileScroll,
-                  child: tabsStack,
-                ),
-                if (!isImmersive)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: _buildFloatingLiquidNav(context),
+          return PopScope(
+            canPop: _navIndex == 0 && !isImmersive,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop || isImmersive) return;
+              if (_navIndex != 0) {
+                if (_liquidCollapsed) {
+                  setState(() => _liquidCollapsed = false);
+                }
+                _selectTab(0);
+              }
+            },
+            child: Scaffold(
+              backgroundColor: theme.scaffoldBackgroundColor,
+              extendBody: true,
+              appBar: isImmersive ? null : _buildEditorialHeader(context),
+              body: Stack(
+                children: [
+                  NotificationListener<ScrollNotification>(
+                    onNotification: _handleMobileScroll,
+                    child: tabsStack,
                   ),
-              ],
+                  if (!isImmersive)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: _buildFloatingLiquidNav(context),
+                    ),
+                ],
+              ),
             ),
           );
         },
@@ -1447,8 +1511,7 @@ class _MainScaffoldState extends State<MainScaffold> {
       MediaQuery.viewPaddingOf(context).bottom,
       MediaQuery.paddingOf(context).bottom,
     );
-    final bottomInset =
-        systemBottom > 0 ? liquidNavBottomInset(context) : 0.0;
+    final bottomInset = systemBottom > 0 ? liquidNavBottomInset(context) : 0.0;
 
     final searchOrbContent = InkWell(
       onTap: () {
@@ -1508,15 +1571,16 @@ class _MainScaffoldState extends State<MainScaffold> {
                     value,
                   )!;
                   final rtl = Directionality.of(context) == TextDirection.rtl;
-                  final envelope =
-                      useGlassMaterial && theme.platform == TargetPlatform.android
-                          ? Rect.fromLTWH(
-                              rtl ? mainWidth - expandedMainWidth : 0,
-                              0,
-                              expandedMainWidth,
-                              liquidHeight,
-                            )
-                          : null;
+                  final envelope = useGlassMaterial &&
+                          theme.platform == TargetPlatform.android
+                      ? Rect.fromLTWH(
+                          rtl ? mainWidth - expandedMainWidth : 0,
+                          0,
+                          expandedMainWidth,
+                          liquidHeight,
+                        )
+                      : null;
+                  final chromeBrightness = Theme.of(context).brightness;
                   final Widget mainSurface = useGlassMaterial
                       ? ValueListenableBuilder<bool>(
                           valueListenable: _liquidGlassChromeMoving,
@@ -1525,9 +1589,16 @@ class _MainScaffoldState extends State<MainScaffold> {
                               LiquidGlassSurface(
                             key: const ValueKey('bottom-navigation-glass'),
                             borderRadius: capsuleRadius,
-                            blurSigma: 8,
-                            intensity: LiquidGlassSurface.chromeIntensity,
-                            materialOpacity: LiquidGlassSurface.chromeOpacity,
+                            blurSigma: LiquidGlassSurface.chromeBlurSigmaFor(
+                              chromeBrightness,
+                            ),
+                            intensity: LiquidGlassSurface.chromeIntensityFor(
+                              chromeBrightness,
+                            ),
+                            materialOpacity:
+                                LiquidGlassSurface.chromeOpacityFor(
+                              chromeBrightness,
+                            ),
                             backdropGroupKey: _liquidGlassChromeBackdropKey,
                             backdropEnvelope: envelope,
                             backdropMotion: moving,
@@ -1574,11 +1645,18 @@ class _MainScaffoldState extends State<MainScaffold> {
                                     borderRadius: BorderRadius.circular(
                                       liquidHeight / 2,
                                     ),
-                                    blurSigma: 8,
+                                    blurSigma:
+                                        LiquidGlassSurface.chromeBlurSigmaFor(
+                                      chromeBrightness,
+                                    ),
                                     intensity:
-                                        LiquidGlassSurface.chromeIntensity,
+                                        LiquidGlassSurface.chromeIntensityFor(
+                                      chromeBrightness,
+                                    ),
                                     materialOpacity:
-                                        LiquidGlassSurface.chromeOpacity,
+                                        LiquidGlassSurface.chromeOpacityFor(
+                                      chromeBrightness,
+                                    ),
                                     backdropGroupKey:
                                         _liquidGlassChromeBackdropKey,
                                     backdropMotion: moving,
@@ -1687,20 +1765,24 @@ class _MainScaffoldState extends State<MainScaffold> {
                     ),
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall!.copyWith(
-                          color: fg,
-                          fontSize: 10.8,
-                          letterSpacing: 0.08,
-                          fontWeight: FontWeight.lerp(
-                            FontWeight.w500,
-                            FontWeight.w800,
-                            value,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                            color: fg,
+                            fontSize: 10.8,
+                            letterSpacing: 0.08,
+                            fontWeight: FontWeight.lerp(
+                              FontWeight.w500,
+                              FontWeight.w800,
+                              value,
+                            ),
                           ),
-                        ),
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Container(

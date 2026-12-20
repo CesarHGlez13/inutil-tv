@@ -32,7 +32,9 @@ class TvRemoteFocusController {
   /// Enfoca el primer control enfocable dentro de [scope].
   static bool focusFirstLeafInScope(FocusScopeNode scope) {
     for (final node in scope.traversalDescendants) {
-      if (node is! FocusScopeNode && node.canRequestFocus && !node.skipTraversal) {
+      if (node is! FocusScopeNode &&
+          node.canRequestFocus &&
+          !node.skipTraversal) {
         node.requestFocus();
         return true;
       }

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'remote_providers_config.dart';
+import 'shared_http_pool.dart';
 import 'title_logo_service.dart';
 
 /// Subtítulo externo real encontrado en línea (OpenSubtitles v3 vía Stremio).
@@ -62,8 +63,7 @@ class ExternalSubtitleService {
     final cached = _resultsCache[cacheKey];
     if (cached != null) return cached;
 
-    final httpClient = client ?? http.Client();
-    final owns = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final imdbId = await _resolveImdbId(
         clean,
@@ -77,15 +77,13 @@ class ExternalSubtitleService {
           ? '/subtitles/series/$imdbId:$seasonNumber:$episodeNumber.json'
           : '/subtitles/movie/$imdbId.json';
       final uri = Uri.https('opensubtitles-v3.strem.io', subPath);
-      final res = await httpClient
-          .get(
-            uri,
-            headers: const {
-              'Accept': 'application/json',
-              'User-Agent': 'InutixTV/3.3',
-            },
-          )
-          .timeout(const Duration(seconds: 7));
+      final res = await httpClient.get(
+        uri,
+        headers: const {
+          'Accept': 'application/json',
+          'User-Agent': 'InutixTV/3.3',
+        },
+      ).timeout(const Duration(seconds: 7));
       if (res.statusCode != 200) return const [];
 
       final entries = parseStremioSubtitlesResponse(
@@ -98,8 +96,6 @@ class ExternalSubtitleService {
       return entries;
     } catch (_) {
       return const [];
-    } finally {
-      if (owns) httpClient.close();
     }
   }
 
@@ -158,7 +154,8 @@ class ExternalSubtitleService {
             ? (isLatino ? 'Español Latino' : 'Español')
             : (isEnglish ? 'Inglés' : langRaw.toUpperCase());
         final detail = fileName.isNotEmpty
-            ? fileName.replaceAll(RegExp(r'\.(srt|vtt)$', caseSensitive: false), '')
+            ? fileName.replaceAll(
+                RegExp(r'\.(srt|vtt)$', caseSensitive: false), '')
             : (releaseGroup.isNotEmpty ? releaseGroup : 'OpenSubtitles #$idx');
         final shortDetail =
             detail.length > 48 ? '${detail.substring(0, 48)}…' : detail;
@@ -189,15 +186,12 @@ class ExternalSubtitleService {
     ExternalSubtitleEntry entry, {
     http.Client? client,
   }) async {
-    final httpClient = client ?? http.Client();
-    final owns = client == null;
+    final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
-      final res = await httpClient
-          .get(
-            Uri.parse(entry.url),
-            headers: const {'User-Agent': 'InutixTV/3.3'},
-          )
-          .timeout(const Duration(seconds: 8));
+      final res = await httpClient.get(
+        Uri.parse(entry.url),
+        headers: const {'User-Agent': 'InutixTV/3.3'},
+      ).timeout(const Duration(seconds: 8));
       if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
       final dir = await getTemporaryDirectory();
       final ext = entry.format == 'vtt' ? 'vtt' : 'srt';
@@ -207,8 +201,6 @@ class ExternalSubtitleService {
       return file.path;
     } catch (_) {
       return null;
-    } finally {
-      if (owns) httpClient.close();
     }
   }
 
@@ -231,9 +223,9 @@ class ExternalSubtitleService {
       '$_tmdbBase/$endpoint?query=${Uri.encodeQueryComponent(cleanTitle)}'
       '&language=es-MX$yearParam',
     );
-    final searchRes = await client
-        .get(searchUri, headers: const {'Accept': 'application/json'})
-        .timeout(const Duration(seconds: 5));
+    final searchRes = await client.get(searchUri, headers: const {
+      'Accept': 'application/json'
+    }).timeout(const Duration(seconds: 5));
     if (searchRes.statusCode != 200) return null;
     final decoded = jsonDecode(searchRes.body);
     final results = decoded is Map ? decoded['results'] : null;
@@ -244,9 +236,9 @@ class ExternalSubtitleService {
 
     final kind = isSeries ? 'tv' : 'movie';
     final extUri = Uri.parse('$_tmdbBase/$kind/$tmdbId/external_ids');
-    final extRes = await client
-        .get(extUri, headers: const {'Accept': 'application/json'})
-        .timeout(const Duration(seconds: 5));
+    final extRes = await client.get(extUri, headers: const {
+      'Accept': 'application/json'
+    }).timeout(const Duration(seconds: 5));
     if (extRes.statusCode != 200) return null;
     final extJson = jsonDecode(extRes.body);
     final imdbId =

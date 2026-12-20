@@ -88,7 +88,8 @@ class WatchPartySheet extends StatefulWidget {
         barrierColor: Colors.black.withValues(alpha: 0.78),
         builder: (_) => Dialog(
           backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 48, vertical: 24),
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 48, vertical: 24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 580, maxHeight: 560),
             child: WatchPartySheet(
@@ -180,9 +181,11 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
     _codeCtl.clear();
     final room = _party.room;
     if (room != null && !widget.openedFromPlayer && room.media != null) {
-      final nav = Navigator.of(context);
-      nav.pop();
-      await WatchPartyLauncher.openPlayerForRoom(nav.context, room);
+      final rootNav = Navigator.of(context, rootNavigator: true);
+      Navigator.of(context).pop();
+      if (rootNav.mounted) {
+        await WatchPartyLauncher.openPlayerForRoom(rootNav.context, room);
+      }
     }
   }
 
@@ -197,6 +200,11 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
   Widget build(BuildContext context) {
     final isTv = TvModeService.of(context);
     final accent = AppColors.accentFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final sheetBg = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return ListenableBuilder(
       listenable: _party,
@@ -209,10 +217,10 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                 : const EdgeInsets.fromLTRB(12, 0, 12, 12),
             padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
             decoration: BoxDecoration(
-              color: const Color(0xFF12141B),
+              color: sheetBg,
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.14),
+                color: border,
                 width: 0.9,
               ),
             ),
@@ -228,7 +236,9 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                         height: 4,
                         margin: const EdgeInsets.only(bottom: 12),
                         decoration: BoxDecoration(
-                          color: Colors.white24,
+                          color: isDark
+                              ? Colors.white24
+                              : Colors.black.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(99),
                         ),
                       ),
@@ -254,13 +264,11 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              room == null
-                                  ? 'Salas de Cine'
-                                  : room.name,
+                              room == null ? 'Salas de Cine' : room.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: heading,
                                 fontSize: 16.5,
                                 fontWeight: FontWeight.w800,
                               ),
@@ -274,7 +282,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.62),
+                                color: sub,
                                 fontSize: 12,
                               ),
                             ),
@@ -286,13 +294,14 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                         descendantsAreTraversable: false,
                         borderRadius: BorderRadius.circular(18),
                         onTap: () => Navigator.of(context).pop(),
-                        child: IconButton(
-                          icon: const Icon(
+                        child: SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: Icon(
                             Icons.close_rounded,
-                            color: Colors.white70,
+                            color: sub,
                             size: 20,
                           ),
-                          onPressed: () => Navigator.of(context).pop(),
                         ),
                       ),
                     ],
@@ -313,8 +322,10 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                       ),
                       child: Text(
                         _party.lastError!,
-                        style: const TextStyle(
-                          color: Color(0xFFFFB4B4),
+                        style: TextStyle(
+                          color: isDark
+                              ? const Color(0xFFFFB4B4)
+                              : Colors.red.shade800,
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                         ),
@@ -337,6 +348,11 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
 
   Widget _buildLobbyBody(BuildContext context, Color accent, bool isTv) {
     final item = widget.initialItem;
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final elevated = AppColors.elevatedSurfaceFor(context);
+    final inputBg = AppColors.inputSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -344,9 +360,9 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
+              color: elevated,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+              border: Border.all(color: border),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -354,7 +370,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                 Text(
                   'Crear sala con este título',
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.62),
+                    color: sub,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
                   ),
@@ -364,8 +380,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                   item.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: heading,
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
                   ),
@@ -374,7 +390,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                   Text(
                     'T${widget.initialEpisode!.seasonNumber} · Ep. ${widget.initialEpisode!.episodeNumber}',
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.65),
+                      color: sub,
                       fontSize: 12,
                     ),
                   ),
@@ -403,7 +419,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                               height: 16,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Icon(Icons.add_circle_outline_rounded, size: 19),
+                          : const Icon(Icons.add_circle_outline_rounded,
+                              size: 19),
                       label: const Text(
                         'Crear Sala de Cine',
                         style: TextStyle(fontWeight: FontWeight.w800),
@@ -419,17 +436,17 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.04),
+            color: elevated,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+            border: Border.all(color: border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
+              Text(
                 'Unirse a una sala existente',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: heading,
                   fontSize: 13.5,
                   fontWeight: FontWeight.w800,
                 ),
@@ -438,7 +455,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
               Text(
                 'Ingresa el código de 6 caracteres que compartió tu amigo (ej. TV8K4M).',
                 style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.6),
+                  color: sub,
                   fontSize: 12,
                 ),
               ),
@@ -452,8 +469,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                       textCapitalization: TextCapitalization.characters,
                       maxLength: 10,
                       onSubmitted: (_) => _joinRoom(),
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: heading,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 2.0,
                       ),
@@ -461,16 +478,14 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                         counterText: '',
                         hintText: 'TV8K4M',
                         hintStyle: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.35),
+                          color: sub.withValues(alpha: 0.55),
                           letterSpacing: 2.0,
                         ),
                         filled: true,
-                        fillColor: Colors.black.withValues(alpha: 0.32),
+                        fillColor: inputBg,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.14),
-                          ),
+                          borderSide: BorderSide(color: border),
                         ),
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -491,8 +506,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                       child: ElevatedButton(
                         onPressed: _party.isBusy ? null : _joinRoom,
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: Colors.black,
+                          backgroundColor: accent,
+                          foregroundColor: AppColors.onAccentFor(context),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -521,6 +536,12 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
     bool isTv,
   ) {
     final activeMembers = room.activeMembers();
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final elevated = AppColors.elevatedSurfaceFor(context);
+    final inputBg = AppColors.inputSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -550,8 +571,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                     const SizedBox(height: 2),
                     Text(
                       room.code,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: heading,
                         fontSize: 24,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 3.2,
@@ -584,8 +605,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                     );
                   },
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.25)),
+                    foregroundColor: heading,
+                    side: BorderSide(color: border),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -598,14 +619,15 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                 const SizedBox(width: 6),
                 IconButton(
                   tooltip: 'Copiar invitación completa',
-                  icon: const Icon(Icons.share_rounded, color: Colors.white),
+                  icon: Icon(Icons.share_rounded, color: heading),
                   onPressed: () {
                     Clipboard.setData(
                       ClipboardData(text: _party.buildInviteMessage()),
                     );
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text('Invitación copiada para WhatsApp / Telegram'),
+                        content:
+                            Text('Invitación copiada para WhatsApp / Telegram'),
                         duration: Duration(seconds: 2),
                       ),
                     );
@@ -622,8 +644,9 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
+              color: elevated,
               borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: border),
             ),
             child: Row(
               children: [
@@ -631,7 +654,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                   room.isPlaying
                       ? Icons.play_circle_filled_rounded
                       : Icons.pause_circle_filled_rounded,
-                  color: room.isPlaying ? const Color(0xFF18C75A) : Colors.amber,
+                  color:
+                      room.isPlaying ? const Color(0xFF18C75A) : Colors.amber,
                   size: 22,
                 ),
                 const SizedBox(width: 10),
@@ -643,8 +667,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                         room.media!.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: heading,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w800,
                         ),
@@ -656,7 +680,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.6),
+                          color: sub,
                           fontSize: 11.5,
                         ),
                       ),
@@ -671,21 +695,27 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                     borderRadius: BorderRadius.circular(12),
                     focusColor: accent,
                     onTap: () async {
-                      final nav = Navigator.of(context);
-                      nav.pop();
-                      await WatchPartyLauncher.openPlayerForRoom(
-                        nav.context,
-                        room,
-                      );
+                      final rootNav =
+                          Navigator.of(context, rootNavigator: true);
+                      Navigator.of(context).pop();
+                      if (rootNav.mounted) {
+                        await WatchPartyLauncher.openPlayerForRoom(
+                          rootNav.context,
+                          room,
+                        );
+                      }
                     },
                     child: FilledButton(
                       onPressed: () async {
-                        final nav = Navigator.of(context);
-                        nav.pop();
-                        await WatchPartyLauncher.openPlayerForRoom(
-                          nav.context,
-                          room,
-                        );
+                        final rootNav =
+                            Navigator.of(context, rootNavigator: true);
+                        Navigator.of(context).pop();
+                        if (rootNav.mounted) {
+                          await WatchPartyLauncher.openPlayerForRoom(
+                            rootNav.context,
+                            room,
+                          );
+                        }
                       },
                       style: FilledButton.styleFrom(
                         backgroundColor: accent,
@@ -722,7 +752,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
         Text(
           'Conectados (${activeMembers.length})',
           style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.68),
+            color: sub,
             fontSize: 12,
             fontWeight: FontWeight.w700,
           ),
@@ -734,10 +764,12 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
           children: [
             for (final m in activeMembers)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
+                  color: elevated,
                   borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: border),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -746,17 +778,15 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                       width: 7,
                       height: 7,
                       decoration: BoxDecoration(
-                        color: m.isHost
-                            ? accent
-                            : const Color(0xFF18C75A),
+                        color: m.isHost ? accent : const Color(0xFF18C75A),
                         shape: BoxShape.circle,
                       ),
                     ),
                     const SizedBox(width: 6),
                     Text(
                       m.isHost ? '${m.displayName} (Host)' : m.displayName,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: heading,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -772,7 +802,7 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
         Text(
           'Reacciones rápidas',
           style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.68),
+            color: sub,
             fontSize: 12,
             fontWeight: FontWeight.w700,
           ),
@@ -798,8 +828,9 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                         height: 40,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.07),
+                          color: elevated,
                           borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: border),
                         ),
                         child: Text(
                           emoji,
@@ -821,8 +852,9 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
               constraints: const BoxConstraints(maxHeight: 110),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.28),
+                color: inputBg,
                 borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: border),
               ),
               child: ListView.builder(
                 shrinkWrap: true,
@@ -845,8 +877,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                           ),
                           TextSpan(
                             text: msg.isReaction ? msg.emoji : msg.text,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: heading,
                               fontSize: 12,
                             ),
                           ),
@@ -865,18 +897,18 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                   child: TextField(
                     controller: _chatCtl,
                     onSubmitted: (_) => _sendChat(),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    style: TextStyle(color: heading, fontSize: 13),
                     decoration: InputDecoration(
                       hintText: 'Escribe algo en la sala...',
                       hintStyle: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.4),
+                        color: sub.withValues(alpha: 0.6),
                         fontSize: 12.5,
                       ),
                       filled: true,
-                      fillColor: Colors.black.withValues(alpha: 0.3),
+                      fillColor: inputBg,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
+                        borderSide: BorderSide(color: border),
                       ),
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 12,
@@ -918,7 +950,8 @@ class _WatchPartySheetState extends State<WatchPartySheet> {
                 if (context.mounted) Navigator.of(context).pop();
               },
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFFFF8A8A),
+                foregroundColor:
+                    isDark ? const Color(0xFFFF8A8A) : Colors.red.shade700,
                 side: BorderSide(
                   color: Colors.redAccent.withValues(alpha: 0.45),
                 ),

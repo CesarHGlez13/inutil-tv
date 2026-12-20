@@ -122,7 +122,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
     );
 
     // Iniciar descubrimiento LAN inmediato y refresco
-    unawaited(TvRemoteService.instance.discoverTvLan().then((_) {
+    unawaited(
+        TvRemoteService.instance.discoverTvLan(allowSubnetScan: true).then((_) {
       if (mounted) TvRemoteService.instance.refreshTvStateNow();
     }));
 
@@ -204,8 +205,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
   }
 
   Future<void> _openQrScanner() async {
-    final linked = await Navigator.of(context)
-        .push<bool>(MaterialPageRoute(builder: (_) => const TvQrScannerScreen()));
+    final linked = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => const TvQrScannerScreen()));
     if (linked == true && mounted) {
       setState(() {
         _connecting = true;
@@ -240,8 +241,7 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
 
   void _toggleMode(bool trackpad) {
     setState(() => _trackpadMode = trackpad);
-    SharedPreferences.getInstance()
-        .then((p) => p.setBool(_prefKey, trackpad));
+    SharedPreferences.getInstance().then((p) => p.setBool(_prefKey, trackpad));
   }
 
   // ── Keyboard Bridge ───────────────────────────────────────────────────────
@@ -374,14 +374,15 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                   if (online) ...[
                     // ─── Now Playing card ─────────────────────────────────
                     if (state.hasActiveMedia) ...[
-                      _buildNowPlayingCard(
-                          state, elevated, border, heading, sub, accent, onAccent),
+                      _buildNowPlayingCard(state, elevated, border, heading,
+                          sub, accent, onAccent),
                       const SizedBox(height: 16),
                     ],
 
                     // ─── Keyboard Bridge ──────────────────────────────────
                     if (_keyboardMode)
-                      _buildKeyboardBridge(elevated, border, heading, sub, accent, onAccent)
+                      _buildKeyboardBridge(
+                          elevated, border, heading, sub, accent, onAccent)
                     else ...[
                       // ─── Mode toggle ──────────────────────────────────
                       _buildModeToggle(elevated, border, heading, sub, accent),
@@ -389,13 +390,16 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
 
                       // ─── Trackpad o D-Pad ─────────────────────────────
                       _trackpadMode
-                          ? _buildTrackpad(elevated, border, heading, accent, onAccent)
-                          : _buildDpad(context, elevated, border, heading, accent, onAccent),
+                          ? _buildTrackpad(
+                              elevated, border, heading, accent, onAccent)
+                          : _buildDpad(context, elevated, border, heading,
+                              accent, onAccent),
 
                       const SizedBox(height: 16),
 
                       // ─── Fila: Atrás · Inicio · Buscar · Volumen ─────
-                      _buildSystemRow(elevated, border, heading, accent, onAccent),
+                      _buildSystemRow(
+                          elevated, border, heading, accent, onAccent),
                     ],
 
                     const SizedBox(height: 14),
@@ -412,7 +416,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                     _buildSectionsRow(),
                   ] else ...[
                     // ─── Desconectado ─────────────────────────────────────
-                    _buildDisconnectedCard(elevated, border, heading, sub, accent),
+                    _buildDisconnectedCard(
+                        elevated, border, heading, sub, accent),
                   ],
 
                   // ─── Toast ────────────────────────────────────────────────
@@ -437,7 +442,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                   const SizedBox(height: 16),
 
                   // ─── Vincular QR ─────────────────────────────────────────
-                  _buildQrButton(online, elevated, border, heading, accent, onAccent),
+                  _buildQrButton(
+                      online, elevated, border, heading, accent, onAccent),
                 ],
               );
             },
@@ -593,7 +599,7 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
             if (TvRemoteService.instance.targetTvLanHost == null) {
               unawaited(
                 TvRemoteService.instance
-                    .discoverTvLan()
+                    .discoverTvLan(allowSubnetScan: true)
                     .then((_) => TvRemoteService.instance.refreshTvStateNow()),
               );
             } else {
@@ -672,7 +678,9 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                           ? state.subtitle
                           : (state.isLive
                               ? 'TV en Vivo'
-                              : (state.isPlaying ? 'Reproduciendo' : 'En pausa')),
+                              : (state.isPlaying
+                                  ? 'Reproduciendo'
+                                  : 'En pausa')),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: sub, fontSize: 12),
@@ -697,8 +705,7 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                 overlayColor: accent.withValues(alpha: 0.2),
               ),
               child: Slider(
-                value: (_scrubValue ??
-                        state.positionSec.toDouble())
+                value: (_scrubValue ?? state.positionSec.toDouble())
                     .clamp(0.0, state.durationSec.toDouble()),
                 min: 0,
                 max: state.durationSec.toDouble(),
@@ -738,14 +745,15 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                   icon: Icons.skip_previous_rounded,
                   label: 'Anterior',
                   onTap: hasPrev
-                      ? () => _send('prev_episode', feedback: 'Episodio anterior')
+                      ? () =>
+                          _send('prev_episode', feedback: 'Episodio anterior')
                       : null,
                 ),
               _mediaBtn(
                 icon: Icons.replay_10_rounded,
                 label: '-10s',
-                onTap: () =>
-                    _send('seek_relative', payload: {'seconds': -10}, feedback: '-10 s'),
+                onTap: () => _send('seek_relative',
+                    payload: {'seconds': -10}, feedback: '-10 s'),
               ),
               // ▶ / ⏸ Play/Pausa
               FilledButton(
@@ -758,22 +766,25 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                   padding: const EdgeInsets.all(12),
                 ),
                 child: Icon(
-                  state.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  state.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
                   size: 24,
                 ),
               ),
               _mediaBtn(
                 icon: Icons.forward_10_rounded,
                 label: '+10s',
-                onTap: () =>
-                    _send('seek_relative', payload: {'seconds': 10}, feedback: '+10 s'),
+                onTap: () => _send('seek_relative',
+                    payload: {'seconds': 10}, feedback: '+10 s'),
               ),
               // ⏭ Episodio siguiente o Detener
               if (hasEpisodes && hasNext)
                 _mediaBtn(
                   icon: Icons.skip_next_rounded,
                   label: 'Siguiente',
-                  onTap: () => _send('next_episode', feedback: 'Episodio siguiente'),
+                  onTap: () =>
+                      _send('next_episode', feedback: 'Episodio siguiente'),
                 ),
               _mediaBtn(
                 icon: Icons.stop_rounded,
@@ -813,9 +824,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                               : Colors.transparent,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: selected
-                                ? accent
-                                : sub.withValues(alpha: 0.3),
+                            color:
+                                selected ? accent : sub.withValues(alpha: 0.3),
                           ),
                         ),
                         child: Text(
@@ -952,7 +962,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.swipe_rounded, size: 36, color: heading.withValues(alpha: 0.3)),
+                  Icon(Icons.swipe_rounded,
+                      size: 36, color: heading.withValues(alpha: 0.3)),
                   const SizedBox(height: 8),
                   Text(
                     'Desliza para navegar\nToca para seleccionar',
@@ -994,8 +1005,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
           children: [
             Positioned(
                 top: 6,
-                child: _dpadBtn(
-                    Icons.keyboard_arrow_up_rounded, () => _sendDpad('up'), heading)),
+                child: _dpadBtn(Icons.keyboard_arrow_up_rounded,
+                    () => _sendDpad('up'), heading)),
             Positioned(
                 bottom: 6,
                 child: _dpadBtn(Icons.keyboard_arrow_down_rounded,
@@ -1042,8 +1053,8 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
-        child:
-            SizedBox(width: 52, height: 52, child: Icon(icon, color: color, size: 34)),
+        child: SizedBox(
+            width: 52, height: 52, child: Icon(icon, color: color, size: 34)),
       ),
     );
   }
@@ -1229,14 +1240,20 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
-          _sectionPill('📺 En Vivo',
-              () => _send('nav_tab', payload: {'index': 1}, feedback: 'TV en Vivo')),
+          _sectionPill(
+              '📺 En Vivo',
+              () => _send('nav_tab',
+                  payload: {'index': 1}, feedback: 'TV en Vivo')),
           const SizedBox(width: 8),
-          _sectionPill('🎬 Cine',
-              () => _send('nav_tab', payload: {'index': 2}, feedback: 'Películas')),
+          _sectionPill(
+              '🎬 Cine',
+              () => _send('nav_tab',
+                  payload: {'index': 2}, feedback: 'Películas')),
           const SizedBox(width: 8),
-          _sectionPill('🍿 Series',
-              () => _send('nav_tab', payload: {'index': 3}, feedback: 'Series')),
+          _sectionPill(
+              '🍿 Series',
+              () =>
+                  _send('nav_tab', payload: {'index': 3}, feedback: 'Series')),
           const SizedBox(width: 8),
           _sectionPill('⚡ Anime',
               () => _send('nav_tab', payload: {'index': 4}, feedback: 'Anime')),
@@ -1290,11 +1307,14 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                   style: OutlinedButton.styleFrom(
                     foregroundColor: accent,
                     side: BorderSide(color: accent.withValues(alpha: 0.5)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: () {
                     setState(() => _connecting = true);
-                    unawaited(TvRemoteService.instance.discoverTvLan().then((_) {
+                    unawaited(TvRemoteService.instance
+                        .discoverTvLan(allowSubnetScan: true)
+                        .then((_) {
                       return TvRemoteService.instance.refreshTvStateNow();
                     }).whenComplete(() {
                       if (mounted) setState(() => _connecting = false);
@@ -1356,7 +1376,9 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
       ),
       icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
       label: Text(
-        online ? 'Vincular otra Smart TV por QR' : 'Vincular Smart TV con código QR',
+        online
+            ? 'Vincular otra Smart TV por QR'
+            : 'Vincular Smart TV con código QR',
         style: const TextStyle(fontWeight: FontWeight.w800),
       ),
     );
@@ -1417,16 +1439,12 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon,
-                color: disabled
-                    ? sub.withValues(alpha: 0.3)
-                    : heading,
+                color: disabled ? sub.withValues(alpha: 0.3) : heading,
                 size: 22),
             const SizedBox(height: 2),
             Text(label,
                 style: TextStyle(
-                    color: disabled
-                        ? sub.withValues(alpha: 0.3)
-                        : sub,
+                    color: disabled ? sub.withValues(alpha: 0.3) : sub,
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600)),
           ],

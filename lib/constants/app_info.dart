@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.74';
+  static const String appVersion = '3.3.88';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,13 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Películas y continuidad de la saga: en la ficha de series y anime ahora ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada y acceso directo a la serie principal desde cualquier película',
+    'Vista previa en miniatura al adelantar: al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando sin reinicios al soltar',
+    'Idioma original con subtítulos en español y nuevo panel de Audio: cambia al instante entre Español Latino e idioma original sin perder tu minuto, ahora con nombres claros de idioma, calidad de audio y búsqueda directa de subtítulos',
+    'Tráilers integrados, Calendario de Anime y más formas de descubrir: reproduce tráilers oficiales en HD sin salir de la app, consulta qué animes estrenan capítulo cada día, explora el Top 10, toca cualquier actor o estudio para ver sus obras y filtra búsquedas por idioma o emisión',
+    'Perfil Niños más seguro y fluido: bloquea contenido para adultos y terror sin vaciar el catálogo infantil, con navegación rápida y sin tirones',
+    'Temporadas, episodios y búsqueda siempre en orden: capítulos organizados de principio a fin sin títulos duplicados, mayor estabilidad al reproducir episodios recientes y selección automática de la conexión más rápida',
+    'Selección de servidor optimizada: al adelantar, retroceder o reanudar, la reproducción se mantiene en el servidor rápido y estable que ya estabas usando, en vez de saltar a otro',
     'Decoraciones de temporada vectoriales (nieve navideña y 17 temas del calendario regional) visibles incluso en equipos Xiaomi/HyperOS con animaciones del sistema en 0x, con interruptor en Ajustes',
     'Portadas HD de hasta 1200 px con carga más rápida gracias a Inutix Media Vault y caché compartida en segundo plano',
     'Seguridad reforzada de cuentas y licencias: verificación oficial de la app, conexiones blindadas con pinning TLS y renovación automática de sesión sin interrumpir tu reproducción',
