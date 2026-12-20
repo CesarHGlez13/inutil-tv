@@ -58,6 +58,8 @@ class ProfileService extends ChangeNotifier {
   static const _kActiveIdKey = 'inutix_active_profile_v1';
   static const _kPinHashKey = 'inutix_parental_pin_hash_v1';
   static const _kPinSalt = 'inutix_tv_parental_2026_v1';
+  static const _kVaultPinHashKey = 'inutix_private_vault_pin_hash_v1';
+  static const _kVaultPinSalt = 'inutix_tv_private_vault_2026_v1';
 
   static const List<UserProfile> _defaultProfiles = [
     UserProfile(
@@ -219,6 +221,7 @@ class ProfileService extends ChangeNotifier {
   List<UserProfile> _profiles = List<UserProfile>.from(_defaultProfiles);
   String _activeId = 'main';
   String _pinHash = '';
+  String _vaultPinHash = '';
   bool _loaded = false;
   Future<void>? _loadFuture;
 
@@ -229,6 +232,7 @@ class ProfileService extends ChangeNotifier {
       );
   bool get isKidsMode => activeProfile.isKids;
   bool get hasPin => _pinHash.isNotEmpty;
+  bool get hasPrivateVaultPin => _vaultPinHash.isNotEmpty;
 
   Future<void> load({bool force = false}) {
     if (!force && _loadFuture != null) return _loadFuture!;
@@ -256,6 +260,11 @@ class ProfileService extends ChangeNotifier {
       }
       _activeId = sp.getString(_kActiveIdKey) ?? _profiles.first.id;
       _pinHash = sp.getString(_kPinHashKey) ?? '';
+      try {
+        _vaultPinHash = sp.getString(_kVaultPinHashKey) ?? '';
+      } catch (_) {
+        _vaultPinHash = '';
+      }
       await Future.wait([
         WatchHistory().switchProfile(_activeId),
         MyListService.instance.switchProfile(_activeId),
@@ -279,6 +288,56 @@ class ProfileService extends ChangeNotifier {
     if (uid.isNotEmpty && _hashPin(pin, uid: uid) == _pinHash) return true;
     // Retrocompatibilidad con hashes guardados antes de la sal por UID.
     return _hashPin(pin) == _pinHash;
+  }
+
+  // ── Bóveda Privada (+18): siempre protegida por PIN, jamás persistida abierta ─
+
+  static String _hashVaultPin(String pin, {String? uid}) {
+    final cleanUid = (uid ?? '').trim();
+    final salt =
+        cleanUid.isNotEmpty ? '${_kVaultPinSalt}_$cleanUid' : _kVaultPinSalt;
+    return sha256.convert(utf8.encode('$salt:${pin.trim()}')).toString();
+  }
+
+  bool verifyPrivateVaultPin(String pin) {
+    if (isKidsMode || !hasPrivateVaultPin) return false;
+    final clean = pin.trim();
+    if (!RegExp(r'^\d{4}$').hasMatch(clean)) return false;
+    final uid = InutilAuthService.instance.currentUser?.uid ?? '';
+    if (uid.isNotEmpty && _hashVaultPin(clean, uid: uid) == _vaultPinHash) {
+      return true;
+    }
+    return _hashVaultPin(clean) == _vaultPinHash;
+  }
+
+  Future<bool> setPrivateVaultPin(String newPin) async {
+    if (isKidsMode) return false;
+    final clean = newPin.trim();
+    if (!RegExp(r'^\d{4}$').hasMatch(clean)) return false;
+    final uid = InutilAuthService.instance.currentUser?.uid ?? '';
+    _vaultPinHash = _hashVaultPin(clean, uid: uid);
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kVaultPinHashKey, _vaultPinHash);
+    } catch (_) {}
+    return true;
+  }
+
+  Future<bool> changePrivateVaultPin(String currentPin, String newPin) async {
+    if (!verifyPrivateVaultPin(currentPin)) return false;
+    return setPrivateVaultPin(newPin);
+  }
+
+  Future<bool> clearPrivateVaultPin(String currentPin) async {
+    if (!verifyPrivateVaultPin(currentPin)) return false;
+    _vaultPinHash = '';
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.remove(_kVaultPinHashKey);
+    } catch (_) {}
+    return true;
   }
 
   Future<bool> setPin(String newPin) async {

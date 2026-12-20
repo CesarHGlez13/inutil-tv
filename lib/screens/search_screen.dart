@@ -22,6 +22,7 @@ import '../theme/inutil_icons.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/inutil_tv_keyboard.dart';
 import '../widgets/poster_card.dart';
+import '../widgets/private_vault_gate.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/vod_detail_modal.dart';
 import 'player_screen.dart';
@@ -959,6 +960,16 @@ class _SearchScreenState extends State<SearchScreen> {
   }) async {
     _debounce?.cancel();
     final q = rawQuery.trim();
+    if (moveFocusToResults &&
+        !ProfileService.instance.isKidsMode &&
+        (q == '/18' || q == '1818')) {
+      _controller.clear();
+      _hasText.value = false;
+      if (mounted) {
+        unawaited(PrivateVaultGate.open(context));
+      }
+      return;
+    }
     if (_hasText.value != q.isNotEmpty) {
       _hasText.value = q.isNotEmpty;
     }

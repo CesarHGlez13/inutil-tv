@@ -48,6 +48,7 @@ import 'widgets/liquid_glass_nav_bar.dart';
 import 'widgets/inutil_onboarding_tour.dart';
 import 'widgets/inutil_support_popup.dart';
 import 'widgets/inutil_update_gate.dart';
+import 'widgets/private_vault_gate.dart';
 import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/tv_focusable.dart';
 import 'widgets/tv_remote_sheet.dart';
@@ -252,6 +253,31 @@ class _MainScaffoldState extends State<MainScaffold> {
   ];
 
   Timer? _promoPopupTimer;
+  int _brandSecretTaps = 0;
+  DateTime? _brandSecretLastTap;
+
+  void _onBrandLogoTap() {
+    if (ProfileService.instance.isKidsMode) return;
+    final now = DateTime.now();
+    if (_brandSecretLastTap == null ||
+        now.difference(_brandSecretLastTap!) > const Duration(seconds: 2)) {
+      _brandSecretTaps = 1;
+    } else {
+      _brandSecretTaps++;
+    }
+    _brandSecretLastTap = now;
+    if (_brandSecretTaps >= 5) {
+      _brandSecretTaps = 0;
+      _brandSecretLastTap = null;
+      unawaited(PrivateVaultGate.open(context));
+    }
+  }
+
+  void _onBrandLogoLongPress() {
+    if (ProfileService.instance.isKidsMode) return;
+    _brandSecretTaps = 0;
+    unawaited(PrivateVaultGate.open(context));
+  }
 
   @override
   void initState() {
@@ -781,9 +807,13 @@ class _MainScaffoldState extends State<MainScaffold> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // Marca Inutix TV
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
-                  child: Row(
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _onBrandLogoTap,
+                  onLongPress: _onBrandLogoLongPress,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
+                    child: Row(
                     mainAxisAlignment: showLabels
                         ? MainAxisAlignment.start
                         : MainAxisAlignment.center,
@@ -836,6 +866,7 @@ class _MainScaffoldState extends State<MainScaffold> {
                       ],
                     ],
                   ),
+                ),
                 ),
 
                 // Acceso rápido a Búsqueda
@@ -1077,54 +1108,59 @@ class _MainScaffoldState extends State<MainScaffold> {
             children: [
               Expanded(
                 child: _navIndex == 0
-                    ? Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(7),
-                            child: Image.asset(
-                              'assets/logo.png',
-                              width: 26,
-                              height: 26,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) =>
-                                  const SizedBox.shrink(),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              'Inutix',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: appTabTitleStyle(context).copyWith(
-                                fontSize: 21,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: -0.8,
+                    ? GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _onBrandLogoTap,
+                        onLongPress: _onBrandLogoLongPress,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(7),
+                              child: Image.asset(
+                                'assets/logo.png',
+                                width: 26,
+                                height: 26,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    const SizedBox.shrink(),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.accentFor(context),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'TV',
-                              style: TextStyle(
-                                color: AppColors.onAccentFor(context),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.4,
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Inutix',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: appTabTitleStyle(context).copyWith(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.8,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.accentFor(context),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'TV',
+                                style: TextStyle(
+                                  color: AppColors.onAccentFor(context),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       )
                     : Text(
                         currentTab.title,

@@ -1,5 +1,12 @@
 # Changelog — Inutix TV
 
+## 3.3.89 — 2026-12-20
+- **Películas y continuidad de la saga:** en la ficha de series y anime ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada, marca automática ✓ Vista y acceso directo a la serie principal desde cualquier película.
+- **Vista previa en miniatura al adelantar:** al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando al segundo preciso sin reinicios al soltar.
+- **Idioma original con subtítulos en español y nuevo panel de Audio:** cambia al instante entre Español Latino e idioma original sin perder tu minuto, ahora con nombres claros de idioma, calidad de audio y búsqueda directa de subtítulos.
+- **Tráilers integrados, Calendario de Anime y más formas de descubrir:** reproduce tráilers oficiales en HD sin salir de la app, consulta qué animes estrenan capítulo cada día, explora el Top 10, toca cualquier actor o estudio para ver sus obras y filtra búsquedas por idioma o emisión.
+- **Perfil Niños más seguro y privado:** aislamiento reforzado en perfiles, navegación rápida sin tirones y mejoras generales de estabilidad en el reproductor.
+
 ## 3.3.88 — 2026-12-20
 - **Películas y continuidad de la saga:** en la ficha de series y anime ahora ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada, marca automática `✓ Vista` y acceso directo a la serie principal desde cualquier película.
 - **Vista previa en miniatura al adelantar:** al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando al segundo preciso sin reinicios al soltar.

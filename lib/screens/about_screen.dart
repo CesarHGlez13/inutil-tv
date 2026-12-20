@@ -8,17 +8,46 @@ import '../services/firebase_auth_service.dart';
 import '../services/inutil_update_service.dart';
 import '../services/inutil_wrapped_service.dart';
 import '../services/my_list_service.dart';
+import '../services/profile_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
 import '../widgets/inutil_onboarding_tour.dart';
 import '../widgets/inutil_update_gate.dart';
 import '../widgets/inutil_wrapped_dialog.dart';
+import '../widgets/private_vault_gate.dart';
 
 /// Pantalla «Acerca de la aplicación» de InútilTV v3.0 — estilo Inútil Music:
 /// versión, actualizaciones OTA, novedades, creador, donaciones y contacto.
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
+
+  static int _versionTapCount = 0;
+  static DateTime? _versionLastTap;
+
+  void _onVersionTap(BuildContext context) {
+    final now = DateTime.now();
+    if (!ProfileService.instance.isKidsMode) {
+      if (_versionLastTap == null ||
+          now.difference(_versionLastTap!) > const Duration(seconds: 3)) {
+        _versionTapCount = 1;
+      } else {
+        _versionTapCount++;
+      }
+      _versionLastTap = now;
+      if (_versionTapCount >= 7) {
+        _versionTapCount = 0;
+        _versionLastTap = null;
+        PrivateVaultGate.open(context);
+        return;
+      }
+    }
+    _copyToClipboard(
+      context,
+      '${AppInfo.appName} v${AppInfo.appVersion}',
+      'Versión',
+    );
+  }
 
   Future<void> _openExternalUrl(
     BuildContext context,
@@ -319,11 +348,7 @@ class AboutScreen extends StatelessWidget {
             glyph: InutilGlyph.info,
             title: 'Versión',
             subtitle: 'v${AppInfo.appVersion} · Build Oficial de Producción',
-            onTap: () => _copyToClipboard(
-              context,
-              '${AppInfo.appName} v${AppInfo.appVersion}',
-              'Versión',
-            ),
+            onTap: () => _onVersionTap(context),
           ),
           const SizedBox(height: 10),
 

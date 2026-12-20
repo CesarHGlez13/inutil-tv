@@ -83,6 +83,10 @@ class PlayerScreen extends StatefulWidget {
   /// reproducción (`_canAutoRecoverMidPlayback`), que en clips cortos solo
   /// interrumpe la reproducción sin beneficio.
   final bool isTrailer;
+
+  /// Modo privado (Bóveda +18): nunca guarda historial ni Watch Next, ni
+  /// reporta gustos, ni expone el título en la notificación del sistema.
+  final bool isPrivate;
   final String? animeId;
   final VodItem? vodItem;
   final List<VodEpisode>? episodeList;
@@ -101,6 +105,7 @@ class PlayerScreen extends StatefulWidget {
     this.isVod = false,
     this.isAnime = false,
     this.isTrailer = false,
+    this.isPrivate = false,
     this.animeId,
     this.vodItem,
     this.episodeList,
@@ -476,7 +481,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 2. Respaldo automático con subtítulos en línea (Español).
     final item = widget.vodItem;
-    if (item == null || widget.isTrailer) return;
+    if (item == null || widget.isTrailer || widget.isPrivate) return;
     if (!forceSearch && _autoSubSearchGen == gen) return;
     _autoSubSearchGen = gen;
 
@@ -2585,6 +2590,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     bool forceCompleted = false,
     bool notifyListeners = true,
   }) async {
+    if (widget.isPrivate) return;
     final item = widget.vodItem;
     if (item == null) return;
     final pos = _player.state.position.inSeconds.toDouble();
@@ -2665,8 +2671,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     unawaited(
       DeviceControlService.updateMediaSession(
         active: true,
-        title: _activeTitle.isNotEmpty ? _activeTitle : 'Inutix TV',
-        subtitle: _activeSubtitle,
+        title: widget.isPrivate
+            ? 'Inutix TV'
+            : (_activeTitle.isNotEmpty ? _activeTitle : 'Inutix TV'),
+        subtitle: widget.isPrivate ? 'Reproducción' : _activeSubtitle,
         isPlaying: isPlaying ?? _isPlaying,
         positionMs: _player.state.position.inMilliseconds,
         durationMs: _player.state.duration.inMilliseconds,
