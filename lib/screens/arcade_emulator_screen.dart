@@ -1,24 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_local_server.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/arcade_touch_gamepad.dart';
 import '../widgets/tv_focusable.dart';
 
-/// Pantalla de emulación fullscreen de Inutix Arcade.
+/// Pantalla de emulación fullscreen de Inutix Arcade con Controlador Táctil Pro.
 ///
-/// Corre EmulatorJS (cores WASM bajo demanda) sobre un `HttpServer` local en
-/// `127.0.0.1` sirviendo la ROM descargada directamente desde almacenamiento
-/// local, con soporte de:
-/// - Controles táctiles virtuales en móvil
-/// - Mandos Bluetooth / USB en móvil y Smart TV (Gamepad API)
-/// - Save States persistentes en disco (`inutix_arcade/saves/`)
-/// - Rotación libre Horizontal ↔ Vertical y HUD retráctil minimalista
+/// - En Horizontal: pantalla de juego centrada + controles táctiles multi-touch
+///   ergonómicos en los laterales (D-Pad Pro 8 direcciones con Thumb-Roll o
+///   Joystick Analógico + botones con Roll-Over para correr y saltar con 1 dedo).
+/// - En Vertical: pantalla de juego arriba y consola portátil completa abajo
+///   sin tapar ni un píxel del juego.
+/// - Auto-oculta el táctil si detecta un mando Bluetooth/USB físico (y siempre
+///   puedes mostrarlo/ocultarlo o ajustar tamaño/opacidad/vibración en vivo).
 class ArcadeEmulatorScreen extends StatefulWidget {
   final ArcadeGame game;
   final File romFile;
@@ -34,12 +37,22 @@ class ArcadeEmulatorScreen extends StatefulWidget {
 }
 
 class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
+  static const _kScaleKey = 'inutix_arcade_pad_scale_v1';
+  static const _kOpacityKey = 'inutix_arcade_pad_opacity_v1';
+  static const _kHapticsKey = 'inutix_arcade_pad_haptics_v1';
+  static const _kAnalogKey = 'inutix_arcade_pad_analog_v1';
+
   final _server = ArcadeLocalServer();
   WebViewController? _controller;
   bool _ready = false;
   bool _menuOpen = false;
   bool _landscape = true;
   bool _muted = false;
+  bool _showTouchControls = true;
+  bool _useAnalogStick = false;
+  bool _hapticsEnabled = true;
+  double _controlScale = 1.0;
+  double _controlOpacity = 0.72;
   String? _toastText;
   Timer? _toastTimer;
   String? _bootError;
@@ -47,8 +60,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   @override
   void initState() {
     super.initState();
+    _showTouchControls = !TvModeService.instance.isTv;
+    _useAnalogStick = widget.game.consoleId == 'n64';
     _applyImmersiveAndOrientation(landscape: true);
+    unawaited(_loadPadPrefs());
     WidgetsBinding.instance.addPostFrameCallback((_) => _bootEmulator());
+  }
+
+  Future<void> _loadPadPrefs() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _controlScale = (sp.getDouble(_kScaleKey) ?? 1.0).clamp(0.85, 1.2);
+        _controlOpacity = (sp.getDouble(_kOpacityKey) ?? 0.72).clamp(0.38, 0.92);
+        _hapticsEnabled = sp.getBool(_kHapticsKey) ?? true;
+        if (widget.game.consoleId != 'n64') {
+          _useAnalogStick = sp.getBool(_kAnalogKey) ?? false;
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _savePadPrefs() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setDouble(_kScaleKey, _controlScale);
+      await sp.setDouble(_kOpacityKey, _controlOpacity);
+      await sp.setBool(_kHapticsKey, _hapticsEnabled);
+      if (widget.game.consoleId != 'n64') {
+        await sp.setBool(_kAnalogKey, _useAnalogStick);
+      }
+    } catch (_) {}
   }
 
   Future<void> _applyImmersiveAndOrientation({required bool landscape}) async {
@@ -107,6 +150,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
             if (!mounted) return;
             if (msg.message == 'started') {
               setState(() => _ready = true);
+            } else if (msg.message == 'gamepad:connected') {
+              setState(() => _showTouchControls = false);
+              _showToast('Mando físico conectado · Táctil oculto');
+            } else if (msg.message == 'gamepad:disconnected' &&
+                !TvModeService.instance.isTv) {
+              setState(() => _showTouchControls = true);
+              _showToast('Mando desconectado · Controles táctiles activos');
             }
           },
         )
@@ -120,7 +170,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
           ),
         );
 
-      // Permitir audio/video automático sin bloqueo de gesto en Android WebView.
       final platform = ctrl.platform;
       if (platform is AndroidWebViewController) {
         await platform.setMediaPlaybackRequiresUserGesture(false);
@@ -141,6 +190,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     }
   }
 
+  void _sendInputBatch(List<List<int>> batch) {
+    final ctrl = _controller;
+    if (ctrl == null || batch.isEmpty) return;
+    unawaited(ctrl.runJavaScript('window.inutixBatch(${jsonEncode(batch)});'));
+  }
+
   void _showToast(String text) {
     _toastTimer?.cancel();
     setState(() => _toastText = text);
@@ -157,13 +212,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       final res =
           await ctrl.runJavaScriptReturningResult('window.inutixSaveState()');
       final s = res.toString().replaceAll('"', '');
-      if (s == 'saved') {
-        _showToast('Partida guardada');
-      } else {
-        _showToast('Espera a que el juego termine de iniciar');
-      }
+      _showToast(s == 'saved'
+          ? 'Partida guardada'
+          : 'Espera a que el juego termine de iniciar');
     } catch (_) {
-      _showToast('Usa el botón Guardar del menú inferior del emulador');
+      _showToast('No se pudo guardar la partida');
     }
     if (mounted) setState(() => _menuOpen = false);
   }
@@ -184,7 +237,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         _showToast('Espera a que el juego termine de iniciar');
       }
     } catch (_) {
-      _showToast('No se pudo cargar la partida guardada');
+      _showToast('No se pudo cargar la partida');
     }
     if (mounted) setState(() => _menuOpen = false);
   }
@@ -218,6 +271,46 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       _menuOpen = false;
     });
     await _applyImmersiveAndOrientation(landscape: next);
+    Future.delayed(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      final ctrl = _controller;
+      if (ctrl != null) {
+        unawaited(ctrl.runJavaScript("window.dispatchEvent(new Event('resize'));"));
+      }
+    });
+  }
+
+  void _cycleScale() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_controlScale < 0.95) {
+        _controlScale = 1.0;
+      } else if (_controlScale < 1.1) {
+        _controlScale = 1.16;
+      } else {
+        _controlScale = 0.86;
+      }
+    });
+    unawaited(_savePadPrefs());
+    final label = _controlScale < 0.95
+        ? 'Compacto'
+        : (_controlScale > 1.1 ? 'Grande' : 'Normal');
+    _showToast('Tamaño de controles: $label');
+  }
+
+  void _cycleOpacity() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_controlOpacity < 0.5) {
+        _controlOpacity = 0.72;
+      } else if (_controlOpacity < 0.8) {
+        _controlOpacity = 0.90;
+      } else {
+        _controlOpacity = 0.42;
+      }
+    });
+    unawaited(_savePadPrefs());
+    _showToast('Opacidad: ${(_controlOpacity * 100).round()}%');
   }
 
   @override
@@ -226,6 +319,62 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     unawaited(_server.stop());
     unawaited(_restoreSystemUi());
     super.dispose();
+  }
+
+  Widget _buildGameCanvas(Color accent, ArcadeConsole console) {
+    if (_bootError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline_rounded,
+                  color: AppColors.liveRed, size: 46),
+              const SizedBox(height: 12),
+              Text(
+                _bootError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Volver al catálogo'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_controller != null) {
+      return WebViewWidget(controller: _controller!);
+    }
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircularProgressIndicator(color: accent, strokeWidth: 2.6),
+          const SizedBox(height: 14),
+          Text(
+            widget.game.title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Preparando ${console.fullName}…',
+            style: const TextStyle(
+              color: Color(0xFF8F96A3),
+              fontSize: 12.5,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -242,67 +391,72 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       },
       child: Scaffold(
         backgroundColor: AppColors.carbonScaffold,
-        body: Stack(
-          children: [
-            // ── WebView Emulador ──────────────────────────────────────────
-            if (_bootError != null)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.error_outline_rounded,
-                          color: AppColors.liveRed, size: 46),
-                      const SizedBox(height: 12),
-                      Text(
-                        _bootError!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.white),
+        body: LayoutBuilder(
+          builder: (context, box) {
+            final portraitDeck =
+                !_landscape && _showTouchControls && _bootError == null;
+            final deckHeight = box.maxHeight * 0.48;
+            final safeTop = MediaQuery.paddingOf(context).top;
+
+            return Stack(
+              children: [
+                // ── Canvas del emulador (siempre en el mismo nodo del árbol
+                //    para no recrear el WebView al girar Horizontal <-> Portátil) ──
+                Positioned(
+                  top: portraitDeck ? safeTop : 0,
+                  left: 0,
+                  right: 0,
+                  bottom: portraitDeck ? deckHeight : 0,
+                  child: _buildGameCanvas(accent, console),
+                ),
+
+                // ── Modo Portátil Vertical (consola abajo sin tapar el juego) ──
+                if (portraitDeck)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: deckHeight,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0A0B0F),
+                        border: Border(
+                          top: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.09),
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Volver al catálogo'),
+                      child: ArcadeTouchGamepad(
+                        consoleId: widget.game.consoleId,
+                        accent: accent,
+                        landscape: false,
+                        useAnalogStick: _useAnalogStick,
+                        controlScale: _controlScale,
+                        opacity: _controlOpacity,
+                        hapticsEnabled: _hapticsEnabled,
+                        onInputBatch: _sendInputBatch,
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              )
-            else if (_controller != null)
-              Positioned.fill(
-                child: WebViewWidget(controller: _controller!),
-              )
-            else
-              Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(color: accent, strokeWidth: 2.6),
-                    const SizedBox(height: 14),
-                    Text(
-                      widget.game.title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
+
+                // ── Modo Horizontal (overlay táctil ergonómico en los laterales) ──
+                if (_landscape && _showTouchControls && _bootError == null)
+                  Positioned.fill(
+                    child: ArcadeTouchGamepad(
+                      consoleId: widget.game.consoleId,
+                      accent: accent,
+                      landscape: true,
+                      useAnalogStick: _useAnalogStick,
+                      controlScale: _controlScale,
+                      opacity: _controlOpacity,
+                      hapticsEnabled: _hapticsEnabled,
+                      onInputBatch: _sendInputBatch,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Preparando ${console.fullName}…',
-                      style: const TextStyle(
-                        color: Color(0xFF8F96A3),
-                        fontSize: 12.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+                  ),
 
             // ── Botón discreto HUD superior ───────────────────────────────
             Positioned(
-              top: 10,
+              top: 8,
               left: 12,
               child: SafeArea(
                 child: TvFocusable(
@@ -312,7 +466,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.62),
+                      color: Colors.black.withValues(alpha: 0.65),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: 0.16),
@@ -344,20 +498,20 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
               ),
             ),
 
-            // ── Barra desplegable rápida de acciones ──────────────────────
+            // ── Menú desplegable de partida y personalización táctil ──────
             if (_menuOpen)
               Positioned(
-                top: 52,
+                top: 48,
                 left: 12,
                 right: 12,
                 child: SafeArea(
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
-                      vertical: 10,
+                      vertical: 11,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xEE101116),
+                      color: const Color(0xF0101116),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: 0.14),
@@ -381,22 +535,69 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                           onTap: _loadState,
                         ),
                         _HudActionChip(
+                          icon: _useAnalogStick
+                              ? Icons.control_camera_rounded
+                              : Icons.gamepad_rounded,
+                          label: _useAnalogStick ? 'Usar D-Pad' : 'Usar Stick',
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _useAnalogStick = !_useAnalogStick);
+                            unawaited(_savePadPrefs());
+                            _showToast(_useAnalogStick
+                                ? 'Joystick analógico activado'
+                                : 'D-Pad Pro 8 direcciones activado');
+                          },
+                        ),
+                        _HudActionChip(
+                          icon: Icons.photo_size_select_large_rounded,
+                          label: 'Tamaño',
+                          accent: accent,
+                          onTap: _cycleScale,
+                        ),
+                        _HudActionChip(
+                          icon: Icons.opacity_rounded,
+                          label: 'Opacidad',
+                          accent: accent,
+                          onTap: _cycleOpacity,
+                        ),
+                        _HudActionChip(
+                          icon: Icons.vibration_rounded,
+                          label: _hapticsEnabled ? 'Vibración: Sí' : 'Vibración: No',
+                          accent: accent,
+                          onTap: () {
+                            setState(() => _hapticsEnabled = !_hapticsEnabled);
+                            unawaited(_savePadPrefs());
+                          },
+                        ),
+                        _HudActionChip(
+                          icon: _showTouchControls
+                              ? Icons.visibility_off_rounded
+                              : Icons.visibility_rounded,
+                          label: _showTouchControls
+                              ? 'Ocultar táctil'
+                              : 'Mostrar táctil',
+                          accent: accent,
+                          onTap: () => setState(
+                              () => _showTouchControls = !_showTouchControls),
+                        ),
+                        _HudActionChip(
+                          icon: Icons.screen_rotation_rounded,
+                          label: _landscape ? 'Modo portátil' : 'Horizontal',
+                          accent: accent,
+                          onTap: _toggleOrientation,
+                        ),
+                        _HudActionChip(
                           icon: Icons.refresh_rounded,
                           label: 'Reiniciar',
                           accent: accent,
                           onTap: _restartGame,
                         ),
                         _HudActionChip(
-                          icon: Icons.screen_rotation_rounded,
-                          label: _landscape ? 'Vertical' : 'Horizontal',
-                          accent: accent,
-                          onTap: _toggleOrientation,
-                        ),
-                        _HudActionChip(
                           icon: _muted
                               ? Icons.volume_off_rounded
                               : Icons.volume_up_rounded,
-                          label: _muted ? 'Activar audio' : 'Silenciar',
+                          label: _muted ? 'Audio' : 'Silenciar',
                           accent: accent,
                           onTap: _toggleMute,
                         ),
@@ -416,32 +617,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
             // ── Toast flotante ────────────────────────────────────────────
             if (_toastText != null)
               Positioned(
-                bottom: 24,
-                left: 24,
+                top: 12,
+                left: 96,
                 right: 24,
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 9,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.82),
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(color: accent.withValues(alpha: 0.4)),
-                    ),
-                    child: Text(
-                      _toastText!,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
+                child: SafeArea(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.84),
+                        borderRadius: BorderRadius.circular(24),
+                        border:
+                            Border.all(color: accent.withValues(alpha: 0.45)),
+                      ),
+                      child: Text(
+                        _toastText!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
           ],
+        );
+          },
         ),
       ),
     );

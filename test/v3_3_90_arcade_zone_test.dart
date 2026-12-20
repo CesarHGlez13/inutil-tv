@@ -89,11 +89,14 @@ void main() {
           accentHexCss: '#38bdf8',
         );
 
-        // 1) /play devuelve HTML de EmulatorJS
+        // 1) /play devuelve HTML de EmulatorJS con puente táctil nativo y gamepad web oculto
         final playRes = await http.get(playUri);
         expect(playRes.statusCode, 200);
         expect(playRes.body, contains('cdn.emulatorjs.org/stable/data/loader.js'));
         expect(playRes.body, contains("EJS_core = 'snes'"));
+        expect(playRes.body, contains('window.inutixBatch'));
+        expect(playRes.body, contains('.ejs_virtualGamepad_parent'));
+        expect(playRes.body, contains('gamepadconnected'));
 
         // 2) /rom devuelve los bytes exactos y soporta Range
         final romUri = playUri.replace(

@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'arcade_catalog_service.dart';
 
 /// Servidor HTTP local (`127.0.0.1`) que sirve:
-/// - `/play`: contenedor HTML5 fullscreen con EmulatorJS (WASM bajo demanda)
-///   estilizado con el tema y acento de Inutix TV.
+/// - `/play`: contenedor HTML5 fullscreen con EmulatorJS (WASM bajo demanda),
+///   puente de entrada de latencia cero (`window.inutixBatch`) para el
+///   controlador táctil nativo de Flutter y detección automática de mandos
+///   Bluetooth/USB.
 /// - `/rom`: bytes locales de la ROM descargada (soporta Range y CORS).
 /// - `/save`: lectura/escritura binaria del Save State persistente en disco.
 class ArcadeLocalServer {
@@ -164,7 +166,7 @@ class ArcadeLocalServer {
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>$safeTitle</title>
   <style>
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
     html, body {
       margin: 0;
       padding: 0;
@@ -179,6 +181,15 @@ class ArcadeLocalServer {
     #game {
       width: 100vw;
       height: 100vh;
+    }
+    /* Ocultamos el gamepad virtual rígido de EmulatorJS para usar el
+       controlador nativo Pro multi-touch de Flutter sin superposiciones. */
+    .ejs_virtualGamepad_parent,
+    .ejs_virtualGamepad_open,
+    .ejs_menu_bar_hidden {
+      display: none !important;
+      pointer-events: none !important;
+      opacity: 0 !important;
     }
     #boot-splash {
       position: fixed;
@@ -226,6 +237,7 @@ class ArcadeLocalServer {
     window.EJS_startOnLoaded = true;
     window.EJS_disableDatabases = false;
     window.EJS_AdUrl = '';
+    window.EJS_VirtualGamepadSettings = [];
     window.EJS_Buttons = {
       playPause: true,
       restart: true,
@@ -240,8 +252,8 @@ class ArcadeLocalServer {
       volume: true,
       saveSavFiles: false,
       loadSavFiles: false,
-      quickSave: true,
-      quickLoad: true,
+      quickSave: false,
+      quickLoad: false,
       screenshot: false,
       cacheManager: false,
       exitEmulation: false
@@ -255,15 +267,47 @@ class ArcadeLocalServer {
       }
     }
 
+    function notifyBridge(msg) {
+      try {
+        if (window.InutixBridge) window.InutixBridge.postMessage(msg);
+      } catch (e) {}
+    }
+
     window.EJS_onGameStart = function() {
       hideSplash();
-      if (window.InutixBridge) window.InutixBridge.postMessage('started');
+      notifyBridge('started');
     };
     window.EJS_ready = function() {
-      setTimeout(hideSplash, 1200);
+      setTimeout(hideSplash, 1000);
     };
 
-    // Puente de control desde el HUD nativo de Inutix TV
+    // Detección automática de mandos físicos Bluetooth/USB
+    window.addEventListener('gamepadconnected', function() {
+      notifyBridge('gamepad:connected');
+    });
+    window.addEventListener('gamepaddisconnected', function() {
+      var pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+      if (pads.length === 0) notifyBridge('gamepad:disconnected');
+    });
+
+    // Puente de entrada ultra rápido (batch en 1 llamada JS)
+    window.inutixBatch = function(pairs) {
+      try {
+        var gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+        if (!gm || !gm.simulateInput) return;
+        for (var i = 0; i < pairs.length; i++) {
+          gm.simulateInput(0, pairs[i][0], pairs[i][1]);
+        }
+      } catch (e) {}
+    };
+
+    window.inutixInput = function(idx, val) {
+      try {
+        var gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+        if (gm && gm.simulateInput) gm.simulateInput(0, idx, val);
+      } catch (e) {}
+    };
+
     window.inutixSaveState = async function() {
       try {
         if (!window.EJS_emulator || !window.EJS_emulator.gameManager) return 'not_ready';
