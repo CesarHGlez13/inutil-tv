@@ -455,41 +455,29 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                           ],
                         ),
                       ),
-                      TvFocusable(
-                        key: const ValueKey('arcade-join-multiplayer-btn'),
-                        borderRadius: BorderRadius.circular(18),
-                        onTap: () => _openJoinMultiplayerSheet(context),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cardSurface,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: accent.withValues(alpha: 0.45),
-                              width: 0.85,
+                      Tooltip(
+                        message: 'Multijugador · Unirse a partida',
+                        child: TvFocusable(
+                          key: const ValueKey('arcade-join-multiplayer-btn'),
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () => _openJoinMultiplayerSheet(context),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: cardSurface,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.45),
+                                width: 0.85,
+                              ),
                             ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.groups_rounded,
-                                size: 15,
-                                color: accent,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                'Multijugador',
-                                style: TextStyle(
-                                  color: heading,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
+                            child: Icon(
+                              Icons.groups_rounded,
+                              size: 18,
+                              color: accent,
+                            ),
                           ),
                         ),
                       ),
@@ -674,7 +662,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 if (_railMultiplayerGames().isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
-                      title: 'Multijugador · Juega con amigos (2–4J)',
+                      title: 'Multijugador (2–4J)',
                       games: _railMultiplayerGames(),
                       service: _service,
                       onTap: _showGameDetails,
