@@ -582,6 +582,7 @@ class ArcadeLocalServer {
     var __inutixFpsLast = performance.now();
     var __inutixMirrorEnabled = false;
     var __inutixMirrorLastSent = 0;
+    var __inutixMirrorLastHash = -1;
     var __inutixMirrorCanvas = null;
     var __inutixMirrorCtx = null;
 
@@ -592,21 +593,28 @@ class ArcadeLocalServer {
 
     function __inutixCaptureMirrorFrame(now) {
       if (!__inutixMirrorEnabled) return;
-      // Máximo ~12 fps (cada 82 ms) a 320x240 JPEG/WebP para no impactar al anfitrión
-      if (now - __inutixMirrorLastSent < 82) return;
+      // ~20 fps (cada 50 ms) a 400x300 JPEG 0.55 con deduplicación por hash: la
+      // pantalla espejo del invitado se ve nítida y responde rápido sin saturar al anfitrión.
+      if (now - __inutixMirrorLastSent < 50) return;
       __inutixMirrorLastSent = now;
       try {
         var src = document.querySelector('#game canvas');
         if (!src || src.width < 16 || src.height < 16) return;
         if (!__inutixMirrorCanvas) {
           __inutixMirrorCanvas = document.createElement('canvas');
-          __inutixMirrorCanvas.width = 320;
-          __inutixMirrorCanvas.height = 240;
+          __inutixMirrorCanvas.width = 400;
+          __inutixMirrorCanvas.height = 300;
           __inutixMirrorCtx = __inutixMirrorCanvas.getContext('2d', { alpha: false });
         }
         if (!__inutixMirrorCtx) return;
-        __inutixMirrorCtx.drawImage(src, 0, 0, 320, 240);
-        var dataUrl = __inutixMirrorCanvas.toDataURL('image/jpeg', 0.45);
+        __inutixMirrorCtx.drawImage(src, 0, 0, 400, 300);
+        var dataUrl = __inutixMirrorCanvas.toDataURL('image/jpeg', 0.55);
+        var hash = 0;
+        for (var i = 4; i < dataUrl.length; i += 7) {
+          hash = ((hash << 5) - hash + dataUrl.charCodeAt(i)) | 0;
+        }
+        if (hash === __inutixMirrorLastHash) return;
+        __inutixMirrorLastHash = hash;
         var comma = dataUrl.indexOf(',');
         if (comma !== -1) {
           notifyBridge('mirror:' + dataUrl.substring(comma + 1));

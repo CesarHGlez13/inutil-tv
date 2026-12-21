@@ -138,9 +138,42 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       } else {
         await SystemChrome.setPreferredOrientations([
           DeviceOrientation.portraitUp,
+          DeviceOrientation.portraitDown,
         ]);
       }
     } catch (_) {}
+    // Verificación real: si el sistema ignora la orientación (bloqueo de rotación
+    // de MIUI/HyperOS), reintenta una vez y avisa al usuario con un toast claro
+    // en vez de dejarlo en vertical sin saberlo.
+    Future.delayed(const Duration(milliseconds: 450), () async {
+      if (!mounted) return;
+      final current = MediaQuery.of(context).orientation;
+      final wantLandscape = current == Orientation.landscape;
+      if (wantLandscape != landscape) {
+        try {
+          await SystemChrome.setPreferredOrientations(
+            landscape
+                ? const [
+                    DeviceOrientation.landscapeLeft,
+                    DeviceOrientation.landscapeRight,
+                  ]
+                : const [
+                    DeviceOrientation.portraitUp,
+                    DeviceOrientation.portraitDown,
+                  ],
+          );
+        } catch (_) {}
+        if (mounted &&
+            MediaQuery.of(context).orientation !=
+                (landscape ? Orientation.landscape : Orientation.portrait)) {
+          _showToast(
+            landscape
+                ? 'Desactiva el bloqueo de rotación de tu teléfono para jugar en horizontal'
+                : 'El teléfono sigue en horizontal; gira o desbloquea la rotación',
+          );
+        }
+      }
+    });
   }
 
   Future<void> _restoreSystemUi() async {
