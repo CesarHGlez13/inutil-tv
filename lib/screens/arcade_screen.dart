@@ -1626,8 +1626,10 @@ class _ArcadeJoinMultiplayerSheet extends StatefulWidget {
 class _ArcadeJoinMultiplayerSheetState
     extends State<_ArcadeJoinMultiplayerSheet> {
   final _discovery = ArcadeLanDiscovery();
+  final _onlineCodeCtrl = TextEditingController();
   final _addrCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
+  bool _onlineTab = true;
   bool _connecting = false;
   String? _error;
 
@@ -1647,9 +1649,54 @@ class _ArcadeJoinMultiplayerSheetState
     _discovery.removeListener(_onChanged);
     _discovery.stop();
     _discovery.dispose();
+    _onlineCodeCtrl.dispose();
     _addrCtrl.dispose();
     _codeCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _joinOnline() async {
+    if (_connecting) return;
+    final raw = _onlineCodeCtrl.text.trim();
+    final qrRoom = ArcadeLanRoom.tryParseQrPayload(raw);
+    final code = (qrRoom != null ? qrRoom.code : raw).trim().toUpperCase();
+    if (code.length < 4) {
+      setState(() => _error = 'Escribe el código de 6 letras de la sala');
+      return;
+    }
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+    final client = ArcadeMultiplayerClient();
+    final playerName = ProfileService.instance.activeProfile.name;
+    final ok = await client.connectOnline(
+      code: code,
+      playerName: playerName,
+      autoMirror: true,
+    );
+    if (!mounted) {
+      client.dispose();
+      return;
+    }
+    if (!ok) {
+      final msg = client.disconnectReason ?? 'No se pudo unir a la sala en línea';
+      client.dispose();
+      setState(() {
+        _connecting = false;
+        _error = msg;
+      });
+      return;
+    }
+    final nav = Navigator.of(context);
+    nav.pop();
+    unawaited(
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ArcadeMultiplayerControllerScreen(client: client),
+        ),
+      ),
+    );
   }
 
   Future<void> _joinRoom({
@@ -1699,6 +1746,11 @@ class _ArcadeJoinMultiplayerSheetState
     final rawCode = _codeCtrl.text.trim();
     final qrRoom = ArcadeLanRoom.tryParseQrPayload(rawAddr);
     if (qrRoom != null) {
+      if (qrRoom.host == 'online') {
+        _onlineCodeCtrl.text = qrRoom.code;
+        await _joinOnline();
+        return;
+      }
       await _joinRoom(
         host: qrRoom.host,
         port: qrRoom.port,
@@ -1734,6 +1786,44 @@ class _ArcadeJoinMultiplayerSheetState
     final cardBg = AppColors.cardSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
     final rooms = _discovery.rooms;
+
+    Widget modeTab({
+      required bool active,
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            decoration: BoxDecoration(
+              color: active ? accent : cardBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: active ? accent : border),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 16, color: active ? onAccent : sub),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: active ? onAccent : heading,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Padding(
       padding: EdgeInsets.only(
@@ -1774,7 +1864,7 @@ class _ArcadeJoinMultiplayerSheetState
                           ),
                         ),
                         Text(
-                          'Conecta tu celular como mando inalámbrico + pantalla espejo opcional',
+                          'Juega por Internet (4G/Wi-Fi) o en la misma casa con mando + espejo',
                           style: TextStyle(color: sub, fontSize: 11.5),
                         ),
                       ],
@@ -1782,194 +1872,309 @@ class _ArcadeJoinMultiplayerSheetState
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               Row(
                 children: [
-                  Text(
-                    'Salas detectadas en tu Wi-Fi',
-                    style: TextStyle(
-                      color: heading,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                    ),
+                  modeTab(
+                    active: _onlineTab,
+                    icon: Icons.public_rounded,
+                    label: 'En Línea',
+                    onTap: () => setState(() {
+                      _onlineTab = true;
+                      _error = null;
+                    }),
                   ),
                   const SizedBox(width: 8),
-                  SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: accent,
-                    ),
+                  modeTab(
+                    active: !_onlineTab,
+                    icon: Icons.wifi_rounded,
+                    label: 'Local Wi-Fi${rooms.isNotEmpty ? ' (${rooms.length})' : ''}',
+                    onTap: () => setState(() {
+                      _onlineTab = false;
+                      _error = null;
+                    }),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              if (rooms.isEmpty)
-                Container(
+              const SizedBox(height: 16),
+
+              if (_onlineTab) ...[
+                Text(
+                  'Código de sala En Línea',
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Pide a tu amigo el código de 6 letras desde su menú Multijugador → En Línea. Funciona desde cualquier red o datos 4G/5G.',
+                  style: TextStyle(color: sub, fontSize: 11.5, height: 1.35),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _onlineCodeCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  textAlign: TextAlign.center,
+                  maxLength: 6,
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 6,
+                  ),
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: 'K7M4P2',
+                    hintStyle: TextStyle(
+                      color: sub.withValues(alpha: 0.45),
+                      fontSize: 22,
+                      letterSpacing: 6,
+                    ),
+                    filled: true,
+                    fillColor: AppColors.inputSurfaceFor(context),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: border),
+                    ),
+                  ),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _error!,
+                    style: const TextStyle(
+                      color: AppColors.liveRed,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                SizedBox(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: cardBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: border),
-                  ),
-                  child: Text(
-                    'Buscando salas activas en este Wi-Fi…\nPara crear una sala, inicia cualquier juego y toca «Multijugador» en el menú superior.',
-                    style: TextStyle(color: sub, fontSize: 12, height: 1.4),
-                  ),
-                )
-              else
-                for (final r in rooms)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Material(
-                      color: cardBg,
+                  child: FilledButton.icon(
+                    onPressed: _connecting ? null : _joinOnline,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: onAccent,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
-                        side: BorderSide(color: accent.withValues(alpha: 0.4)),
                       ),
-                      child: ListTile(
-                        leading: CircleAvatar(
-                          backgroundColor: accent.withValues(alpha: 0.18),
-                          child: Icon(Icons.sports_esports_rounded,
-                              color: accent, size: 19),
+                    ),
+                    icon: _connecting
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: onAccent,
+                            ),
+                          )
+                        : const Icon(Icons.public_rounded),
+                    label: Text(
+                      _connecting
+                          ? 'Conectando en línea…'
+                          : 'Unirse a sala En Línea',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                Row(
+                  children: [
+                    Text(
+                      'Salas detectadas en tu Wi-Fi',
+                      style: TextStyle(
+                        color: heading,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: accent,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (rooms.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: border),
+                    ),
+                    child: Text(
+                      'Buscando salas activas en este Wi-Fi…\nPara crear una sala local, inicia un juego y toca «Multijugador → Sala Local Wi-Fi».',
+                      style: TextStyle(color: sub, fontSize: 12, height: 1.4),
+                    ),
+                  )
+                else
+                  for (final r in rooms)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Material(
+                        color: cardBg,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(color: accent.withValues(alpha: 0.4)),
                         ),
-                        title: Text(
-                          r.gameTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: heading,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
+                        child: ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: accent.withValues(alpha: 0.18),
+                            child: Icon(Icons.sports_esports_rounded,
+                                color: accent, size: 19),
                           ),
-                        ),
-                        subtitle: Text(
-                          '${r.consoleName} · ${r.hostName} · ${r.playersCount}/${r.maxPlayers}J',
-                          style: TextStyle(color: sub, fontSize: 11.5),
-                        ),
-                        trailing: FilledButton(
-                          onPressed: (_connecting || r.isFull)
-                              ? null
-                              : () => _joinRoom(
-                                    host: r.host,
-                                    port: r.port,
-                                    code: r.code,
-                                  ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: accent,
-                            foregroundColor: onAccent,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
+                          title: Text(
+                            r.gameTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: heading,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
-                          child: Text(r.isFull ? 'Llena' : 'Unirse'),
+                          subtitle: Text(
+                            '${r.consoleName} · ${r.hostName} · ${r.playersCount}/${r.maxPlayers}J',
+                            style: TextStyle(color: sub, fontSize: 11.5),
+                          ),
+                          trailing: FilledButton(
+                            onPressed: (_connecting || r.isFull)
+                                ? null
+                                : () => _joinRoom(
+                                      host: r.host,
+                                      port: r.port,
+                                      code: r.code,
+                                    ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: accent,
+                              foregroundColor: onAccent,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                            ),
+                            child: Text(r.isFull ? 'Llena' : 'Unirse'),
+                          ),
                         ),
                       ),
                     ),
+                const SizedBox(height: 16),
+                Text(
+                  'Conexión directa por IP y código',
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
                   ),
-              const SizedBox(height: 16),
-              Text(
-                'Conexión directa por IP y código',
-                style: TextStyle(
-                  color: heading,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
                 ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 6,
-                    child: TextField(
-                      controller: _addrCtrl,
-                      style: TextStyle(color: heading, fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: '192.168.1.25:43210',
-                        hintStyle: TextStyle(color: sub, fontSize: 12),
-                        filled: true,
-                        fillColor: AppColors.inputSurfaceFor(context),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: border),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 6,
+                      child: TextField(
+                        controller: _addrCtrl,
+                        style: TextStyle(color: heading, fontSize: 13),
+                        decoration: InputDecoration(
+                          hintText: '192.168.1.25:43210',
+                          hintStyle: TextStyle(color: sub, fontSize: 12),
+                          filled: true,
+                          fillColor: AppColors.inputSurfaceFor(context),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: border),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 3,
-                    child: TextField(
-                      controller: _codeCtrl,
-                      keyboardType: TextInputType.number,
-                      maxLength: 4,
-                      style: TextStyle(color: heading, fontSize: 13),
-                      decoration: InputDecoration(
-                        counterText: '',
-                        hintText: 'Código',
-                        hintStyle: TextStyle(color: sub, fontSize: 12),
-                        filled: true,
-                        fillColor: AppColors.inputSurfaceFor(context),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: border),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: _codeCtrl,
+                        keyboardType: TextInputType.number,
+                        maxLength: 4,
+                        style: TextStyle(color: heading, fontSize: 13),
+                        decoration: InputDecoration(
+                          counterText: '',
+                          hintText: 'Código',
+                          hintStyle: TextStyle(color: sub, fontSize: 12),
+                          filled: true,
+                          fillColor: AppColors.inputSurfaceFor(context),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: border),
+                          ),
                         ),
                       ),
+                    ),
+                  ],
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _error!,
+                    style: const TextStyle(
+                      color: AppColors.liveRed,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: const TextStyle(
-                    color: AppColors.liveRed,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _connecting ? null : _joinManual,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: onAccent,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: _connecting
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: onAccent,
+                            ),
+                          )
+                        : const Icon(Icons.wifi_tethering_rounded),
+                    label: Text(
+                      _connecting ? 'Conectando…' : 'Conectar en Wi-Fi Local',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: _connecting ? null : _joinManual,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: accent,
-                    foregroundColor: onAccent,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  icon: _connecting
-                      ? SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: onAccent,
-                          ),
-                        )
-                      : const Icon(Icons.wifi_tethering_rounded),
-                  label: Text(
-                    _connecting ? 'Conectando…' : 'Conectar como Jugador 2–4',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ),
             ],
           ),
         ),

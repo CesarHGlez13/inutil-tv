@@ -209,5 +209,150 @@ void main() {
         host.dispose();
       }
     });
+
+    test(
+        'Multijugador En Línea (wss://api.inutix.com/v1/arcade/ws): autentica por Bearer header (cero token en URL), crea código 6 chars, sincroniza J2 y espejo',
+        () async {
+      // Mini relay simulando exactamente inutix_relay_edge_go/arcade_hub.go
+      final relayServer =
+          await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final seenAuthHeaders = <String>[];
+      final seenQueryStrings = <String>[];
+      WebSocket? hostSock;
+      WebSocket? guestSock;
+      String roomCode = 'K7M4P2';
+
+      relayServer.listen((req) async {
+        seenAuthHeaders.add(req.headers.value('authorization') ?? '');
+        seenQueryStrings.add(req.uri.query);
+        final role = req.uri.queryParameters['role'];
+        final ws = await WebSocketTransformer.upgrade(req);
+        if (role == 'host') {
+          hostSock = ws;
+          ws.add(jsonEncode({'t': 'hosted', 'code': roomCode, 'maxPlayers': 4}));
+          ws.listen((raw) {
+            final m = jsonDecode(raw as String) as Map;
+            if (m['t'] == 'frame' && guestSock != null) {
+              guestSock!.add(jsonEncode({'t': 'frame', 'd': m['d']}));
+            }
+          });
+        } else if (role == 'guest') {
+          guestSock = ws;
+          ws.add(jsonEncode({
+            't': 'welcome',
+            'slot': 1,
+            'playerNumber': 2,
+            'code': roomCode,
+            'gameTitle': 'Crash Team Racing',
+            'consoleId': 'ps1',
+            'consoleName': 'PS1',
+            'hostName': 'Cesar',
+          }));
+          hostSock?.add(jsonEncode({'t': 'join', 'slot': 1, 'name': 'Luis'}));
+          ws.listen(
+            (raw) {
+              final m = jsonDecode(raw as String) as Map;
+              if (m['t'] == 'in') {
+                hostSock?.add(
+                    jsonEncode({'t': 'in', 'slot': 1, 'b': m['b']}));
+              } else if (m['t'] == 'mirror') {
+                hostSock?.add(jsonEncode({
+                  't': 'mirror',
+                  'slot': 1,
+                  'on': m['on'],
+                  'anyMirror': m['on'],
+                }));
+              }
+            },
+            onDone: () {
+              hostSock?.add(
+                  jsonEncode({'t': 'leave', 'slot': 1, 'anyMirror': false}));
+            },
+          );
+        }
+      });
+
+      final host = ArcadeMultiplayerHost();
+      final client = ArcadeMultiplayerClient();
+      final inputs = <(int, List<List<int>>)>[];
+      final inputDone = Completer<void>();
+      final mirrorDone = Completer<bool>();
+      final frameDone = Completer<Uint8List>();
+      final ps1Game = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.consoleId == 'ps1');
+      final ps1Console = ArcadeCatalogService.consoleById('ps1');
+      final wsUrl = 'ws://127.0.0.1:${relayServer.port}/v1/arcade/ws';
+
+      try {
+        final okHost = await host.startOnline(
+          game: ps1Game,
+          console: ps1Console,
+          hostName: 'Cesar',
+          wsBaseUrlOverride: wsUrl,
+          authTokenOverride: 'inutix_ses_test_token_123',
+          onInput: (slot, b) {
+            inputs.add((slot, b));
+            if (!inputDone.isCompleted) inputDone.complete();
+          },
+          onPlayerDisconnected: (_) {},
+          onMirrorNeedChanged: (on) {
+            if (on && !mirrorDone.isCompleted) mirrorDone.complete(true);
+          },
+        );
+        expect(okHost, isTrue);
+        expect(host.isOnline, isTrue);
+        expect(host.code, 'K7M4P2');
+
+        client.mirrorFrameNotifier.addListener(() {
+          final v = client.mirrorFrameNotifier.value;
+          if (v != null && !frameDone.isCompleted) frameDone.complete(v);
+        });
+        final okGuest = await client.connectOnline(
+          code: 'k7m4p2',
+          playerName: 'Luis',
+          autoMirror: true,
+          wsBaseUrlOverride: wsUrl,
+          authTokenOverride: 'inutix_ses_guest_456',
+        );
+        expect(okGuest, isTrue);
+        expect(client.playerNumber, 2);
+        expect(client.mirrorEnabled, isTrue);
+
+        // Regla de seguridad: token SIEMPRE en header Bearer y NUNCA en query string
+        expect(seenAuthHeaders,
+            containsAll(['Bearer inutix_ses_test_token_123', 'Bearer inutix_ses_guest_456']));
+        for (final qs in seenQueryStrings) {
+          expect(qs, isNot(contains('inutix_ses_')));
+          expect(qs, isNot(contains('token')));
+        }
+
+        // Espejo automático activado -> Host recibe petición y envía fotograma
+        expect(await mirrorDone.future.timeout(const Duration(seconds: 3)), isTrue);
+        final jpeg = Uint8List.fromList([0xFF, 0xD8, 1, 2, 3, 4]);
+        host.broadcastMirrorFrame(base64Encode(jpeg));
+        expect(await frameDone.future.timeout(const Duration(seconds: 3)), jpeg);
+
+        // Input J2 -> llega a Host con slot 1
+        client.sendInputBatch([
+          [9, 1],
+        ]);
+        await inputDone.future.timeout(const Duration(seconds: 3));
+        expect(inputs.first.$1, 1);
+        expect(inputs.first.$2, [
+          [9, 1],
+        ]);
+
+        // QR online roundtrip
+        final qr = host.roomDescriptor!.toQrPayload(isOnline: true);
+        final parsed = ArcadeLanRoom.tryParseQrPayload(qr);
+        expect(parsed?.host, 'online');
+        expect(parsed?.code, 'K7M4P2');
+      } finally {
+        client.dispose();
+        await host.stop();
+        host.dispose();
+        await relayServer.close(force: true);
+      }
+    });
   });
 }

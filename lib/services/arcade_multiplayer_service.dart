@@ -5,9 +5,16 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'arcade_catalog_service.dart';
+import 'firebase_auth_service.dart';
 
 /// Puerto UDP estándar de descubrimiento LAN para salas Inutix Arcade.
 const int kArcadeDiscoveryUdpPort = 41236;
+
+/// Endpoint oficial WebSocket TLS 1.3 para Multijugador En Línea en `huawei-edge`.
+const String kArcadeOnlineWsUrl = 'wss://api.inutix.com/v1/arcade/ws';
+
+/// Modo de transporte de una sala multijugador Arcade.
+enum ArcadeMultiplayerMode { lan, online }
 
 /// Sala multijugador activa descubierta en la red Wi-Fi local (o por QR/IP).
 @immutable
@@ -40,23 +47,51 @@ class ArcadeLanRoom {
   bool get isFull => playersCount >= maxPlayers;
 
   /// Payload compacto para generar un código QR escaneable o compartir en texto.
-  String toQrPayload() => Uri(
-        scheme: 'inutix-arcade',
-        host: host,
-        port: port,
+  String toQrPayload({bool isOnline = false}) {
+    if (isOnline) {
+      return Uri(
+        scheme: 'inutix-arcade-online',
+        host: code.toUpperCase(),
         queryParameters: {
-          'code': code,
           'console': consoleId,
           'game': gameTitle,
           'host': hostName,
         },
       ).toString();
+    }
+    return Uri(
+      scheme: 'inutix-arcade',
+      host: host,
+      port: port,
+      queryParameters: {
+        'code': code,
+        'console': consoleId,
+        'game': gameTitle,
+        'host': hostName,
+      },
+    ).toString();
+  }
 
   static ArcadeLanRoom? tryParseQrPayload(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     try {
       final uri = Uri.parse(trimmed);
+      if (uri.scheme == 'inutix-arcade-online' && uri.host.isNotEmpty) {
+        final cid = uri.queryParameters['console'] ?? 'snes';
+        final console = ArcadeCatalogService.consoleById(cid);
+        return ArcadeLanRoom(
+          host: 'online',
+          port: 443,
+          code: uri.host.toUpperCase(),
+          gameTitle: uri.queryParameters['game'] ?? 'Partida Online',
+          consoleId: console.id,
+          consoleName: console.shortName,
+          hostName: uri.queryParameters['host'] ?? 'Anfitrión',
+          playersCount: 1,
+          lastSeen: DateTime.now(),
+        );
+      }
       if (uri.scheme == 'inutix-arcade' && uri.host.isNotEmpty && uri.port > 0) {
         final cid = uri.queryParameters['console'] ?? 'snes';
         final console = ArcadeCatalogService.consoleById(cid);
@@ -155,11 +190,15 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   HttpServer? _httpServer;
   RawDatagramSocket? _udpSocket;
   Timer? _beaconTimer;
+  WebSocket? _onlineSocket;
+  Timer? _onlinePingTimer;
 
+  ArcadeMultiplayerMode _mode = ArcadeMultiplayerMode.lan;
   String _hostIp = '127.0.0.1';
   int _port = 0;
   String _code = '';
   String _hostName = 'Anfitrión';
+  String? _lastError;
   ArcadeGame? _game;
   ArcadeConsole? _console;
 
@@ -168,6 +207,7 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   void Function(bool anyMirrorActive)? _onMirrorNeedChanged;
 
   final Map<int, _GuestConn> _guests = {};
+  final Map<int, ArcadeConnectedPlayer> _onlinePlayers = {};
   bool _running = false;
   bool _disposed = false;
   bool _lastMirrorNeeded = false;
@@ -177,25 +217,32 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   }
 
   bool get isRunning => _running;
+  ArcadeMultiplayerMode get mode => _mode;
+  bool get isOnline => _mode == ArcadeMultiplayerMode.online;
   String get hostIp => _hostIp;
   int get port => _port;
   String get code => _code;
-  String get addressLabel => '$_hostIp:$_port';
-  int get totalPlayers => 1 + _guests.length;
-  bool get hasMirrorSubscribers =>
-      _guests.values.any((g) => g.mirrorEnabled);
+  String? get lastError => _lastError;
+  String get addressLabel => isOnline ? 'En línea (api.inutix.com)' : '$_hostIp:$_port';
+  int get totalPlayers =>
+      1 + (isOnline ? _onlinePlayers.length : _guests.length);
+  bool get hasMirrorSubscribers => isOnline
+      ? _onlinePlayers.values.any((p) => p.mirrorEnabled)
+      : _guests.values.any((g) => g.mirrorEnabled);
 
   List<ArcadeConnectedPlayer> get connectedPlayers {
-    final list = _guests.values.map((g) => g.toModel()).toList()
-      ..sort((a, b) => a.slot.compareTo(b.slot));
+    final list = isOnline
+        ? _onlinePlayers.values.toList()
+        : _guests.values.map((g) => g.toModel()).toList();
+    list.sort((a, b) => a.slot.compareTo(b.slot));
     return List.unmodifiable(list);
   }
 
   ArcadeLanRoom? get roomDescriptor {
     if (!_running || _game == null || _console == null) return null;
     return ArcadeLanRoom(
-      host: _hostIp,
-      port: _port,
+      host: isOnline ? 'online' : _hostIp,
+      port: isOnline ? 443 : _port,
       code: _code,
       gameTitle: _game!.title,
       consoleId: _console!.id,
@@ -205,6 +252,20 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
       maxPlayers: maxPlayers,
       lastSeen: DateTime.now(),
     );
+  }
+
+  static Future<Map<String, dynamic>> _buildOnlineAuthHeaders({
+    String? tokenOverride,
+  }) async {
+    var token = tokenOverride?.trim() ?? '';
+    if (token.isEmpty) {
+      try {
+        await InutilAuthService.instance.ensureFreshIdToken();
+        token = InutilAuthService.instance.currentUser?.idToken.trim() ?? '';
+      } catch (_) {}
+    }
+    if (token.isEmpty) return const {};
+    return {'Authorization': 'Bearer $token'};
   }
 
   static Future<String> resolveLocalLanIp() async {
@@ -254,6 +315,8 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     InternetAddress? bindAddress,
   }) async {
     if (_running) return true;
+    _mode = ArcadeMultiplayerMode.lan;
+    _lastError = null;
     _game = game;
     _console = console;
     _hostName = hostName.trim().isEmpty ? 'Jugador 1' : hostName.trim();
@@ -476,7 +539,176 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// Inicia una sala **En Línea (Internet)** sobre `wss://api.inutix.com/v1/arcade/ws`
+  /// con código único de 6 caracteres (funciona en 4G/5G y distintos Wi-Fi).
+  Future<bool> startOnline({
+    required ArcadeGame game,
+    required ArcadeConsole console,
+    required String hostName,
+    required void Function(int slot, List<List<int>> batch) onInput,
+    required void Function(int slot) onPlayerDisconnected,
+    required void Function(bool anyMirrorActive) onMirrorNeedChanged,
+    String? wsBaseUrlOverride,
+    String? authTokenOverride,
+  }) async {
+    if (_running) await stop(notify: false);
+    _mode = ArcadeMultiplayerMode.online;
+    _lastError = null;
+    _game = game;
+    _console = console;
+    _hostName = hostName.trim().isEmpty ? 'Jugador 1' : hostName.trim();
+    _onInput = onInput;
+    _onPlayerDisconnected = onPlayerDisconnected;
+    _onMirrorNeedChanged = onMirrorNeedChanged;
+    _onlinePlayers.clear();
+
+    final base = Uri.parse(wsBaseUrlOverride ?? kArcadeOnlineWsUrl);
+    final uri = base.replace(
+      queryParameters: {
+        'role': 'host',
+        'console': console.id,
+        'consoleName': console.shortName,
+        'game': game.title,
+        'name': _hostName,
+      },
+    );
+    final headers =
+        await _buildOnlineAuthHeaders(tokenOverride: authTokenOverride);
+
+    final hostedCompleter = Completer<bool>();
+    try {
+      _onlineSocket = await WebSocket.connect(
+        uri.toString(),
+        headers: headers,
+      ).timeout(const Duration(seconds: 8));
+
+      _onlineSocket!.listen(
+        (raw) {
+          if (raw is! String) return;
+          try {
+            final msg = jsonDecode(raw);
+            if (msg is! Map) return;
+            final t = msg['t'];
+            if (t == 'hosted') {
+              _code = (msg['code'] ?? '').toString().trim().toUpperCase();
+              _running = _code.isNotEmpty;
+              if (!hostedCompleter.isCompleted) {
+                hostedCompleter.complete(_running);
+              }
+              _safeNotify();
+            } else if (t == 'join') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              final name = (msg['name'] ?? 'Jugador ${slot + 1}').toString();
+              _onlinePlayers[slot] = ArcadeConnectedPlayer(
+                slot: slot,
+                name: name,
+                connectedAt: DateTime.now(),
+              );
+              _safeNotify();
+            } else if (t == 'in') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              final b = msg['b'];
+              if (b is List && b.isNotEmpty) {
+                final parsed = <List<int>>[];
+                for (final pair in b) {
+                  if (pair is List && pair.length >= 2) {
+                    final idx = (pair[0] as num?)?.toInt();
+                    final val = (pair[1] as num?)?.toInt();
+                    if (idx != null && val != null && idx >= 0 && idx <= 23) {
+                      parsed.add([idx, val]);
+                    }
+                  }
+                }
+                if (parsed.isNotEmpty) {
+                  _onInput?.call(slot, parsed);
+                }
+              }
+            } else if (t == 'mirror') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              final on = msg['on'] == true;
+              final cur = _onlinePlayers[slot];
+              if (cur != null) {
+                _onlinePlayers[slot] = ArcadeConnectedPlayer(
+                  slot: cur.slot,
+                  name: cur.name,
+                  mirrorEnabled: on,
+                  connectedAt: cur.connectedAt,
+                );
+              }
+              _syncMirrorNeed();
+              _safeNotify();
+            } else if (t == 'leave') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              if (_onlinePlayers.remove(slot) != null) {
+                _onPlayerDisconnected?.call(slot);
+                _syncMirrorNeed();
+                _safeNotify();
+              }
+            }
+          } catch (_) {}
+        },
+        onDone: () {
+          if (!hostedCompleter.isCompleted) {
+            hostedCompleter.complete(false);
+          }
+          if (_running && isOnline) {
+            _lastError ??= 'Se perdió la conexión con el servidor en línea';
+            unawaited(stop());
+          }
+        },
+        onError: (_) {
+          if (!hostedCompleter.isCompleted) {
+            hostedCompleter.complete(false);
+          }
+          if (_running && isOnline) {
+            _lastError ??= 'Error de red en la sala en línea';
+            unawaited(stop());
+          }
+        },
+        cancelOnError: true,
+      );
+
+      final ok = await hostedCompleter.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => false,
+      );
+      if (!ok) {
+        _lastError ??= 'El servidor en línea no respondió (verifica tu conexión)';
+        await stop(notify: true);
+        return false;
+      }
+
+      _onlinePingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (_onlineSocket?.readyState == WebSocket.open) {
+          _onlineSocket!.add(jsonEncode({
+            't': 'ping',
+            'ts': DateTime.now().millisecondsSinceEpoch,
+          }));
+        }
+      });
+      return true;
+    } catch (e) {
+      debugPrint('[ArcadeMP] Online host error: $e');
+      _lastError = 'No se pudo conectar al servidor en línea (api.inutix.com)';
+      await stop(notify: true);
+      return false;
+    }
+  }
+
   Future<void> kickPlayer(int slot) async {
+    if (isOnline) {
+      if (_onlineSocket?.readyState == WebSocket.open) {
+        try {
+          _onlineSocket!.add(jsonEncode({'t': 'kick', 'slot': slot}));
+        } catch (_) {}
+      }
+      if (_onlinePlayers.remove(slot) != null) {
+        _onPlayerDisconnected?.call(slot);
+        _syncMirrorNeed();
+        _safeNotify();
+      }
+      return;
+    }
     final g = _guests[slot];
     if (g == null) return;
     try {
@@ -489,6 +721,14 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   void broadcastMirrorFrame(String base64Jpeg) {
     if (!_running || !hasMirrorSubscribers || base64Jpeg.isEmpty) return;
     final payload = jsonEncode({'t': 'frame', 'd': base64Jpeg});
+    if (isOnline) {
+      try {
+        if (_onlineSocket?.readyState == WebSocket.open) {
+          _onlineSocket!.add(payload);
+        }
+      } catch (_) {}
+      return;
+    }
     for (final g in _guests.values) {
       if (!g.mirrorEnabled) continue;
       try {
@@ -503,10 +743,22 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _running = false;
     _beaconTimer?.cancel();
     _beaconTimer = null;
+    _onlinePingTimer?.cancel();
+    _onlinePingTimer = null;
     try {
       _udpSocket?.close();
     } catch (_) {}
     _udpSocket = null;
+    final onlineSock = _onlineSocket;
+    _onlineSocket = null;
+    try {
+      await onlineSock?.close();
+    } catch (_) {}
+    final onlineSlots = _onlinePlayers.keys.toList();
+    _onlinePlayers.clear();
+    for (final s in onlineSlots) {
+      _onPlayerDisconnected?.call(s);
+    }
     final slots = _guests.keys.toList();
     for (final s in slots) {
       _removeGuest(s);
@@ -653,8 +905,6 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     required String code,
     required String playerName,
   }) async {
-    await disconnect();
-    _disconnectReason = null;
     final cleanName = playerName.trim().isEmpty ? 'Jugador' : playerName.trim();
     final uri = Uri(
       scheme: 'ws',
@@ -666,11 +916,64 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
         'name': cleanName,
       },
     );
+    return _connectSocket(
+      uri: uri,
+      headers: const {},
+      autoMirror: false,
+      errorFallback: 'No se pudo conectar (revisa Wi-Fi y código)',
+    );
+  }
+
+  /// Se une a una sala **En Línea (Internet)** solo con el código de 6 letras,
+  /// activando automáticamente Pantalla Espejo en vivo.
+  Future<bool> connectOnline({
+    required String code,
+    required String playerName,
+    bool autoMirror = true,
+    String? wsBaseUrlOverride,
+    String? authTokenOverride,
+  }) async {
+    final cleanCode = code.trim().toUpperCase();
+    if (cleanCode.length < 4) {
+      _disconnectReason = 'Ingresa el código de sala válido';
+      _safeNotify();
+      return false;
+    }
+    final cleanName = playerName.trim().isEmpty ? 'Jugador' : playerName.trim();
+    final base = Uri.parse(wsBaseUrlOverride ?? kArcadeOnlineWsUrl);
+    final uri = base.replace(
+      queryParameters: {
+        'role': 'guest',
+        'code': cleanCode,
+        'name': cleanName,
+      },
+    );
+    final headers = await ArcadeMultiplayerHost._buildOnlineAuthHeaders(
+      tokenOverride: authTokenOverride,
+    );
+    return _connectSocket(
+      uri: uri,
+      headers: headers,
+      autoMirror: autoMirror,
+      errorFallback: 'Sala no encontrada o cerrada (revisa el código)',
+    );
+  }
+
+  Future<bool> _connectSocket({
+    required Uri uri,
+    required Map<String, dynamic> headers,
+    required bool autoMirror,
+    required String errorFallback,
+  }) async {
+    await disconnect();
+    _disconnectReason = null;
 
     final welcomeCompleter = Completer<bool>();
     try {
-      _socket = await WebSocket.connect(uri.toString())
-          .timeout(const Duration(seconds: 6));
+      _socket = await WebSocket.connect(
+        uri.toString(),
+        headers: headers,
+      ).timeout(const Duration(seconds: 7));
       _socket!.listen(
         (raw) {
           if (raw is! String) return;
@@ -688,24 +991,27 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
               if (!welcomeCompleter.isCompleted) {
                 welcomeCompleter.complete(true);
               }
-              notifyListeners();
+              _safeNotify();
             } else if (type == 'pong') {
               final sentTs = (msg['ts'] as num?)?.toInt();
               if (sentTs != null) {
-                final ms =
-                    (DateTime.now().millisecondsSinceEpoch - sentTs).clamp(0, 999);
+                final ms = (DateTime.now().millisecondsSinceEpoch - sentTs)
+                    .clamp(0, 999);
                 if ((ms - _latencyMs).abs() >= 2) {
                   _latencyMs = ms;
-                  notifyListeners();
+                  _safeNotify();
                 }
               }
             } else if (type == 'frame') {
               final b64 = msg['d'];
-              if (b64 is String && b64.isNotEmpty) {
+              if (b64 is String && b64.isNotEmpty && !_disposed) {
                 mirrorFrameNotifier.value = base64Decode(b64);
               }
             } else if (type == 'kicked') {
               _disconnectReason = 'El anfitrión cerró tu conexión';
+              unawaited(disconnect(keepReason: true));
+            } else if (type == 'closed') {
+              _disconnectReason = 'El anfitrión cerró la sala';
               unawaited(disconnect(keepReason: true));
             }
           } catch (_) {}
@@ -725,7 +1031,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
           if (!welcomeCompleter.isCompleted) {
             welcomeCompleter.complete(false);
           }
-          _disconnectReason ??= 'Se perdió la conexión Wi-Fi con la sala';
+          _disconnectReason ??= 'Se perdió la conexión con la sala';
           _connected = false;
           _pingTimer?.cancel();
           _safeNotify();
@@ -734,13 +1040,17 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       );
 
       final ok = await welcomeCompleter.future.timeout(
-        const Duration(seconds: 5),
+        const Duration(seconds: 6),
         onTimeout: () => false,
       );
       if (!ok) {
-        _disconnectReason ??= 'Código incorrecto o sala llena';
+        _disconnectReason ??= errorFallback;
         await disconnect(keepReason: true);
         return false;
+      }
+
+      if (autoMirror) {
+        setMirrorEnabled(true);
       }
 
       _pingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
@@ -754,7 +1064,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       return true;
     } catch (e) {
       debugPrint('[ArcadeMP] Client connect error: $e');
-      _disconnectReason = 'No se pudo conectar (revisa Wi-Fi y código)';
+      _disconnectReason = errorFallback;
       await disconnect(keepReason: true);
       return false;
     }

@@ -307,26 +307,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   Future<void> _openMultiplayerSheet() async {
     HapticFeedback.selectionClick();
-    if (!_mpHost.isRunning) {
-      final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
-      final hostName = ProfileService.instance.activeProfile.name;
-      final ok = await _mpHost.start(
-        game: widget.game,
-        console: console,
-        hostName: hostName,
-        onInput: _sendRemotePlayerBatch,
-        onPlayerDisconnected: _releaseRemotePlayer,
-        onMirrorNeedChanged: _setMirrorActive,
-      );
-      if (!ok) {
-        _showToast('No se pudo abrir la sala Wi-Fi Multijugador');
-        return;
-      }
-      _showToast('Sala Multijugador abierta · Código ${_mpHost.code}');
-    }
     if (!mounted) return;
     setState(() => _menuOpen = false);
     final accent = AppColors.accentFor(context);
+    var startingOnline = false;
+    var startingLan = false;
+    String? startErr;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -336,246 +322,469 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (sheetCtx) {
-        return AnimatedBuilder(
-          animation: _mpHost,
-          builder: (context, _) {
-            final room = _mpHost.roomDescriptor;
-            final players = _mpHost.connectedPlayers;
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white24,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return AnimatedBuilder(
+              animation: _mpHost,
+              builder: (context, _) {
+                final room = _mpHost.roomDescriptor;
+                final players = _mpHost.connectedPlayers;
+                final isOnline = _mpHost.isOnline;
+
+                Future<void> launchOnline() async {
+                  if (startingOnline || startingLan) return;
+                  setSheetState(() {
+                    startingOnline = true;
+                    startErr = null;
+                  });
+                  final console =
+                      ArcadeCatalogService.consoleById(widget.game.consoleId);
+                  final hostName = ProfileService.instance.activeProfile.name;
+                  final ok = await _mpHost.startOnline(
+                    game: widget.game,
+                    console: console,
+                    hostName: hostName,
+                    onInput: _sendRemotePlayerBatch,
+                    onPlayerDisconnected: _releaseRemotePlayer,
+                    onMirrorNeedChanged: _setMirrorActive,
+                  );
+                  if (!sheetCtx.mounted) return;
+                  setSheetState(() {
+                    startingOnline = false;
+                    if (!ok) {
+                      startErr = _mpHost.lastError ??
+                          'No se pudo abrir la sala en línea';
+                    }
+                  });
+                  if (ok) {
+                    _showToast('Sala En Línea abierta · Código ${_mpHost.code}');
+                  }
+                }
+
+                Future<void> launchLan() async {
+                  if (startingOnline || startingLan) return;
+                  setSheetState(() {
+                    startingLan = true;
+                    startErr = null;
+                  });
+                  final console =
+                      ArcadeCatalogService.consoleById(widget.game.consoleId);
+                  final hostName = ProfileService.instance.activeProfile.name;
+                  final ok = await _mpHost.start(
+                    game: widget.game,
+                    console: console,
+                    hostName: hostName,
+                    onInput: _sendRemotePlayerBatch,
+                    onPlayerDisconnected: _releaseRemotePlayer,
+                    onMirrorNeedChanged: _setMirrorActive,
+                  );
+                  if (!sheetCtx.mounted) return;
+                  setSheetState(() {
+                    startingLan = false;
+                    if (!ok) {
+                      startErr = 'No se pudo abrir la sala Local Wi-Fi';
+                    }
+                  });
+                  if (ok) {
+                    _showToast('Sala Wi-Fi abierta · Código ${_mpHost.code}');
+                  }
+                }
+
+                return SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(Icons.groups_rounded, color: accent, size: 22),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Multijugador Local Wi-Fi (hasta 4J)',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              Text(
-                                '${widget.game.title} · ${_mpHost.totalPlayers}/4 jugadores',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFF94A3B8),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () async {
-                            await _mpHost.stop();
-                            if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
-                            _showToast('Sala Multijugador cerrada');
-                          },
-                          child: const Text(
-                            'Cerrar sala',
-                            style: TextStyle(
-                              color: AppColors.liveRed,
-                              fontWeight: FontWeight.w700,
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: Colors.white24,
+                              borderRadius: BorderRadius.circular(2),
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    if (room != null)
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: Row(
+                        const SizedBox(height: 14),
+                        Row(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: QrImageView(
-                                data: room.toQrPayload(),
-                                size: 88,
-                                padding: EdgeInsets.zero,
-                              ),
+                            Icon(
+                              isOnline
+                                  ? Icons.public_rounded
+                                  : Icons.groups_rounded,
+                              color: accent,
+                              size: 22,
                             ),
-                            const SizedBox(width: 14),
+                            const SizedBox(width: 10),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text(
-                                    'CÓDIGO DE SALA',
-                                    style: TextStyle(
-                                      color: Color(0xFF94A3B8),
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 1.0,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
                                   Text(
-                                    _mpHost.code,
-                                    style: TextStyle(
-                                      color: accent,
-                                      fontSize: 28,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 4,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Wi-Fi: ${_mpHost.addressLabel}',
+                                    _mpHost.isRunning
+                                        ? (isOnline
+                                            ? 'Multijugador En Línea (hasta 4J)'
+                                            : 'Multijugador Local Wi-Fi (hasta 4J)')
+                                        : 'Crear Sala Multijugador (hasta 4J)',
                                     style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
-                                  const SizedBox(height: 4),
-                                  const Text(
-                                    'En el otro celular: Arcade → Multijugador (aparece automático en el mismo Wi-Fi).',
-                                    style: TextStyle(
+                                  Text(
+                                    _mpHost.isRunning
+                                        ? '${widget.game.title} · ${_mpHost.totalPlayers}/4 jugadores'
+                                        : 'Elige jugar por Internet (4G/Wi-Fi) o en tu misma red Wi-Fi',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
                                       color: Color(0xFF94A3B8),
-                                      fontSize: 11,
+                                      fontSize: 12,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+                            if (_mpHost.isRunning)
+                              TextButton(
+                                onPressed: () async {
+                                  await _mpHost.stop();
+                                  if (sheetCtx.mounted) {
+                                    Navigator.of(sheetCtx).pop();
+                                  }
+                                  _showToast('Sala Multijugador cerrada');
+                                },
+                                child: const Text(
+                                  'Cerrar sala',
+                                  style: TextStyle(
+                                    color: AppColors.liveRed,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
-                      ),
-                    const SizedBox(height: 14),
-                    const Text(
-                      'Jugadores conectados',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ListTile(
-                      dense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                      leading: CircleAvatar(
-                        radius: 15,
-                        backgroundColor: accent.withValues(alpha: 0.25),
-                        child: Text(
-                          'J1',
-                          style: TextStyle(
-                            color: accent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                      title: const Text(
-                        'Tú (Anfitrión)',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      trailing: const Text(
-                        'Conectado',
-                        style: TextStyle(
-                          color: Color(0xFF10B981),
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    if (players.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Text(
-                          'Esperando a Jugador 2, 3 o 4 en tu misma red Wi-Fi…',
-                          style: TextStyle(
-                            color: Color(0xFF94A3B8),
-                            fontSize: 12,
-                          ),
-                        ),
-                      )
-                    else
-                      for (final p in players)
-                        ListTile(
-                          dense: true,
-                          contentPadding:
-                              const EdgeInsets.symmetric(horizontal: 8),
-                          leading: CircleAvatar(
-                            radius: 15,
-                            backgroundColor:
-                                const Color(0xFF10B981).withValues(alpha: 0.22),
-                            child: Text(
-                              'J${p.playerNumber}',
-                              style: const TextStyle(
-                                color: Color(0xFF10B981),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w900,
+                        const SizedBox(height: 16),
+
+                        // Selector inicial: En Línea (Internet) vs Local Wi-Fi
+                        if (!_mpHost.isRunning) ...[
+                          Material(
+                            color: accent.withValues(alpha: 0.14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              side: BorderSide(
+                                color: accent.withValues(alpha: 0.55),
+                              ),
+                            ),
+                            child: ListTile(
+                              onTap: startingOnline ? null : launchOnline,
+                              leading: CircleAvatar(
+                                backgroundColor: accent.withValues(alpha: 0.22),
+                                child: startingOnline
+                                    ? SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: accent,
+                                        ),
+                                      )
+                                    : Icon(Icons.public_rounded, color: accent),
+                              ),
+                              title: const Text(
+                                'Sala En Línea (Internet)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              subtitle: const Text(
+                                'Juega con amigos en cualquier ciudad o 4G/5G usando un código de 6 letras.',
+                                style: TextStyle(
+                                  color: Color(0xFFCBD5E1),
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                              trailing: Icon(
+                                Icons.chevron_right_rounded,
+                                color: accent,
                               ),
                             ),
                           ),
-                          title: Text(
-                            p.name,
-                            style: const TextStyle(
+                          const SizedBox(height: 10),
+                          Material(
+                            color: Colors.white.withValues(alpha: 0.05),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: ListTile(
+                              onTap: startingLan ? null : launchLan,
+                              leading: CircleAvatar(
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.10),
+                                child: startingLan
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.wifi_rounded,
+                                        color: Colors.white,
+                                      ),
+                              ),
+                              title: const Text(
+                                'Sala Local Wi-Fi (<8 ms)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              subtitle: const Text(
+                                'Ideal para Smart TV o 2 celulares en casa (funciona incluso sin internet).',
+                                style: TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                              trailing: const Icon(
+                                Icons.chevron_right_rounded,
+                                color: Colors.white54,
+                              ),
+                            ),
+                          ),
+                          if (startErr != null) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              startErr!,
+                              style: const TextStyle(
+                                color: AppColors.liveRed,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ] else ...[
+                          if (room != null)
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.05),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: accent.withValues(alpha: 0.4),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: QrImageView(
+                                      data: room.toQrPayload(isOnline: isOnline),
+                                      size: 88,
+                                      padding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          isOnline
+                                              ? 'CÓDIGO EN LÍNEA'
+                                              : 'CÓDIGO LOCAL WI-FI',
+                                          style: const TextStyle(
+                                            color: Color(0xFF94A3B8),
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 1.0,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Row(
+                                          children: [
+                                            Text(
+                                              _mpHost.code,
+                                              style: TextStyle(
+                                                color: accent,
+                                                fontSize: isOnline ? 24 : 28,
+                                                fontWeight: FontWeight.w900,
+                                                letterSpacing: 3,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            IconButton(
+                                              tooltip: 'Copiar código',
+                                              icon: const Icon(
+                                                Icons.copy_rounded,
+                                                size: 18,
+                                                color: Colors.white70,
+                                              ),
+                                              onPressed: () {
+                                                Clipboard.setData(
+                                                  ClipboardData(
+                                                      text: _mpHost.code),
+                                                );
+                                                _showToast(
+                                                  'Código ${_mpHost.code} copiado',
+                                                );
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                        Text(
+                                          isOnline
+                                              ? 'Servidor: api.inutix.com (TLS 1.3)'
+                                              : 'Wi-Fi: ${_mpHost.addressLabel}',
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          isOnline
+                                              ? 'Tu amigo entra en Arcade → Multijugador → En línea con este código.'
+                                              : 'En el otro celular: Arcade → Multijugador → Local Wi-Fi.',
+                                          style: const TextStyle(
+                                            color: Color(0xFF94A3B8),
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Jugadores conectados',
+                            style: TextStyle(
                               color: Colors.white,
                               fontSize: 13,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
-                          subtitle: Text(
-                            p.mirrorEnabled
-                                ? 'Mando + Pantalla espejo en vivo'
-                                : 'Mando inalámbrico TV (<8 ms)',
-                            style: const TextStyle(
-                              color: Color(0xFF94A3B8),
-                              fontSize: 11,
+                          const SizedBox(height: 8),
+                          ListTile(
+                            dense: true,
+                            contentPadding:
+                                const EdgeInsets.symmetric(horizontal: 8),
+                            leading: CircleAvatar(
+                              radius: 15,
+                              backgroundColor: accent.withValues(alpha: 0.25),
+                              child: Text(
+                                'J1',
+                                style: TextStyle(
+                                  color: accent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                            title: const Text(
+                              'Tú (Anfitrión)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            trailing: const Text(
+                              'Conectado',
+                              style: TextStyle(
+                                color: Color(0xFF10B981),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                          trailing: IconButton(
-                            icon: const Icon(
-                              Icons.person_remove_rounded,
-                              color: AppColors.liveRed,
-                              size: 18,
-                            ),
-                            onPressed: () => unawaited(_mpHost.kickPlayer(p.slot)),
-                          ),
-                        ),
-                  ],
-                ),
-              ),
+                          if (players.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Text(
+                                isOnline
+                                    ? 'Esperando amigos en línea con el código ${_mpHost.code}…'
+                                    : 'Esperando a Jugador 2, 3 o 4 en tu misma red Wi-Fi…',
+                                style: const TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            )
+                          else
+                            for (final p in players)
+                              ListTile(
+                                dense: true,
+                                contentPadding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                leading: CircleAvatar(
+                                  radius: 15,
+                                  backgroundColor: const Color(0xFF10B981)
+                                      .withValues(alpha: 0.22),
+                                  child: Text(
+                                    'J${p.playerNumber}',
+                                    style: const TextStyle(
+                                      color: Color(0xFF10B981),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                                title: Text(
+                                  p.name,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  p.mirrorEnabled
+                                      ? 'Mando + Pantalla espejo en vivo'
+                                      : (isOnline
+                                          ? 'Mando En Línea'
+                                          : 'Mando inalámbrico TV (<8 ms)'),
+                                  style: const TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                trailing: IconButton(
+                                  icon: const Icon(
+                                    Icons.person_remove_rounded,
+                                    color: AppColors.liveRed,
+                                    size: 18,
+                                  ),
+                                  onPressed: () =>
+                                      unawaited(_mpHost.kickPlayer(p.slot)),
+                                ),
+                              ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
             );
           },
         );
