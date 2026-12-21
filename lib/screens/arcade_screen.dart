@@ -461,7 +461,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         decoration: InputDecoration(
                           filled: false,
                           hintText:
-                              'Buscar entre +17,500 juegos (Mario, Zelda, Pokémon…)',
+                              'Buscar entre +20,000 juegos (PS1, Crash, Mario, Zelda…)',
                           hintStyle: TextStyle(color: subtitle, fontSize: 13),
                           prefixIcon: Padding(
                             padding: const EdgeInsets.all(12),
@@ -556,6 +556,15 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 ),
 
                 // 4) Rieles curados por consola estilo ContentRail
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'PlayStation 1 · Clásicos 32-bit',
+                    games: _railGamesForConsoles(const ['ps1']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('ps1'),
+                  ),
+                ),
                 SliverToBoxAdapter(
                   child: _ArcadeContentRail(
                     title: 'Imprescindibles de Super Nintendo',

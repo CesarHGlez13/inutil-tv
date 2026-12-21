@@ -1127,9 +1127,12 @@ class ProfileService extends ChangeNotifier {
   }
 
   /// Indica si un chip/categoría de género debe mostrarse en la UI.
+  static bool isKidsAllowedGenreLabel(String label) =>
+      _kidsAllowedChipRe.hasMatch(label.trim());
+
   bool isGenreChipAllowed(String label) {
     if (!isKidsMode) return true;
-    return _kidsAllowedChipRe.hasMatch(label.trim());
+    return isKidsAllowedGenreLabel(label);
   }
 
   Future<void> _persistProfiles() async {

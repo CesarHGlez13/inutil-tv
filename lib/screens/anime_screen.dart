@@ -191,7 +191,7 @@ class _AnimeScreenState extends State<AnimeScreen> {
     final similar = VodCatalogService.findSimilarItems(
       item,
       [..._items, ..._catalog.cachedAllVod],
-      limit: 8,
+      limit: 18,
     );
     VodDetailModal.show(
       context,

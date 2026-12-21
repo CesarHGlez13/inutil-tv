@@ -98,11 +98,17 @@ bool _levenshteinAtMostOne(String a, String b) {
 class SearchScreen extends StatefulWidget {
   final String? initialQuery;
   final String? initialFilter;
+  final int? initialPersonId;
+  final String? initialPersonName;
+  final String? initialPersonPhotoUrl;
 
   const SearchScreen({
     super.key,
     this.initialQuery,
     this.initialFilter,
+    this.initialPersonId,
+    this.initialPersonName,
+    this.initialPersonPhotoUrl,
   });
 
   /// Inyecta texto en el buscador activo desde el control remoto del celular.
@@ -170,6 +176,15 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _trendAnimeHasMore = true;
   bool _trendMovieFallbackGeneral = false;
 
+  // Filmografía completa de Actor / Director (paginación infinita TMDB)
+  TmdbPersonResult? _activePerson;
+  List<TmdbPersonResult> _matchedPeople = [];
+  int _personPage = 0;
+  bool _personHasMore = false;
+  int _personTotalResults = 0;
+  final Set<String> _personSeenIds = {};
+  String _personGenreFilter = 'Todos';
+
   List<VodItem> _matchedVod = [];
   List<VodItem> _trendingMovies = [];
   List<VodItem> _trendingSeries = [];
@@ -191,6 +206,7 @@ class _SearchScreenState extends State<SearchScreen> {
     'Películas',
     'Series',
     'Anime',
+    'Reparto',
     'Canales TV',
   ];
 
@@ -625,8 +641,12 @@ class _SearchScreenState extends State<SearchScreen> {
   bool get _canLoadMoreForCurrentView {
     if (_bootstrapping ||
         _searchingNotifier.value ||
-        _selectedFilter == 'Canales TV') {
+        _selectedFilter == 'Canales TV' ||
+        _selectedFilter == 'Reparto') {
       return false;
+    }
+    if (_activePerson != null) {
+      return _personHasMore;
     }
     if (_activeQuery.isNotEmpty) return false;
     final cat = _activeCategory;
@@ -654,12 +674,133 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _loadMore() async {
     if (_loadingMore || !_canLoadMoreForCurrentView) return;
     final token = _requestToken;
+    final person = _activePerson;
+    if (person != null) {
+      await _loadPersonFilmographyPage(person, token, initial: false);
+      return;
+    }
     final cat = _activeCategory;
     if (cat != null && cat.channelGroup == null) {
       await _loadCategoryPage(cat, token, initial: false);
     } else if (_activeQuery.isEmpty && cat == null) {
       await _loadMoreTrending(token);
     }
+  }
+
+  Future<void> _selectPerson(TmdbPersonResult person) async {
+    if (!TvModeService.instance.isTv) {
+      HapticFeedback.selectionClick();
+    }
+    _debounce?.cancel();
+    _controller.text = person.name;
+    _hasText.value = true;
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
+
+    final token = ++_requestToken;
+    _searchingNotifier.value = true;
+    _personSeenIds.clear();
+    setState(() {
+      _bootstrapping = false;
+      _activePerson = person;
+      _activeCategory = null;
+      _activeQuery = person.name;
+      if (_selectedFilter == 'Reparto' || _selectedFilter == 'Canales TV') {
+        _selectedFilter = 'Todos';
+      }
+      _personGenreFilter = 'Todos';
+      _personPage = 0;
+      _personHasMore = true;
+      _personTotalResults = 0;
+      _matchedVod = [];
+      _matchedChannels = [];
+      _loadingMore = false;
+    });
+
+    await _loadPersonFilmographyPage(person, token, initial: true);
+    // Pre-cargar página 2 automáticamente para mostrar 35–40+ títulos al instante
+    if (mounted &&
+        token == _requestToken &&
+        _personHasMore &&
+        _matchedVod.length < 32) {
+      await _loadPersonFilmographyPage(person, token, initial: false);
+    }
+  }
+
+  Future<void> _loadPersonFilmographyPage(
+    TmdbPersonResult person,
+    int token, {
+    required bool initial,
+  }) async {
+    if (!initial && mounted) {
+      setState(() => _loadingMore = true);
+    }
+    final nextPage = _personPage + 1;
+    final pageRes = await TmdbEnrichmentService.instance.fetchPersonFilmography(
+      personId: person.id,
+      page: nextPage,
+    );
+    if (!mounted || token != _requestToken) return;
+
+    final fresh = <VodItem>[];
+    for (final it in pageRes.items) {
+      final key = VodCatalogService.canonicalShowKey(it);
+      if (_personSeenIds.add(key)) {
+        fresh.add(it);
+      }
+    }
+
+    _personPage = nextPage;
+    _personHasMore = pageRes.hasMore && fresh.isNotEmpty;
+    if (pageRes.totalResults > _personTotalResults) {
+      _personTotalResults = pageRes.totalResults;
+    }
+    _searchingNotifier.value = false;
+    setState(() {
+      _loadingMore = false;
+      _matchedVod = initial ? fresh : [..._matchedVod, ...fresh];
+    });
+  }
+
+  void _clearActivePerson() {
+    _controller.clear();
+    _hasText.value = false;
+    setState(() {
+      _activePerson = null;
+      _activeQuery = '';
+      _matchedPeople = [];
+      _personGenreFilter = 'Todos';
+      _personPage = 0;
+      _personHasMore = false;
+      _personTotalResults = 0;
+      _loadingMore = false;
+      _selectedFilter = 'Todos';
+      _matchedChannels = _allChannels.take(12).toList();
+      _matchedVod = _buildInterleavedTrending();
+    });
+    if (_trendingMovies.isEmpty &&
+        _trendingSeries.isEmpty &&
+        _trendingAnime.isEmpty) {
+      unawaited(_bootstrap());
+    }
+  }
+
+  List<String> get _personAvailableGenres {
+    if (_activePerson == null) return const [];
+    final isKids = ProfileService.instance.isKidsMode;
+    final counts = <String, int>{};
+    for (final it in _matchedVod) {
+      for (final raw in it.genre.split(RegExp(r'[·,/|]'))) {
+        final g = raw.trim();
+        if (g.isEmpty || g == 'Cine' || g == 'Anime') continue;
+        if (isKids && !ProfileService.instance.isGenreChipAllowed(g)) continue;
+        counts[g] = (counts[g] ?? 0) + 1;
+      }
+    }
+    final sorted = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return ['Todos', ...sorted.take(10).map((e) => e.key)];
   }
 
   void _clearActiveCategory() {
@@ -691,8 +832,13 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   List<VodItem> get _filteredVod {
+    if (_selectedFilter == 'Reparto' || _selectedFilter == 'Canales TV') {
+      return const [];
+    }
     List<VodItem> items;
-    if (_activeQuery.isEmpty && _activeCategory == null) {
+    if (_activeQuery.isEmpty &&
+        _activeCategory == null &&
+        _activePerson == null) {
       switch (_selectedFilter) {
         case 'Películas':
           items = _trendingMovies;
@@ -703,8 +849,6 @@ class _SearchScreenState extends State<SearchScreen> {
         case 'Anime':
           items = _trendingAnime;
           break;
-        case 'Canales TV':
-          return const [];
         default:
           items = _matchedVod;
           break;
@@ -721,8 +865,6 @@ class _SearchScreenState extends State<SearchScreen> {
         case 'Anime':
           items = _matchedVod.where((it) => it.isAnime).toList();
           break;
-        case 'Canales TV':
-          return const [];
         default:
           items = _matchedVod;
           break;
@@ -732,6 +874,14 @@ class _SearchScreenState extends State<SearchScreen> {
     var out = ProfileService.instance.isKidsMode
         ? items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
         : List<VodItem>.of(items);
+
+    // Filtro por género dentro de filmografía de Actor/Director
+    if (_activePerson != null && _personGenreFilter != 'Todos') {
+      final target = _foldAccentsLower(_personGenreFilter);
+      out = out
+          .where((it) => _foldAccentsLower(it.genre).contains(target))
+          .toList();
+    }
 
     // Filtros avanzados combinables (Audio, En emisión, Orden)
     if (_audioFilter == 'Latino') {
@@ -777,7 +927,9 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   List<Channel> get _filteredChannels {
-    if (_selectedFilter == 'Películas' ||
+    if (_activePerson != null ||
+        _selectedFilter == 'Reparto' ||
+        _selectedFilter == 'Películas' ||
         _selectedFilter == 'Series' ||
         _selectedFilter == 'Anime') {
       return const [];
@@ -817,8 +969,41 @@ class _SearchScreenState extends State<SearchScreen> {
         _filters.contains(widget.initialFilter)) {
       _selectedFilter = widget.initialFilter!;
     }
+    final initPersonId = widget.initialPersonId;
+    final initPersonName = widget.initialPersonName?.trim() ?? '';
     final initQ = widget.initialQuery?.trim() ?? '';
-    if (initQ.isNotEmpty) {
+    if (initPersonId != null && initPersonId > 0 && initPersonName.isNotEmpty) {
+      _controller.text = initPersonName;
+      _hasText.value = true;
+      _bootstrapping = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(
+          _selectPerson(
+            TmdbPersonResult(
+              id: initPersonId,
+              name: initPersonName,
+              profileUrl: widget.initialPersonPhotoUrl ?? '',
+            ),
+          ),
+        );
+      });
+    } else if (initPersonName.isNotEmpty) {
+      _controller.text = initPersonName;
+      _hasText.value = true;
+      _bootstrapping = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final people = await TmdbEnrichmentService.instance
+            .searchPeople(initPersonName, limit: 3);
+        if (!mounted) return;
+        if (people.isNotEmpty) {
+          unawaited(_selectPerson(people.first));
+        } else {
+          unawaited(_runSearchNow(initPersonName));
+        }
+      });
+    } else if (initQ.isNotEmpty) {
       _controller.text = initQ;
       _hasText.value = true;
       _bootstrapping = false;
@@ -921,9 +1106,14 @@ class _SearchScreenState extends State<SearchScreen> {
 
     if (q.isEmpty) {
       _searchingNotifier.value = false;
-      if (_activeQuery.isNotEmpty || _activeCategory != null) {
+      if (_activeQuery.isNotEmpty ||
+          _activeCategory != null ||
+          _activePerson != null) {
         _activeQuery = '';
         _activeCategory = null;
+        _activePerson = null;
+        _matchedPeople = [];
+        _personGenreFilter = 'Todos';
         if (_trendingMovies.isNotEmpty ||
             _trendingSeries.isNotEmpty ||
             _trendingAnime.isNotEmpty) {
@@ -977,6 +1167,9 @@ class _SearchScreenState extends State<SearchScreen> {
       _searchingNotifier.value = false;
       _activeQuery = '';
       _activeCategory = null;
+      _activePerson = null;
+      _matchedPeople = [];
+      _personGenreFilter = 'Todos';
       _loadingMore = false;
       if (_trendingMovies.isNotEmpty ||
           _trendingSeries.isNotEmpty ||
@@ -993,6 +1186,10 @@ class _SearchScreenState extends State<SearchScreen> {
 
     final token = ++_requestToken;
     _activeCategory = null;
+    _activePerson = null;
+    _personGenreFilter = 'Todos';
+    _personPage = 0;
+    _personHasMore = false;
     _loadingMore = false;
     _searchingNotifier.value = true;
     final profile = ProfileService.instance;
@@ -1044,9 +1241,23 @@ class _SearchScreenState extends State<SearchScreen> {
       });
     }
 
+    // Búsqueda remota paralela: catálogo VOD + Actores/Directores en TMDB
+    final parallel = await Future.wait<Object>([
+      _catalog.search(q).catchError((_) => <VodItem>[]),
+      q.length >= 2
+          ? TmdbEnrichmentService.instance
+              .searchPeople(q, limit: 12)
+              .catchError((_) => <TmdbPersonResult>[])
+          : Future.value(const <TmdbPersonResult>[]),
+    ]);
+    if (!mounted || token != _requestToken) return;
+
+    final rawVod = parallel[0] as List<VodItem>;
+    final matchedPeople = parallel[1] as List<TmdbPersonResult>;
+
     var vodResults = SeriesHealthService.instance
         .filterAndRankItems(
-          await _catalog.search(q),
+          rawVod,
           preserveOrder: true,
         )
         .where((v) => !profile.isKidsMode || !ProfileService.isExplicitAdult(v))
@@ -1064,13 +1275,73 @@ class _SearchScreenState extends State<SearchScreen> {
         }
       }
     }
-    // Rescate editorial por Actor / Director / Estudio (TMDB): si el usuario
-    // tocó un chip de Reparto o Estudio (ej. "MAPPA", "Studio Ghibli",
-    // "Denis Villeneuve") y los scrapers de títulos devolvieron <2 resultados,
-    // traducimos el nombre a sus títulos reales y los buscamos en el catálogo.
-    if (vodResults.length < 2 && q.length >= 3) {
+
+    // Buscador Inteligente (Español ↔ Inglés + errores tipográficos vía TMDB):
+    // si los scrapers devolvieron pocos títulos, traducimos el nombre oficial
+    // y original en TMDB para encontrar el título real en el catálogo.
+    if (vodResults.length < 3 && q.length >= 3) {
+      final smartAliases = await TmdbEnrichmentService.instance
+          .resolveSmartTitleAliases(q, limit: 3);
+      if (!mounted || token != _requestToken) return;
+      if (smartAliases.isNotEmpty) {
+        final aliasBatches = await Future.wait(
+          smartAliases.map(
+            (a) => _catalog.search(a).catchError((_) => <VodItem>[]),
+          ),
+        );
+        if (!mounted || token != _requestToken) return;
+        final seenKeys =
+            vodResults.map(VodCatalogService.canonicalShowKey).toSet();
+        for (final batch in aliasBatches) {
+          final filtered = SeriesHealthService.instance
+              .filterAndRankItems(batch, preserveOrder: true)
+              .where(
+                (v) =>
+                    !profile.isKidsMode || !ProfileService.isExplicitAdult(v),
+              );
+          for (final item in filtered.take(6)) {
+            if (seenKeys.add(VodCatalogService.canonicalShowKey(item))) {
+              vodResults.add(item);
+            }
+          }
+        }
+      }
+    }
+
+    // Si el usuario buscó el nombre de un Actor o Director (ej. "Keanu Reeves",
+    // "Tom Cruise", "Scarlett Johansson") y los resultados de título son pocos,
+    // cargamos automáticamente su filmografía real desde TMDB!
+    TmdbPersonResult? autoLoadedPerson;
+    if (matchedPeople.isNotEmpty &&
+        vodResults.length < 4 &&
+        q.length >= 3 &&
+        fuzzyMatchesSearch(matchedPeople.first.name, q)) {
+      final topPerson = matchedPeople.first;
+      final filmPage = await TmdbEnrichmentService.instance
+          .fetchPersonFilmography(personId: topPerson.id, page: 1);
+      if (!mounted || token != _requestToken) return;
+      if (filmPage.items.isNotEmpty) {
+        final seenKeys =
+            vodResults.map(VodCatalogService.canonicalShowKey).toSet();
+        for (final item in filmPage.items) {
+          if (seenKeys.add(VodCatalogService.canonicalShowKey(item))) {
+            vodResults.add(item);
+          }
+        }
+        autoLoadedPerson = topPerson;
+        _personPage = 1;
+        _personHasMore = filmPage.hasMore;
+        _personTotalResults = filmPage.totalResults;
+        _personSeenIds
+          ..clear()
+          ..addAll(seenKeys);
+      }
+    }
+
+    // Rescate editorial por Estudio/Productora (ej. "MAPPA", "Studio Ghibli", "A24")
+    if (vodResults.length < 2 && q.length >= 3 && autoLoadedPerson == null) {
       final creditTitles = await TmdbEnrichmentService.instance
-          .resolveTitlesForPersonOrStudio(q, limit: 3);
+          .resolveTitlesForPersonOrStudio(q, limit: 6);
       if (!mounted || token != _requestToken) return;
       if (creditTitles.isNotEmpty) {
         final extraBatches = await Future.wait(
@@ -1102,6 +1373,8 @@ class _SearchScreenState extends State<SearchScreen> {
     _searchingNotifier.value = false;
     setState(() {
       _matchedChannels = matchedCh;
+      _matchedPeople = matchedPeople;
+      _activePerson = autoLoadedPerson;
       _matchedVod = vodResults;
     });
 
@@ -1137,7 +1410,7 @@ class _SearchScreenState extends State<SearchScreen> {
       ..._trendingAnime,
       ..._catalog.cachedAllVod,
     ];
-    final similar = VodCatalogService.findSimilarItems(item, pool, limit: 8);
+    final similar = VodCatalogService.findSimilarItems(item, pool, limit: 18);
     VodDetailModal.show(
       context,
       item,
@@ -1241,8 +1514,8 @@ class _SearchScreenState extends State<SearchScreen> {
               decoration: InputDecoration(
                 filled: false,
                 hintText: isTv
-                    ? 'Escribe y pulsa Buscar en el teclado...'
-                    : 'Buscar películas, series, anime o canales...',
+                    ? 'Escribe título, actor o director y pulsa Buscar...'
+                    : 'Buscar películas, series, actores, directores o canales...',
                 hintStyle: TextStyle(color: subColor, fontSize: 12.5),
                 prefixIcon: Padding(
                   padding: const EdgeInsets.all(11),
@@ -1430,7 +1703,7 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
           // Barra compacta de filtros combinables (Audio, En emisión, Orden)
-          if (_selectedFilter != 'Canales TV')
+          if (_selectedFilter != 'Canales TV' && _selectedFilter != 'Reparto')
             SliverToBoxAdapter(
               child: SizedBox(
                 height: 36,
@@ -1592,8 +1865,128 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
               ),
             ),
+          // Encabezado de Filmografía Completa de Actor / Director + chips de género
+          if (_activePerson != null && _selectedFilter != 'Reparto')
+            SliverToBoxAdapter(
+              child: _buildActivePersonHeader(
+                context,
+                person: _activePerson!,
+                accent: accent,
+                onAccent: onAccent,
+                surface: surface,
+                border: border,
+                headingColor: headingColor,
+                subColor: subColor,
+              ),
+            ),
+          // Carrusel / cuadrícula de Actores y Reparto coincidentes
+          if (_matchedPeople.isNotEmpty &&
+              (_selectedFilter == 'Reparto' ||
+                  (_activePerson == null &&
+                      _selectedFilter != 'Canales TV'))) ...[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  appPagePaddingHorizontal,
+                  14,
+                  appPagePaddingHorizontal,
+                  8,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Actores y Reparto',
+                      style: appSectionTitleStyle(context),
+                    ),
+                    Text(
+                      '${_matchedPeople.length}',
+                      style: TextStyle(
+                        color: subColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_selectedFilter == 'Reparto')
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  appPagePaddingHorizontal,
+                  4,
+                  appPagePaddingHorizontal,
+                  24,
+                ),
+                sliver: SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: screenWidth > 900 ? 4 : 2,
+                    childAspectRatio: 2.35,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                  ),
+                  itemCount: _matchedPeople.length,
+                  itemBuilder: (context, idx) => _buildPersonCard(
+                    context,
+                    person: _matchedPeople[idx],
+                    surface: surface,
+                    border: border,
+                    headingColor: headingColor,
+                    subColor: subColor,
+                    accent: accent,
+                  ),
+                ),
+              )
+            else
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 112,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: appPagePaddingHorizontal,
+                      vertical: 4,
+                    ),
+                    itemCount: _matchedPeople.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 10),
+                    itemBuilder: (context, idx) => _buildPersonPillCard(
+                      context,
+                      person: _matchedPeople[idx],
+                      surface: surface,
+                      border: border,
+                      headingColor: headingColor,
+                      subColor: subColor,
+                      accent: accent,
+                    ),
+                  ),
+                ),
+              ),
+          ] else if (_selectedFilter == 'Reparto')
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(40),
+                child: Center(
+                  child: Column(
+                    children: [
+                      Icon(Icons.people_alt_rounded,
+                          size: 42, color: subColor),
+                      const SizedBox(height: 12),
+                      Text(
+                        _activeQuery.isEmpty
+                            ? 'Escribe el nombre de un actor, actriz o director para ver toda su filmografía.'
+                            : 'No se encontraron actores ni directores para "$_activeQuery".',
+                        textAlign: TextAlign.center,
+                        style: appListCardSubtitleStyle(context),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (_activeQuery.isEmpty &&
               _activeCategory == null &&
+              _activePerson == null &&
               _selectedFilter == 'Todos') ...[
             SliverToBoxAdapter(
               child: Padding(
@@ -1974,7 +2367,8 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
               ),
           ],
-          if (_selectedFilter != 'Canales TV') ...[
+          if (_selectedFilter != 'Canales TV' &&
+              _selectedFilter != 'Reparto') ...[
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(
@@ -1986,20 +2380,33 @@ class _SearchScreenState extends State<SearchScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      _activeCategory != null
-                          ? '${_activeCategory!.label}${_selectedFilter == 'Todos' ? '' : ' ($_selectedFilter)'}'
-                          : (_activeQuery.isEmpty
-                              ? (_selectedFilter == 'Todos'
-                                  ? 'Tendencias'
-                                  : 'Tendencias ($_selectedFilter)')
-                              : 'Resultados ($_selectedFilter)'),
-                      style: appSectionTitleStyle(context),
+                    Expanded(
+                      child: Text(
+                        _activePerson != null
+                            ? 'Filmografía de ${_activePerson!.name}${_personGenreFilter == 'Todos' ? '' : ' · $_personGenreFilter'}'
+                            : (_activeCategory != null
+                                ? '${_activeCategory!.label}${_selectedFilter == 'Todos' ? '' : ' ($_selectedFilter)'}'
+                                : (_activeQuery.isEmpty
+                                    ? (_selectedFilter == 'Todos'
+                                        ? 'Tendencias'
+                                        : 'Tendencias ($_selectedFilter)')
+                                    : 'Resultados ($_selectedFilter)')),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: appSectionTitleStyle(context),
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
-                      _canLoadMoreForCurrentView && filteredVod.isNotEmpty
-                          ? '${filteredVod.length}+'
-                          : '${filteredVod.length}',
+                      _activePerson != null &&
+                              _personTotalResults > filteredVod.length &&
+                              _personGenreFilter == 'Todos' &&
+                              _selectedFilter == 'Todos'
+                          ? '${filteredVod.length} de $_personTotalResults'
+                          : (_canLoadMoreForCurrentView &&
+                                  filteredVod.isNotEmpty
+                              ? '${filteredVod.length}+'
+                              : '${filteredVod.length}'),
                       style: TextStyle(
                         color: subColor,
                         fontSize: 12,
@@ -2111,6 +2518,304 @@ class _SearchScreenState extends State<SearchScreen> {
           ],
           const SliverToBoxAdapter(child: SizedBox(height: 24)),
         ],
+      ),
+    );
+  }
+
+  Widget _buildActivePersonHeader(
+    BuildContext context, {
+    required TmdbPersonResult person,
+    required Color accent,
+    required Color onAccent,
+    required Color surface,
+    required Color border,
+    required Color headingColor,
+    required Color subColor,
+  }) {
+    final genres = _personAvailableGenres;
+    final totalLabel = _personTotalResults > 0
+        ? '$_personTotalResults títulos en filmografía'
+        : '${_matchedVod.length} títulos encontrados';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        appPagePaddingHorizontal,
+        10,
+        appPagePaddingHorizontal,
+        2,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            key: const ValueKey('search-active-person-banner'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.45),
+                width: 0.9,
+              ),
+            ),
+            child: Row(
+              children: [
+                ClipOval(
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: person.profileUrl.isNotEmpty
+                        ? FastArtwork(
+                            url: person.profileUrl,
+                            tier: ArtworkTier.thumbnail,
+                            fit: BoxFit.cover,
+                            errorWidget: _personAvatarFallback(surface, subColor),
+                          )
+                        : _personAvatarFallback(surface, subColor),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        person.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: headingColor,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${person.departmentLabelEs} · $totalLabel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: subColor,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                TvFocusable(
+                  onTap: _clearActivePerson,
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.close_rounded, size: 14, color: accent),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Salir',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (genres.length > 2) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 32,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: genres.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (context, idx) {
+                  final g = genres[idx];
+                  final selected = _personGenreFilter == g;
+                  return TvFocusable(
+                    onTap: () => setState(() => _personGenreFilter = g),
+                    borderRadius: BorderRadius.circular(14),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected ? accent : surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: selected ? accent : border,
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Text(
+                        g,
+                        style: TextStyle(
+                          color: selected ? onAccent : subColor,
+                          fontSize: 11.5,
+                          fontWeight:
+                              selected ? FontWeight.w800 : FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _personAvatarFallback(Color surface, Color subColor) => ColoredBox(
+        color: surface,
+        child: Center(
+          child: Icon(Icons.person_rounded, size: 24, color: subColor),
+        ),
+      );
+
+  Widget _buildPersonPillCard(
+    BuildContext context, {
+    required TmdbPersonResult person,
+    required Color surface,
+    required Color border,
+    required Color headingColor,
+    required Color subColor,
+    required Color accent,
+  }) {
+    return TvFocusable(
+      key: ValueKey('search-person-${person.id}'),
+      onTap: () => unawaited(_selectPerson(person)),
+      borderRadius: BorderRadius.circular(14),
+      focusScale: 1.03,
+      child: Container(
+        width: 86,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: border, width: 0.8),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            ClipOval(
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: person.profileUrl.isNotEmpty
+                    ? FastArtwork(
+                        url: person.profileUrl,
+                        tier: ArtworkTier.thumbnail,
+                        fit: BoxFit.cover,
+                        errorWidget: _personAvatarFallback(surface, subColor),
+                      )
+                    : _personAvatarFallback(surface, subColor),
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              person.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: headingColor,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                height: 1.12,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPersonCard(
+    BuildContext context, {
+    required TmdbPersonResult person,
+    required Color surface,
+    required Color border,
+    required Color headingColor,
+    required Color subColor,
+    required Color accent,
+  }) {
+    final radius = AppColors.cardRadiusFor(context);
+    final subtitle = person.knownForTitles.isNotEmpty
+        ? person.knownForTitles.take(2).join(' · ')
+        : person.departmentLabelEs;
+    return TvFocusable(
+      key: ValueKey('search-person-grid-${person.id}'),
+      onTap: () => unawaited(_selectPerson(person)),
+      borderRadius: BorderRadius.circular(radius),
+      focusScale: 1.03,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: border, width: 0.8),
+        ),
+        child: Row(
+          children: [
+            ClipOval(
+              child: SizedBox(
+                width: 44,
+                height: 44,
+                child: person.profileUrl.isNotEmpty
+                    ? FastArtwork(
+                        url: person.profileUrl,
+                        tier: ArtworkTier.thumbnail,
+                        fit: BoxFit.cover,
+                        errorWidget: _personAvatarFallback(surface, subColor),
+                      )
+                    : _personAvatarFallback(surface, subColor),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    person.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: headingColor,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: subColor,
+                      fontSize: 10.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 18, color: accent),
+          ],
+        ),
       ),
     );
   }

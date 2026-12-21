@@ -1024,7 +1024,7 @@ class _HomeTabState extends State<HomeTab> {
     final pool = isKids
         ? rawPool.where((v) => !ProfileService.isExplicitAdult(v)).toList()
         : rawPool;
-    final similar = VodCatalogService.findSimilarItems(item, pool, limit: 8);
+    final similar = VodCatalogService.findSimilarItems(item, pool, limit: 18);
 
     VodDetailModal.show(
       context,

@@ -135,9 +135,9 @@ class ArcadeDownloadState {
 }
 
 /// Servicio maestro de Inutix Arcade:
-/// - 7 consolas clásicas verificadas con >17,500 ROMs reales en Archive.org
+/// - 8 consolas clásicas verificadas (incl. PlayStation 1) con >20,000 ROMs reales en Archive.org
 /// - Carátulas oficiales HD vía Libretro Thumbnails
-/// - Descarga directa de ROMs con progreso en tiempo real y juego offline
+/// - Descarga directa de ROMs con progreso en tiempo real y juego 100% offline
 /// - Historial de «Seguir jugando» y almacenamiento persistente de Save States
 class ArcadeCatalogService extends ChangeNotifier {
   ArcadeCatalogService._();
@@ -160,6 +160,17 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.zip', '.sfc', '.smc'],
       accentHex: 0xFF7C5CFF,
       yearRange: '1990–1999',
+    ),
+    ArcadeConsole(
+      id: 'ps1',
+      shortName: 'PS1',
+      fullName: 'PlayStation 1',
+      ejsCore: 'psx',
+      archiveId: 'psxgames',
+      libretroRepo: 'Sony_-_PlayStation',
+      extensions: ['.chd', '.pbp', '.bin', '.iso', '.zip'],
+      accentHex: 0xFF0EA5E9,
+      yearRange: '1994–2006',
     ),
     ArcadeConsole(
       id: 'gba',
@@ -239,7 +250,8 @@ class ArcadeCatalogService extends ChangeNotifier {
   /// Construye la URL oficial de carátula HD en Libretro Thumbnails.
   static String buildLibretroBoxartUrl(String libretroRepo, String rawName) {
     var base = rawName.replaceAll(
-      RegExp(r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin)$',
+      RegExp(
+          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso)$',
           caseSensitive: false),
       '',
     );
@@ -304,6 +316,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       required String genre,
       required String year,
       required String desc,
+      String? archiveIdOverride,
       String? boxartOverrideName,
       bool featured = true,
     }) {
@@ -313,11 +326,11 @@ class ArcadeCatalogService extends ChangeNotifier {
         title: title,
         consoleId: consoleId,
         fileName: fileName,
-        archiveId: c.archiveId,
+        archiveId: archiveIdOverride ?? c.archiveId,
         sizeBytes: sizeKb * 1024,
         genre: genre,
         year: year,
-        region: extractRegion(fileName),
+        region: extractRegion(boxartOverrideName ?? fileName),
         description: desc,
         boxartUrl: buildLibretroBoxartUrl(
           c.libretroRepo,
@@ -687,6 +700,176 @@ class ArcadeCatalogService extends ChangeNotifier {
         desc: 'Edición portátil repleta de retos, The Lost Levels y desbloqueables.',
         boxartOverrideName: 'Super Mario Bros. Deluxe (USA, Europe)',
       ),
+
+      // PlayStation 1 (colección abierta Archive.org psxgames · 1 toque en .chd sin login)
+      g(
+        id: 'ps1_crash2',
+        title: 'Crash Bandicoot 2: Cortex Strikes Back',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_crash2',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 95232,
+        genre: 'Plataformas',
+        year: '1997',
+        desc: 'Salta, deslízate y recolecta cristales en el clásico definitivo de Naughty Dog para PS1.',
+        boxartOverrideName: 'Crash Bandicoot 2 - Cortex Strikes Back (USA)',
+      ),
+      g(
+        id: 'ps1_ctr',
+        title: 'Crash Team Racing',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_ctr',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 310272,
+        genre: 'Carreras',
+        year: '1999',
+        desc: 'Derrapes con turbo, armas alocadas y el modo Aventura más adictivo de PlayStation.',
+        boxartOverrideName: 'CTR - Crash Team Racing (USA)',
+      ),
+      g(
+        id: 'ps1_spyro',
+        title: 'Spyro the Dragon',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_spyro',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 343040,
+        genre: 'Plataformas',
+        year: '1998',
+        desc: 'Explora mundos 3D llenos de gemas y dragones por rescatar con Spyro y Sparx.',
+        boxartOverrideName: 'Spyro the Dragon (USA)',
+      ),
+      g(
+        id: 'ps1_tekken3',
+        title: 'Tekken 3',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_tekken3',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 448512,
+        genre: 'Peleas',
+        year: '1998',
+        desc: 'El rey de la lucha 3D en PS1 a 60 fps con Jin, Eddy, Hwoarang y Tekken Force.',
+        boxartOverrideName: 'Tekken 3 (USA)',
+      ),
+      g(
+        id: 'ps1_sotn',
+        title: 'Castlevania: Symphony of the Night',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_sotn',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 374784,
+        genre: 'Aventura / RPG',
+        year: '1997',
+        desc: 'Alucard invade el castillo de Drácula en la obra maestra que definió el Metroidvania.',
+        boxartOverrideName: 'Castlevania - Symphony of the Night (USA)',
+      ),
+      g(
+        id: 'ps1_gt1',
+        title: 'Gran Turismo',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_gt1',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 400384,
+        genre: 'Carreras',
+        year: '1997',
+        desc: 'El simulador de conducción real con más de 140 autos reales, licencias y tuning.',
+        boxartOverrideName: 'Gran Turismo (USA)',
+      ),
+      g(
+        id: 'ps1_megamnx4',
+        title: 'Mega Man X4',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_megamnx4',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 370688,
+        genre: 'Acción',
+        year: '1997',
+        desc: 'Juega dos campañas completas con X o Zero, sprites 2D gloriosos y jefes memorables.',
+        boxartOverrideName: 'Mega Man X4 (USA)',
+      ),
+      g(
+        id: 'ps1_rayman',
+        title: 'Rayman',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_rayman',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 316416,
+        genre: 'Plataformas',
+        year: '1995',
+        desc: 'Plataformas artísticas dibujadas a mano con una banda sonora inolvidable.',
+        boxartOverrideName: 'Rayman (USA)',
+      ),
+      g(
+        id: 'ps1_thps',
+        title: "Tony Hawk's Pro Skater",
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_thps',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 334848,
+        genre: 'Deportes',
+        year: '1999',
+        desc: 'Combos imposibles, cintas secretas y el soundtrack punk-rock que marcó una generación.',
+        boxartOverrideName: "Tony Hawk's Pro Skater (USA)",
+      ),
+      g(
+        id: 'ps1_thps3',
+        title: "Tony Hawk's Pro Skater 3",
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_thps3',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 370688,
+        genre: 'Deportes',
+        year: '2001',
+        desc: 'Encadena trucos con Revert en aeropuertos, fundiciones y calles clásicas.',
+        boxartOverrideName: "Tony Hawk's Pro Skater 3 (USA)",
+      ),
+      g(
+        id: 'ps1_thps4',
+        title: "Tony Hawk's Pro Skater 4",
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_thps4',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 461824,
+        genre: 'Deportes',
+        year: '2002',
+        desc: 'Exploración libre de parques gigantes con retos profesionales y trucos avanzados.',
+        boxartOverrideName: "Tony Hawk's Pro Skater 4 (USA)",
+      ),
+      g(
+        id: 'ps1_silenth',
+        title: 'Silent Hill',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_silenth',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 299008,
+        genre: 'Acción',
+        year: '1999',
+        desc: 'Terror psicológico bajo la niebla de Silent Hill con radio estática y finales múltiples.',
+        boxartOverrideName: 'Silent Hill (USA)',
+      ),
+      g(
+        id: 'ps1_revildc',
+        title: "Resident Evil: Director's Cut",
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_revildc',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 322560,
+        genre: 'Acción',
+        year: '1997',
+        desc: 'Sobrevive a la mansión Spencer con Chris y Jill en la edición definitiva del clásico.',
+        boxartOverrideName: "Resident Evil - Director's Cut (USA)",
+      ),
+      g(
+        id: 'ps1_revil3',
+        title: 'Resident Evil 3: Nemesis',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx_revil3',
+        fileName: 'playstationdisc.chd',
+        sizeKb: 359424,
+        genre: 'Acción',
+        year: '1999',
+        desc: 'Escapa de Raccoon City mientras Nemesis te persigue sin descanso por toda la ciudad.',
+        boxartOverrideName: 'Resident Evil 3 - Nemesis (USA)',
+      ),
     ];
   }
 
@@ -768,18 +951,31 @@ class ArcadeCatalogService extends ChangeNotifier {
     notifyListeners();
   }
 
+  static String localRomFileName(ArcadeGame game) {
+    final safeName = game.fileName.replaceAll(RegExp(r'[/\\]'), '_');
+    // En la colección abierta `psxgames` cada juego vive en su propio
+    // `archiveId` (ej. `psx_ctr`) con el mismo nombre `playstationdisc.chd`.
+    // Prefijar con `archiveId` evita que dos juegos de PS1 se sobrescriban.
+    if (game.consoleId == 'ps1' || safeName == 'playstationdisc.chd') {
+      final safeArchive =
+          game.archiveId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      return '${safeArchive}_$safeName';
+    }
+    return safeName;
+  }
+
   File? localRomFileSync(ArcadeGame game) {
     if (_baseDir == null) return null;
-    final safeName = game.fileName.replaceAll(RegExp(r'[/\\]'), '_');
-    return File(p.join(_baseDir!.path, 'roms', game.consoleId, safeName));
+    return File(
+      p.join(_baseDir!.path, 'roms', game.consoleId, localRomFileName(game)),
+    );
   }
 
   Future<File> localRomFile(ArcadeGame game) async {
     await initialize();
     final dir = Directory(p.join(_baseDir!.path, 'roms', game.consoleId));
     if (!await dir.exists()) await dir.create(recursive: true);
-    final safeName = game.fileName.replaceAll(RegExp(r'[/\\]'), '_');
-    return File(p.join(dir.path, safeName));
+    return File(p.join(dir.path, localRomFileName(game)));
   }
 
   Future<File> saveStateFile(String gameId) async {
@@ -838,23 +1034,47 @@ class ArcadeCatalogService extends ChangeNotifier {
         }
       }
 
-      // 2) Descargar índice real desde Archive.org metadata API
-      final uri =
-          Uri.parse('https://archive.org/metadata/${console.archiveId}/files');
-      final res = await http
-          .get(uri, headers: const {'User-Agent': _ua})
-          .timeout(const Duration(seconds: 22));
-      if (res.statusCode == 200) {
-        final games = parseArchiveFilesJson(res.body, console);
-        _consoleCatalogs[consoleId] = games;
-        try {
-          await cacheFile.writeAsString(
-            jsonEncode(games.map((g) => g.toJson()).toList()),
-          );
-        } catch (_) {}
-        _loadingConsoles.remove(consoleId);
-        notifyListeners();
-        return games;
+      // 2) Descargar índice real desde Archive.org
+      if (console.id == 'ps1') {
+        final uri = Uri.parse(
+          'https://archive.org/advancedsearch.php'
+          '?q=collection%3Apsxgames+AND+identifier%3Apsx_*'
+          '&fl[]=identifier&fl[]=title&fl[]=item_size'
+          '&sort[]=downloads+desc&rows=1200&output=json',
+        );
+        final res = await http
+            .get(uri, headers: const {'User-Agent': _ua})
+            .timeout(const Duration(seconds: 22));
+        if (res.statusCode == 200) {
+          final games = parseArchivePsxSearchJson(res.body, console);
+          _consoleCatalogs[consoleId] = games;
+          try {
+            await cacheFile.writeAsString(
+              jsonEncode(games.map((g) => g.toJson()).toList()),
+            );
+          } catch (_) {}
+          _loadingConsoles.remove(consoleId);
+          notifyListeners();
+          return games;
+        }
+      } else {
+        final uri = Uri.parse(
+            'https://archive.org/metadata/${console.archiveId}/files');
+        final res = await http
+            .get(uri, headers: const {'User-Agent': _ua})
+            .timeout(const Duration(seconds: 22));
+        if (res.statusCode == 200) {
+          final games = parseArchiveFilesJson(res.body, console);
+          _consoleCatalogs[consoleId] = games;
+          try {
+            await cacheFile.writeAsString(
+              jsonEncode(games.map((g) => g.toJson()).toList()),
+            );
+          } catch (_) {}
+          _loadingConsoles.remove(consoleId);
+          notifyListeners();
+          return games;
+        }
       }
     } catch (e) {
       debugPrint('[Arcade] loadConsoleCatalog($consoleId) error: $e');
@@ -943,11 +1163,78 @@ class ArcadeCatalogService extends ChangeNotifier {
     return list;
   }
 
+  /// Parsea el catálogo abierto de PlayStation 1 (`collection:psxgames`,
+  /// ítems `psx_*` que sirven `playstationdisc.chd` directo sin login).
+  static List<ArcadeGame> parseArchivePsxSearchJson(
+    String rawJson,
+    ArcadeConsole console,
+  ) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) return const [];
+    final response = decoded['response'];
+    if (response is! Map) return const [];
+    final docs = response['docs'];
+    if (docs is! List) return const [];
+
+    final skipIdRe = RegExp(
+      r'^(?:psx_crash$|psx_redump|psx_playstation_romset|psx_chd_torrent|psx_extreme|psx_demo|psx_bios|psx_magazine)',
+      caseSensitive: false,
+    );
+    final badTitleRe = RegExp(
+      r'\b(demo|beta|proto|sample|sampler|magazine|interactive\s+cd|kiosk|test\s+disc|bios|romset|redump|torrent|pack)\b',
+      caseSensitive: false,
+    );
+
+    final seenTitles = <String>{};
+    final out = <ArcadeGame>[];
+    for (final raw in docs) {
+      if (raw is! Map) continue;
+      final identifier = (raw['identifier'] ?? '').toString().trim();
+      if (!identifier.toLowerCase().startsWith('psx_')) continue;
+      if (skipIdRe.hasMatch(identifier)) continue;
+
+      final rawTitle = (raw['title'] ?? '').toString().trim();
+      if (rawTitle.isEmpty || badTitleRe.hasMatch(rawTitle)) continue;
+
+      // Limpia prefijos/sufijos comunes en Archive.org Console Living Room
+      var cleanTitle = rawTitle
+          .replaceAll(RegExp(r'\s*\((?:USA|Europe|Japan|World|Rev\s*\d+|Disc\s*\d+|En,[^)]*)\)', caseSensitive: false), '')
+          .replaceAll(RegExp(r'\s*\[[^\]]*\]'), '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (cleanTitle.length < 2) continue;
+      final key = cleanTitle.toLowerCase();
+      if (!seenTitles.add(key)) continue;
+
+      final itemSize = (raw['item_size'] as num?)?.toInt() ?? 0;
+      // Archive.org guarda BIN/CUE + metadatos + playstationdisc.chd (~50% del item_size)
+      final estimatedChdBytes =
+          itemSize > 0 ? (itemSize ~/ 2).clamp(20 * 1024 * 1024, 650 * 1024 * 1024) : 250 * 1024 * 1024;
+      final boxartBase = '$cleanTitle (USA)';
+      out.add(
+        ArcadeGame(
+          id: 'ps1_${identifier.toLowerCase()}',
+          title: cleanTitle,
+          consoleId: console.id,
+          fileName: 'playstationdisc.chd',
+          archiveId: identifier,
+          sizeBytes: estimatedChdBytes,
+          genre: inferGenre(cleanTitle),
+          region: extractRegion(rawTitle.contains('(') ? rawTitle : '(USA)'),
+          boxartUrl: buildLibretroBoxartUrl(console.libretroRepo, boxartBase),
+        ),
+      );
+    }
+    return out;
+  }
+
   static String inferGenre(String title) {
     final l = title.toLowerCase();
     if (l.contains('mario kart') ||
         l.contains('f-zero') ||
         l.contains('need for speed') ||
+        l.contains('gran turismo') ||
+        l.contains('crash team racing') ||
         l.contains('racing') ||
         l.contains('rally') ||
         l.contains('grand prix') ||
@@ -987,6 +1274,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         l.contains('rayman') ||
         l.contains('aladdin') ||
         l.contains('crash') ||
+        l.contains('spyro') ||
         l.contains('banjo')) {
       return 'Plataformas';
     }
@@ -997,6 +1285,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         l.contains('tennis') ||
         l.contains('golf') ||
         l.contains('baseball') ||
+        l.contains('tony hawk') ||
         l.contains('boxing')) {
       return 'Deportes';
     }
@@ -1038,7 +1327,7 @@ class ArcadeCatalogService extends ChangeNotifier {
     try {
       final req = http.Request('GET', Uri.parse(game.downloadUrl))
         ..headers['User-Agent'] = _ua;
-      final res = await client.send(req).timeout(const Duration(seconds: 30));
+      final res = await client.send(req).timeout(const Duration(seconds: 45));
       if (res.statusCode != 200) {
         throw HttpException('HTTP ${res.statusCode}');
       }
@@ -1136,6 +1425,8 @@ class ArcadeCatalogService extends ChangeNotifier {
   static final RegExp _kidsBlockedGamePattern = RegExp(
     r'\b(mortal\s*kombat|doom|resident\s*evil|conker|grand\s*theft\s*auto|gta|'
     r'duke\s*nukem|splatterhouse|silent\s*hill|killer\s*instinct|castlevania|'
+    r'dino\s*crisis|twisted\s*metal|parasite\s*eve|syphon\s*filter|nightmare\s*creatures|'
+    r'medal\s*of\s*honor|south\s*park|metal\s*gear\s*solid|blood\s*omen|legacy\s*of\s*kain|'
     r'carmageddon|postal|manhunt|strip|sexy|hentai|adult|erotic|playboy|'
     r'casino|poker|blackjack|roulette|slots|mahjong\s*strip|xxx|18\+)\b',
     caseSensitive: false,

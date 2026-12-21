@@ -39,6 +39,60 @@ void main() {
       expect(n64Map['C▲']?.pressValue, 32767);
       expect(n64Map['C▼']?.pressValue, 32767);
       expect(ArcadeTouchGamepad.hasZTrigger('n64'), isTrue);
+
+      final ps1 = {
+        for (final b in ArcadeTouchGamepad.faceButtonsFor('ps1'))
+          b.label: b.inputIndex
+      };
+      expect(ps1, {'△': 9, '□': 1, '○': 8, '×': 0});
+      expect(ArcadeTouchGamepad.hasShoulders('ps1'), isTrue);
+      expect(ArcadeTouchGamepad.hasDualTriggers('ps1'), isTrue);
+      expect(ArcadeTouchGamepad.hasZTrigger('ps1'), isFalse);
+    });
+
+    testWidgets(
+        'renderiza DualShock PS1 (L1/L2/R1/R2 + △○×□) en Horizontal y Vertical sin overflow',
+        (WidgetTester tester) async {
+      final batches = <List<List<int>>>[];
+      tester.view.physicalSize = const Size(2400, 1080);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            backgroundColor: Colors.black,
+            body: ArcadeTouchGamepad(
+              consoleId: 'ps1',
+              accent: const Color(0xFF0EA5E9),
+              landscape: true,
+              useAnalogStick: false,
+              controlScale: 1.0,
+              opacity: 0.85,
+              hapticsEnabled: false,
+              onInputBatch: batches.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('L1'), findsOneWidget);
+      expect(find.text('L2'), findsOneWidget);
+      expect(find.text('R1'), findsOneWidget);
+      expect(find.text('R2'), findsOneWidget);
+      expect(find.text('SELECT'), findsOneWidget);
+      expect(find.text('START'), findsOneWidget);
+
+      // Tocar L2 despacha índice 12
+      final l2Center = tester.getCenter(find.text('L2'));
+      final g = await tester.startGesture(l2Center);
+      await tester.pump();
+      await g.up();
+      await tester.pump();
+      expect(batches.any((b) => b.any((p) => p[0] == 12 && p[1] == 1)), isTrue);
+      expect(batches.any((b) => b.any((p) => p[0] == 12 && p[1] == 0)), isTrue);
     });
 
     testWidgets('renderiza en Horizontal (SNES) y despacha eventos START',

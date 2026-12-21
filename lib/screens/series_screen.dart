@@ -265,7 +265,7 @@ class _SeriesScreenState extends State<SeriesScreen> {
     final similar = VodCatalogService.findSimilarItems(
       item,
       [..._items, ..._catalog.cachedAllVod],
-      limit: 8,
+      limit: 18,
     );
     VodDetailModal.show(
       context,

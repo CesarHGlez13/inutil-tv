@@ -15,15 +15,77 @@ import 'title_logo_service.dart';
 /// Miembro de reparto o dirección enriquecido desde el proxy TMDB de Inutix.
 @immutable
 class CastMember {
+  final int tmdbId;
   final String name;
   final String role;
   final String profileUrl;
 
   const CastMember({
+    this.tmdbId = 0,
     required this.name,
     this.role = '',
     this.profileUrl = '',
   });
+}
+
+/// Resultado de persona (actor/actriz/director) en el Buscador Inteligente.
+@immutable
+class TmdbPersonResult {
+  final int id;
+  final String name;
+  final String knownForDepartment;
+  final String profileUrl;
+  final List<String> knownForTitles;
+  final double popularity;
+
+  const TmdbPersonResult({
+    required this.id,
+    required this.name,
+    this.knownForDepartment = '',
+    this.profileUrl = '',
+    this.knownForTitles = const [],
+    this.popularity = 0,
+  });
+
+  String get departmentLabelEs {
+    switch (knownForDepartment.toLowerCase()) {
+      case 'acting':
+        return 'Actuación';
+      case 'directing':
+        return 'Dirección';
+      case 'production':
+        return 'Producción';
+      case 'writing':
+        return 'Guion';
+      case 'creator':
+        return 'Creador';
+      default:
+        return 'Reparto';
+    }
+  }
+}
+
+/// Página de filmografía completa (películas + series) de una persona en TMDB.
+@immutable
+class PersonFilmographyPage {
+  final List<VodItem> items;
+  final int page;
+  final bool hasMore;
+  final int totalResults;
+
+  const PersonFilmographyPage({
+    required this.items,
+    required this.page,
+    required this.hasMore,
+    required this.totalResults,
+  });
+
+  static const empty = PersonFilmographyPage(
+    items: [],
+    page: 1,
+    hasMore: false,
+    totalResults: 0,
+  );
 }
 
 /// Ficha editorial completa (Reparto, Director, Estudio, Saga y próximo capítulo)
@@ -32,6 +94,7 @@ class CastMember {
 class TmdbRichCredits {
   final List<CastMember> cast;
   final String directorOrCreator;
+  final int directorTmdbId;
   final List<String> studios;
   final String collectionName;
   final String contentRating;
@@ -48,6 +111,7 @@ class TmdbRichCredits {
   const TmdbRichCredits({
     this.cast = const [],
     this.directorOrCreator = '',
+    this.directorTmdbId = 0,
     this.studios = const [],
     this.collectionName = '',
     this.contentRating = '',
@@ -468,18 +532,21 @@ class TmdbEnrichmentService {
   }) {
     final cast = <CastMember>[];
     String directorOrCreator = '';
+    int directorTmdbId = 0;
     final credits = d['credits'];
     if (credits is Map) {
       final rawCast = credits['cast'];
       if (rawCast is List) {
-        for (final c in rawCast.take(10)) {
+        for (final c in rawCast.take(12)) {
           if (c is! Map) continue;
           final name = (c['name'] ?? '').toString().trim();
           if (name.isEmpty) continue;
           final role = (c['character'] ?? '').toString().trim();
           final path = (c['profile_path'] ?? '').toString().trim();
+          final cid = (c['id'] as num?)?.toInt() ?? 0;
           cast.add(
             CastMember(
+              tmdbId: cid,
               name: name,
               role: role,
               profileUrl:
@@ -497,6 +564,7 @@ class TmdbEnrichmentService {
             final n = (c['name'] ?? '').toString().trim();
             if (n.isNotEmpty) {
               directorOrCreator = n;
+              directorTmdbId = (c['id'] as num?)?.toInt() ?? 0;
               if (job == 'director') break;
             }
           }
@@ -505,13 +573,16 @@ class TmdbEnrichmentService {
     }
 
     if (directorOrCreator.isEmpty && d['created_by'] is List) {
-      final creators = (d['created_by'] as List)
-          .whereType<Map>()
+      final creatorMaps = (d['created_by'] as List).whereType<Map>().toList();
+      final creators = creatorMaps
           .map((m) => (m['name'] ?? '').toString().trim())
           .where((n) => n.isNotEmpty)
           .take(2)
           .toList();
       directorOrCreator = creators.join(', ');
+      if (creatorMaps.isNotEmpty) {
+        directorTmdbId = (creatorMaps.first['id'] as num?)?.toInt() ?? 0;
+      }
     }
 
     final studios = <String>[];
@@ -571,6 +642,7 @@ class TmdbEnrichmentService {
     return TmdbRichCredits(
       cast: cast,
       directorOrCreator: directorOrCreator,
+      directorTmdbId: directorTmdbId,
       studios: studios,
       collectionName: collectionName,
       contentRating:
@@ -707,6 +779,370 @@ query (\$start: Int, \$end: Int) {
   }
 
   final Map<String, List<String>> _personStudioCache = {};
+  final Map<String, List<TmdbPersonResult>> _peopleSearchCache = {};
+  final Map<String, PersonFilmographyPage> _filmographyCache = {};
+  final Map<String, List<String>> _smartAliasCache = {};
+
+  static const Map<int, String> tmdbGenreNamesEs = {
+    28: 'Acción',
+    12: 'Aventura',
+    16: 'Animación',
+    35: 'Comedia',
+    80: 'Crimen',
+    99: 'Documental',
+    18: 'Drama',
+    10751: 'Familia',
+    14: 'Fantasía',
+    36: 'Historia',
+    27: 'Terror',
+    10402: 'Música',
+    9648: 'Misterio',
+    10749: 'Romance',
+    878: 'Ciencia Ficción',
+    10770: 'Película TV',
+    53: 'Suspenso',
+    10752: 'Bélica',
+    37: 'Western',
+    10759: 'Acción y Aventura',
+    10762: 'Infantil',
+    10763: 'Noticias',
+    10764: 'Reality',
+    10765: 'Ciencia Ficción',
+    10766: 'Telenovela',
+    10767: 'Talk Show',
+    10768: 'Política',
+  };
+
+  static String genreLabelFromIds(List<dynamic>? rawIds, {bool isAnime = false}) {
+    final labels = <String>[];
+    if (isAnime) labels.add('Anime');
+    if (rawIds != null) {
+      for (final raw in rawIds) {
+        final id = (raw as num?)?.toInt();
+        final name = id != null ? tmdbGenreNamesEs[id] : null;
+        if (name != null && !labels.contains(name)) {
+          labels.add(name);
+          if (labels.length >= 3) break;
+        }
+      }
+    }
+    return labels.isEmpty ? 'Cine' : labels.join(' · ');
+  }
+
+  /// Busca actores, actrices y directores vía `/tmdb/search/person`.
+  Future<List<TmdbPersonResult>> searchPeople(
+    String rawQuery, {
+    int limit = 12,
+    http.Client? client,
+  }) async {
+    final q = rawQuery.trim();
+    if (q.length < 2) return const [];
+    final key = '${q.toLowerCase()}|$limit';
+    final cached = _peopleSearchCache[key];
+    if (cached != null) return cached;
+
+    final httpClient = client ?? SharedHttpPool.metadata.client;
+    try {
+      final res = await httpClient.get(
+        Uri.parse(
+          '$_tmdbBase/search/person?query=${Uri.encodeQueryComponent(q)}&language=es-MX',
+        ),
+        headers: const {'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return const [];
+      final parsed = parsePeopleSearchJson(res.body, limit: limit);
+      _peopleSearchCache[key] = parsed;
+      if (_peopleSearchCache.length > 80) {
+        _peopleSearchCache.remove(_peopleSearchCache.keys.first);
+      }
+      return parsed;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @visibleForTesting
+  static List<TmdbPersonResult> parsePeopleSearchJson(
+    String rawJson, {
+    int limit = 12,
+  }) {
+    final decoded = jsonDecode(rawJson);
+    final results = decoded is Map ? decoded['results'] : null;
+    if (results is! List) return const [];
+
+    final out = <TmdbPersonResult>[];
+    final seenIds = <int>{};
+    for (final raw in results) {
+      if (raw is! Map) continue;
+      if (raw['adult'] == true) continue;
+      final id = (raw['id'] as num?)?.toInt() ?? 0;
+      final name = (raw['name'] ?? '').toString().trim();
+      if (id <= 0 || name.isEmpty || !seenIds.add(id)) continue;
+
+      final dept = (raw['known_for_department'] ?? '').toString().trim();
+      final path = (raw['profile_path'] ?? '').toString().trim();
+      final pop = (raw['popularity'] as num?)?.toDouble() ?? 0;
+      final knownForTitles = <String>[];
+      final kf = raw['known_for'];
+      if (kf is List) {
+        for (final k in kf) {
+          if (k is! Map) continue;
+          final t = (k['title'] ?? k['name'] ?? k['original_title'] ?? '')
+              .toString()
+              .trim();
+          if (t.isNotEmpty && !knownForTitles.contains(t)) {
+            knownForTitles.add(t);
+          }
+        }
+      }
+      out.add(
+        TmdbPersonResult(
+          id: id,
+          name: name,
+          knownForDepartment: dept,
+          profileUrl:
+              path.isNotEmpty ? 'https://image.tmdb.org/t/p/w185$path' : '',
+          knownForTitles: List.unmodifiable(knownForTitles),
+          popularity: pop,
+        ),
+      );
+      if (out.length >= limit) break;
+    }
+    return List.unmodifiable(out);
+  }
+
+  /// Carga la filmografía COMPLETA y paginada (Películas + Series) de un actor
+  /// o director usando `/tmdb/discover/movie?with_people=` y `/tmdb/discover/tv?with_cast=`,
+  /// devolviendo todos sus títulos (40–150+) en lugar de solo 3 `known_for`.
+  Future<PersonFilmographyPage> fetchPersonFilmography({
+    required int personId,
+    int page = 1,
+    bool includeMovies = true,
+    bool includeTv = true,
+    bool? kidsModeOverride,
+    http.Client? client,
+  }) async {
+    if (personId <= 0 || page < 1) return PersonFilmographyPage.empty;
+    final kids = kidsModeOverride ?? ProfileService.instance.isKidsMode;
+    final cacheKey = '$personId|$page|$includeMovies|$includeTv|$kids';
+    final cached = _filmographyCache[cacheKey];
+    if (cached != null) return cached;
+
+    final httpClient = client ?? SharedHttpPool.metadata.client;
+    try {
+      final responses = await Future.wait<http.Response>([
+        if (includeMovies)
+          httpClient
+              .get(
+                Uri.parse(
+                  '$_tmdbBase/discover/movie?with_people=$personId&language=es-MX&sort_by=popularity.desc&page=$page',
+                ),
+                headers: const {'Accept': 'application/json'},
+              )
+              .timeout(const Duration(seconds: 6))
+              .catchError((_) => http.Response('', 500))
+        else
+          Future.value(http.Response('', 204)),
+        if (includeTv)
+          httpClient
+              .get(
+                Uri.parse(
+                  '$_tmdbBase/discover/tv?with_cast=$personId&language=es-MX&sort_by=popularity.desc&page=$page',
+                ),
+                headers: const {'Accept': 'application/json'},
+              )
+              .timeout(const Duration(seconds: 6))
+              .catchError((_) => http.Response('', 500))
+        else
+          Future.value(http.Response('', 204)),
+      ]);
+
+      final result = parsePersonFilmographyResponses(
+        movieJson: responses[0].statusCode == 200 ? responses[0].body : null,
+        tvJson: responses[1].statusCode == 200 ? responses[1].body : null,
+        page: page,
+        kidsMode: kids,
+      );
+      _filmographyCache[cacheKey] = result;
+      if (_filmographyCache.length > 100) {
+        _filmographyCache.remove(_filmographyCache.keys.first);
+      }
+      return result;
+    } catch (_) {
+      return PersonFilmographyPage.empty;
+    }
+  }
+
+  @visibleForTesting
+  static PersonFilmographyPage parsePersonFilmographyResponses({
+    String? movieJson,
+    String? tvJson,
+    required int page,
+    bool kidsMode = false,
+  }) {
+    final scored = <(double, VodItem)>[];
+    final seenIds = <String>{};
+    var hasMore = false;
+    var totalResults = 0;
+
+    void consume(String? rawJson, {required bool isSeries}) {
+      if (rawJson == null || rawJson.isEmpty) return;
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return;
+      final totalPages = (decoded['total_pages'] as num?)?.toInt() ?? 1;
+      final total = (decoded['total_results'] as num?)?.toInt() ?? 0;
+      totalResults += total;
+      if (page < totalPages) hasMore = true;
+
+      final list = decoded['results'];
+      if (list is! List) return;
+      for (final raw in list) {
+        if (raw is! Map) continue;
+        if (raw['adult'] == true) continue;
+        final id = (raw['id'] as num?)?.toInt() ?? 0;
+        if (id <= 0) continue;
+        final title = (isSeries
+                ? (raw['name'] ?? raw['original_name'])
+                : (raw['title'] ?? raw['original_title']))
+            .toString()
+            .trim();
+        if (title.isEmpty) continue;
+        final origTitle = (isSeries
+                ? (raw['original_name'] ?? '')
+                : (raw['original_title'] ?? ''))
+            .toString()
+            .trim();
+        final posterPath = (raw['poster_path'] ?? '').toString().trim();
+        if (posterPath.isEmpty) continue;
+        final backdropPath = (raw['backdrop_path'] ?? '').toString().trim();
+        final dateStr = (isSeries
+                ? (raw['first_air_date'] ?? '')
+                : (raw['release_date'] ?? ''))
+            .toString()
+            .trim();
+        final year = dateStr.length >= 4 ? dateStr.substring(0, 4) : '';
+        final vote = (raw['vote_average'] as num?)?.toDouble() ?? 0.0;
+        final pop = (raw['popularity'] as num?)?.toDouble() ?? 0.0;
+        final overview = (raw['overview'] ?? '').toString().trim();
+        final genreIds =
+            raw['genre_ids'] is List ? (raw['genre_ids'] as List) : null;
+        final origLang = (raw['original_language'] ?? '').toString().toLowerCase();
+        final isAnimation = genreIds?.any((g) => (g as num?)?.toInt() == 16) ?? false;
+        final isAnime = isAnimation && origLang == 'ja';
+
+        // En Perfil Niños bloqueamos géneros +16/+18 (Terror=27, Crimen=80, Suspenso=53, Bélica=10752)
+        if (kidsMode && genreIds != null) {
+          final hasMatureGenre = genreIds.any((g) {
+            final gid = (g as num?)?.toInt();
+            return gid == 27 || gid == 80 || gid == 53 || gid == 10752;
+          });
+          if (hasMatureGenre) continue;
+        }
+
+        final vodId = 'tmdb_${isSeries ? 'tv' : 'movie'}_$id';
+        if (!seenIds.add(vodId)) continue;
+
+        final vod = VodItem(
+          id: vodId,
+          title: title,
+          poster: 'https://image.tmdb.org/t/p/w500$posterPath',
+          backdrop: backdropPath.isNotEmpty
+              ? 'https://image.tmdb.org/t/p/w780$backdropPath'
+              : 'https://image.tmdb.org/t/p/w500$posterPath',
+          year: year,
+          rating: vote > 0 ? vote.toStringAsFixed(1) : '',
+          genre: genreLabelFromIds(genreIds, isAnime: isAnime),
+          overview: overview,
+          isSeries: isSeries,
+          isAnime: isAnime,
+          provider: 'tmdb_discover',
+          slug: origTitle.isNotEmpty ? origTitle : title,
+        );
+        if (kidsMode && ProfileService.isExplicitAdult(vod)) continue;
+        scored.add((pop, vod));
+      }
+    }
+
+    consume(movieJson, isSeries: false);
+    consume(tvJson, isSeries: true);
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+
+    return PersonFilmographyPage(
+      items: List.unmodifiable(scored.map((e) => e.$2)),
+      page: page,
+      hasMore: hasMore,
+      totalResults: totalResults,
+    );
+  }
+
+  /// Motor del Buscador Inteligente: traduce consultas con errores tipográficos
+  /// o diferencias Español ↔ Inglés (ej. "el caballero oscuro" → "The Dark Knight",
+  /// "hombres de negro" → "Men in Black") vía `/tmdb/search/multi`.
+  Future<List<String>> resolveSmartTitleAliases(
+    String rawQuery, {
+    int limit = 4,
+    http.Client? client,
+  }) async {
+    final q = rawQuery.trim();
+    if (q.length < 3) return const [];
+    final key = '${q.toLowerCase()}|$limit';
+    final cached = _smartAliasCache[key];
+    if (cached != null) return cached;
+
+    final httpClient = client ?? SharedHttpPool.metadata.client;
+    try {
+      final res = await httpClient.get(
+        Uri.parse(
+          '$_tmdbBase/search/multi?query=${Uri.encodeQueryComponent(q)}&language=es-MX',
+        ),
+        headers: const {'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 4));
+      if (res.statusCode != 200) return const [];
+      final aliases = parseSmartTitleAliasesJson(res.body, q, limit: limit);
+      _smartAliasCache[key] = aliases;
+      if (_smartAliasCache.length > 80) {
+        _smartAliasCache.remove(_smartAliasCache.keys.first);
+      }
+      return aliases;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @visibleForTesting
+  static List<String> parseSmartTitleAliasesJson(
+    String rawJson,
+    String originalQuery, {
+    int limit = 4,
+  }) {
+    final decoded = jsonDecode(rawJson);
+    final results = decoded is Map ? decoded['results'] : null;
+    if (results is! List) return const [];
+
+    final normOrig = originalQuery.trim().toLowerCase();
+    final seen = <String>{normOrig};
+    final out = <String>[];
+
+    void tryAdd(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.length < 2) return;
+      if (seen.add(s.toLowerCase())) {
+        out.add(s);
+      }
+    }
+
+    for (final raw in results.take(8)) {
+      if (raw is! Map) continue;
+      final mediaType = (raw['media_type'] ?? '').toString().toLowerCase();
+      if (mediaType != 'movie' && mediaType != 'tv') continue;
+      if (raw['adult'] == true) continue;
+      tryAdd(raw['original_title'] ?? raw['original_name']);
+      if (out.length >= limit) break;
+      tryAdd(raw['title'] ?? raw['name']);
+      if (out.length >= limit) break;
+    }
+    return List.unmodifiable(out.take(limit));
+  }
 
   /// Resuelve títulos conocidos de un estudio (`MAPPA`, `Studio Ghibli`, `A24`),
   /// director (`Denis Villeneuve`) o actor (`Keanu Reeves`) vía el proxy TMDB
@@ -714,12 +1150,12 @@ query (\$start: Int, \$end: Int) {
   /// Estudio en la ficha muestre sus películas/series reales en Búsqueda.
   Future<List<String>> resolveTitlesForPersonOrStudio(
     String rawQuery, {
-    int limit = 4,
+    int limit = 8,
     http.Client? client,
   }) async {
     final q = rawQuery.trim();
     if (q.length < 3) return const [];
-    final key = q.toLowerCase();
+    final key = '${q.toLowerCase()}|$limit';
     final cached = _personStudioCache[key];
     if (cached != null) return cached;
 
@@ -748,7 +1184,9 @@ query (\$start: Int, \$end: Int) {
         final results = decoded is Map ? decoded['results'] : null;
         if (results is List && results.isNotEmpty) {
           final exact = results.whereType<Map>().firstWhere(
-                (r) => (r['name'] ?? '').toString().trim().toLowerCase() == key,
+                (r) =>
+                    (r['name'] ?? '').toString().trim().toLowerCase() ==
+                    q.toLowerCase(),
                 orElse: () => results.first as Map,
               );
           final cid = (exact['id'] as num?)?.toInt();
@@ -797,61 +1235,22 @@ query (\$start: Int, \$end: Int) {
         }
       }
 
-      // 2. Persona (actor / director / creador)
+      // 2. Persona (actor / director / creador) usando /discover/movie y /discover/tv
       if (titles.isEmpty) {
-        final personRes = await httpClient.get(
-          Uri.parse(
-            '$_tmdbBase/search/person?query=${Uri.encodeQueryComponent(q)}&language=es-MX',
-          ),
-          headers: const {'Accept': 'application/json'},
-        ).timeout(const Duration(seconds: 4));
-        if (personRes.statusCode == 200) {
-          final decoded = jsonDecode(personRes.body);
-          final results = decoded is Map ? decoded['results'] : null;
-          if (results is List && results.isNotEmpty && results.first is Map) {
-            final first = results.first as Map;
-            final knownFor = first['known_for'];
-            if (knownFor is List) {
-              for (final k in knownFor) {
-                if (k is Map) {
-                  addTitle(k['title'] ??
-                      k['name'] ??
-                      k['original_title'] ??
-                      k['original_name']);
-                  if (titles.length >= limit) break;
-                }
-              }
-            }
-            if (titles.length < limit) {
-              final pid = (first['id'] as num?)?.toInt();
-              if (pid != null && pid > 0) {
-                final credRes = await httpClient.get(
-                  Uri.parse(
-                    '$_tmdbBase/person/$pid/combined_credits?language=es-MX',
-                  ),
-                  headers: const {'Accept': 'application/json'},
-                ).timeout(const Duration(seconds: 4));
-                if (credRes.statusCode == 200) {
-                  final cd = jsonDecode(credRes.body);
-                  if (cd is Map) {
-                    final all = <Map>[];
-                    if (cd['cast'] is List) {
-                      all.addAll((cd['cast'] as List).whereType<Map>());
-                    }
-                    if (cd['crew'] is List) {
-                      all.addAll((cd['crew'] as List).whereType<Map>());
-                    }
-                    all.sort((a, b) => ((b['popularity'] as num?)?.toDouble() ??
-                            0)
-                        .compareTo((a['popularity'] as num?)?.toDouble() ?? 0));
-                    for (final c in all) {
-                      addTitle(c['title'] ?? c['name']);
-                      if (titles.length >= limit) break;
-                    }
-                  }
-                }
-              }
-            }
+        final people = await searchPeople(q, limit: 1, client: httpClient);
+        if (people.isNotEmpty) {
+          final filmPage = await fetchPersonFilmography(
+            personId: people.first.id,
+            page: 1,
+            client: httpClient,
+          );
+          for (final item in filmPage.items) {
+            addTitle(item.title);
+            if (titles.length >= limit) break;
+          }
+          for (final kf in people.first.knownForTitles) {
+            if (titles.length >= limit) break;
+            addTitle(kf);
           }
         }
       }
@@ -871,5 +1270,8 @@ query (\$start: Int, \$end: Int) {
     _simulcastCache = null;
     _simulcastFetchedAt = null;
     _personStudioCache.clear();
+    _peopleSearchCache.clear();
+    _filmographyCache.clear();
+    _smartAliasCache.clear();
   }
 }

@@ -54,17 +54,60 @@ void main() {
       expect(games.first.genre, 'Plataformas');
     });
 
-    test('featuredClassics cubre múltiples consolas con URLs válidas', () {
+    test('featuredClassics cubre múltiples consolas (incl. PS1) con URLs válidas',
+        () {
       expect(ArcadeCatalogService.featuredClassics.length,
-          greaterThanOrEqualTo(30));
+          greaterThanOrEqualTo(44));
       final consolesCovered =
           ArcadeCatalogService.featuredClassics.map((g) => g.consoleId).toSet();
-      expect(consolesCovered, containsAll(['snes', 'gba', 'n64', 'nes', 'md', 'gbc']));
+      expect(
+        consolesCovered,
+        containsAll(['snes', 'ps1', 'gba', 'n64', 'nes', 'md', 'gbc']),
+      );
       for (final g in ArcadeCatalogService.featuredClassics) {
         expect(g.downloadUrl, startsWith('https://archive.org/download/'));
         expect(g.boxartUrl, startsWith('https://raw.githubusercontent.com/'));
         expect(g.backdropUrl, contains('/Named_Snaps/'));
       }
+    });
+
+    test(
+        'parseArchivePsxSearchJson parsea psxgames abiertos, filtra demos/redump/psx_crash y genera nombres locales únicos',
+        () {
+      final ps1 = ArcadeCatalogService.consoleById('ps1');
+      const sampleJson = '''
+{
+  "response": {
+    "docs": [
+      {"identifier": "psx_crash", "title": "Crash Bandicoot", "item_size": 300000000},
+      {"identifier": "psx_crash2", "title": "Crash Bandicoot 2 (USA)", "item_size": 190000000},
+      {"identifier": "psx_ctr", "title": "Crash Team Racing", "item_size": 620000000},
+      {"identifier": "psx_redump_usa", "title": "Redump Pack", "item_size": 999999999},
+      {"identifier": "psx_demo1", "title": "Interactive CD Sampler Vol 3", "item_size": 400000000}
+    ]
+  }
+}
+''';
+      final games = ArcadeCatalogService.parseArchivePsxSearchJson(sampleJson, ps1);
+      expect(games.length, 2);
+      expect(games.map((g) => g.archiveId).toList(), ['psx_crash2', 'psx_ctr']);
+      expect(
+        games.first.downloadUrl,
+        'https://archive.org/download/psx_crash2/playstationdisc.chd',
+      );
+      // Evita colisión de disco local entre dos juegos de PS1 con playstationdisc.chd
+      expect(
+        ArcadeCatalogService.localRomFileName(games[0]),
+        'psx_crash2_playstationdisc.chd',
+      );
+      expect(
+        ArcadeCatalogService.localRomFileName(games[1]),
+        'psx_ctr_playstationdisc.chd',
+      );
+      expect(
+        ArcadeCatalogService.localRomFileName(games[0]),
+        isNot(ArcadeCatalogService.localRomFileName(games[1])),
+      );
     });
 
     test('findSimilarGames prioriza misma saga y consola sin duplicar el juego',
@@ -168,10 +211,12 @@ void main() {
       }
     });
 
-    test('todas las 7 consolas tienen núcleo WASM, reporte JSON y base EmulatorJS empaquetados offline',
+    test(
+        'todas las 8 consolas (incl. PS1) tienen núcleo WASM, reporte JSON y base EmulatorJS empaquetados offline',
         () {
       const coreFileByEjsCore = {
         'snes': 'snes9x',
+        'psx': 'pcsx_rearmed',
         'gba': 'mgba',
         'n64': 'mupen64plus_next',
         'nes': 'fceumm',
@@ -207,11 +252,12 @@ void main() {
             reason: 'Falta reporte ${report.path} para ${console.id}');
       }
 
-      // N64 (defaultWebGL2: true) también incluye variante WebGL2 dedicada
-      final n64Webgl2 =
-          File('assets/emulatorjs/cores/mupen64plus_next-wasm.data');
-      expect(n64Webgl2.existsSync(), isTrue);
-      expect(n64Webgl2.lengthSync(), greaterThan(100000));
+      // N64 y PS1 (defaultWebGL2: true) incluyen también variante WebGL2 dedicada
+      for (final webgl2Core in ['mupen64plus_next', 'pcsx_rearmed']) {
+        final f = File('assets/emulatorjs/cores/$webgl2Core-wasm.data');
+        expect(f.existsSync(), isTrue, reason: 'Falta ${f.path}');
+        expect(f.lengthSync(), greaterThan(100000));
+      }
     });
 
     test('isAllowedForKids filtra juegos +17/adultos y conserva clásicos familiares',

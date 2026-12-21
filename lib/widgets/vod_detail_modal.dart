@@ -183,11 +183,100 @@ class VodDetailModal extends StatefulWidget {
       skipKidsNetworkCheck: true,
     );
   }
+
+  static final Set<String> _ignoredSimilarGenreTokens = {
+    '',
+    'cine',
+    'pelicula',
+    'peliculas',
+    'serie',
+    'series',
+    'lat',
+    'latino',
+    'sub',
+    'sub espanol',
+    'espanol',
+    'castellano',
+    'hd',
+    '4k',
+    'en emision',
+  };
+
+  static String _foldSimilarGenre(String input) => input
+      .trim()
+      .toLowerCase()
+      .replaceAll('á', 'a')
+      .replaceAll('é', 'e')
+      .replaceAll('í', 'i')
+      .replaceAll('ó', 'o')
+      .replaceAll('ú', 'u')
+      .replaceAll('ü', 'u')
+      .replaceAll('ñ', 'n');
+
+  /// Extrae los géneros presentes en «Títulos Similares» ordenados por
+  /// frecuencia para permitir organizarlos/filtrarlos con un toque.
+  static List<String> extractSimilarGenres(
+    List<VodItem> items, {
+    bool? kidsMode,
+  }) {
+    final isKids = kidsMode ?? ProfileService.instance.isKidsMode;
+    final counts = <String, int>{};
+    final displayByKey = <String, String>{};
+
+    for (final v in items) {
+      final rawTokens = v.genre.split(RegExp(r'[·,/|]'));
+      final seenInItem = <String>{};
+      for (final raw in rawTokens) {
+        final label = raw.trim();
+        final norm = _foldSimilarGenre(label);
+        if (norm.length < 3 || _ignoredSimilarGenreTokens.contains(norm)) {
+          continue;
+        }
+        if (isKids && !ProfileService.isKidsAllowedGenreLabel(label)) {
+          continue;
+        }
+        if (seenInItem.add(norm)) {
+          counts[norm] = (counts[norm] ?? 0) + 1;
+          displayByKey.putIfAbsent(norm, () => label);
+        }
+      }
+    }
+
+    final sorted = counts.entries.toList()
+      ..sort((a, b) {
+        final c = b.value.compareTo(a.value);
+        if (c != 0) return c;
+        return (displayByKey[a.key] ?? a.key)
+            .compareTo(displayByKey[b.key] ?? b.key);
+      });
+
+    return [
+      'Todos',
+      ...sorted.take(8).map((e) => displayByKey[e.key]!),
+    ];
+  }
+
+  /// Filtra la lista de «Títulos Similares» según el género elegido.
+  static List<VodItem> filterSimilarByGenre(
+    List<VodItem> items,
+    String selectedGenre,
+  ) {
+    if (selectedGenre == 'Todos' || selectedGenre.trim().isEmpty) {
+      return items;
+    }
+    final target = _foldSimilarGenre(selectedGenre);
+    return items.where((v) {
+      final tokens = v.genre.split(RegExp(r'[·,/|]'));
+      return tokens.any((t) => _foldSimilarGenre(t) == target) ||
+          _foldSimilarGenre(v.genre).contains(target);
+    }).toList();
+  }
 }
 
 class _VodDetailModalState extends State<VodDetailModal>
     with SingleTickerProviderStateMixin {
   static const _pageChunk = 50;
+  String _selectedSimilarGenre = 'Todos';
 
   /// Revealed del lienzo de cabecera (v3.3.19): el arte entra desde negro con
   /// un fade lento y una deriva de escala mínima. Medido sobre la referencia
@@ -547,6 +636,25 @@ class _VodDetailModalState extends State<VodDetailModal>
         builder: (_) => SearchScreen(
           initialQuery: q,
           initialFilter: filter,
+        ),
+      ),
+    );
+  }
+
+  void _openPersonFilmography(
+    BuildContext context, {
+    required int tmdbId,
+    required String name,
+    String photoUrl = '',
+  }) {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SearchScreen(
+          initialPersonId: tmdbId > 0 ? tmdbId : null,
+          initialPersonName: cleanName,
+          initialPersonPhotoUrl: photoUrl,
         ),
       ),
     );
@@ -1938,25 +2046,119 @@ class _VodDetailModalState extends State<VodDetailModal>
                                   if (visibleRecs.isEmpty) {
                                     return const SizedBox.shrink();
                                   }
+                                  final similarGenres =
+                                      VodDetailModal.extractSimilarGenres(
+                                    visibleRecs,
+                                  );
+                                  final activeGenre =
+                                      similarGenres.contains(_selectedSimilarGenre)
+                                          ? _selectedSimilarGenre
+                                          : 'Todos';
+                                  final filteredRecs =
+                                      VodDetailModal.filterSimilarByGenre(
+                                    visibleRecs,
+                                    activeGenre,
+                                  );
                                   return Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
                                       const SizedBox(height: 24),
-                                      Text(
-                                        'Títulos Similares',
-                                        style: appSectionTitleStyle(context),
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            'Títulos Similares',
+                                            style:
+                                                appSectionTitleStyle(context),
+                                          ),
+                                          Text(
+                                            '${filteredRecs.length}',
+                                            style: TextStyle(
+                                              color: subColor,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
                                       ),
+                                      if (similarGenres.length > 1) ...[
+                                        const SizedBox(height: 10),
+                                        SizedBox(
+                                          height: 32,
+                                          child: ListView.separated(
+                                            scrollDirection: Axis.horizontal,
+                                            itemCount: similarGenres.length,
+                                            separatorBuilder: (_, __) =>
+                                                const SizedBox(width: 8),
+                                            itemBuilder: (context, gIdx) {
+                                              final g = similarGenres[gIdx];
+                                              final selected =
+                                                  activeGenre == g;
+                                              return TvFocusable(
+                                                key: ValueKey(
+                                                  'similar-genre-chip-$g',
+                                                ),
+                                                onTap: () => setState(
+                                                  () =>
+                                                      _selectedSimilarGenre = g,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(16),
+                                                child: AnimatedContainer(
+                                                  duration: const Duration(
+                                                    milliseconds: 160,
+                                                  ),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 12,
+                                                  ),
+                                                  alignment: Alignment.center,
+                                                  decoration: BoxDecoration(
+                                                    color: selected
+                                                        ? accent
+                                                        : surface,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            16),
+                                                    border: Border.all(
+                                                      color: selected
+                                                          ? accent
+                                                          : border,
+                                                      width: 0.8,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    g,
+                                                    style: TextStyle(
+                                                      color: selected
+                                                          ? AppColors
+                                                              .onAccentFor(
+                                                                  context)
+                                                          : subColor,
+                                                      fontSize: 11.5,
+                                                      fontWeight: selected
+                                                          ? FontWeight.w800
+                                                          : FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      ],
                                       const SizedBox(height: 12),
                                       SizedBox(
                                         height: 224,
                                         child: ListView.separated(
                                           scrollDirection: Axis.horizontal,
-                                          itemCount: visibleRecs.length,
+                                          itemCount: filteredRecs.length,
                                           separatorBuilder: (_, __) =>
                                               const SizedBox(width: 12),
                                           itemBuilder: (_, idx) {
-                                            final sim = visibleRecs[idx];
+                                            final sim = filteredRecs[idx];
                                             return PosterCard(
                                               item: sim,
                                               width: 118,
@@ -2155,7 +2357,11 @@ class _VodDetailModalState extends State<VodDetailModal>
           border: border,
           headingColor: headingColor,
           accent: accent,
-          onTap: () => _openEditorialSearch(context, credits.directorOrCreator),
+          onTap: () => _openPersonFilmography(
+            context,
+            tmdbId: credits.directorTmdbId,
+            name: credits.directorOrCreator.split(',').first.trim(),
+          ),
         ),
       );
     }
@@ -2226,7 +2432,12 @@ class _VodDetailModalState extends State<VodDetailModal>
               itemBuilder: (context, idx) {
                 final member = credits.cast[idx];
                 return TvFocusable(
-                  onTap: () => _openEditorialSearch(context, member.name),
+                  onTap: () => _openPersonFilmography(
+                    context,
+                    tmdbId: member.tmdbId,
+                    name: member.name,
+                    photoUrl: member.profileUrl,
+                  ),
                   borderRadius: BorderRadius.circular(12),
                   child: SizedBox(
                     width: 74,

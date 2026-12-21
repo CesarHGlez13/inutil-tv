@@ -183,6 +183,33 @@ class ArcadeTouchGamepad extends StatefulWidget {
             tint: Color(0xFF60A5FA),
           ),
         ];
+      case 'ps1':
+        return const [
+          ArcadeFaceButtonDef(
+            label: '△',
+            inputIndex: 9,
+            normPos: Offset(0.50, 0.16),
+            tint: Color(0xFF34D399),
+          ),
+          ArcadeFaceButtonDef(
+            label: '□',
+            inputIndex: 1,
+            normPos: Offset(0.18, 0.48),
+            tint: Color(0xFFF472B6),
+          ),
+          ArcadeFaceButtonDef(
+            label: '○',
+            inputIndex: 8,
+            normPos: Offset(0.82, 0.48),
+            tint: Color(0xFFF87171),
+          ),
+          ArcadeFaceButtonDef(
+            label: '×',
+            inputIndex: 0,
+            normPos: Offset(0.50, 0.80),
+            tint: Color(0xFF60A5FA),
+          ),
+        ];
       case 'gba':
       case 'nes':
       case 'gbc':
@@ -208,7 +235,12 @@ class ArcadeTouchGamepad extends StatefulWidget {
   }
 
   static bool hasShoulders(String consoleId) =>
-      consoleId == 'snes' || consoleId == 'gba' || consoleId == 'n64';
+      consoleId == 'snes' ||
+      consoleId == 'gba' ||
+      consoleId == 'n64' ||
+      consoleId == 'ps1';
+
+  static bool hasDualTriggers(String consoleId) => consoleId == 'ps1';
 
   static bool hasZTrigger(String consoleId) => consoleId == 'n64';
 
@@ -256,6 +288,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
   Widget build(BuildContext context) {
     final scale = widget.controlScale.clamp(0.8, 1.25);
     final hasLR = ArcadeTouchGamepad.hasShoulders(widget.consoleId);
+    final hasDualLR = ArcadeTouchGamepad.hasDualTriggers(widget.consoleId);
     final hasZ = ArcadeTouchGamepad.hasZTrigger(widget.consoleId);
     final hasSelect = ArcadeTouchGamepad.hasSelectButton(widget.consoleId);
     final faceDefs = ArcadeTouchGamepad.faceButtonsFor(widget.consoleId);
@@ -283,6 +316,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
                   padSize: padSize,
                   faceSize: faceSize,
                   hasLR: hasLR,
+                  hasDualLR: hasDualLR,
                   hasZ: hasZ,
                   hasSelect: hasSelect,
                   faceDefs: faceDefs,
@@ -306,6 +340,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
                   padSize: padSize,
                   faceSize: faceSize,
                   hasLR: hasLR,
+                  hasDualLR: hasDualLR,
                   hasZ: hasZ,
                   hasSelect: hasSelect,
                   faceDefs: faceDefs,
@@ -324,13 +359,14 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     required double padSize,
     required double faceSize,
     required bool hasLR,
+    required bool hasDualLR,
     required bool hasZ,
     required bool hasSelect,
     required List<ArcadeFaceButtonDef> faceDefs,
   }) {
     return Stack(
       children: [
-        // Gatillo L (+ Z en N64) arriba izquierda (debajo del botón HUD)
+        // Gatillo L (+ L2 en PS1 / Z en N64) arriba izquierda (debajo del botón HUD)
         if (hasLR)
           Positioned(
             top: 46,
@@ -339,13 +375,22 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _ShoulderTrigger(
-                  label: 'L',
+                  label: hasDualLR ? 'L1' : 'L',
                   pressed: _pressedButtons.contains(10),
                   accent: widget.accent,
                   width: 82 * widget.controlScale,
                   onChanged: (d) => _setSimpleButton(10, d),
                 ),
-                if (hasZ) ...[
+                if (hasDualLR) ...[
+                  const SizedBox(height: 8),
+                  _ShoulderTrigger(
+                    label: 'L2',
+                    pressed: _pressedButtons.contains(12),
+                    accent: const Color(0xFF38BDF8),
+                    width: 82 * widget.controlScale,
+                    onChanged: (d) => _setSimpleButton(12, d),
+                  ),
+                ] else if (hasZ) ...[
                   const SizedBox(height: 8),
                   _ShoulderTrigger(
                     label: 'Z',
@@ -359,17 +404,32 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
             ),
           ),
 
-        // Gatillo R arriba derecha
+        // Gatillo R (+ R2 en PS1) arriba derecha
         if (hasLR)
           Positioned(
             top: 46,
             right: 4,
-            child: _ShoulderTrigger(
-              label: 'R',
-              pressed: _pressedButtons.contains(11),
-              accent: widget.accent,
-              width: 82 * widget.controlScale,
-              onChanged: (d) => _setSimpleButton(11, d),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                _ShoulderTrigger(
+                  label: hasDualLR ? 'R1' : 'R',
+                  pressed: _pressedButtons.contains(11),
+                  accent: widget.accent,
+                  width: 82 * widget.controlScale,
+                  onChanged: (d) => _setSimpleButton(11, d),
+                ),
+                if (hasDualLR) ...[
+                  const SizedBox(height: 8),
+                  _ShoulderTrigger(
+                    label: 'R2',
+                    pressed: _pressedButtons.contains(13),
+                    accent: const Color(0xFF38BDF8),
+                    width: 82 * widget.controlScale,
+                    onChanged: (d) => _setSimpleButton(13, d),
+                  ),
+                ],
+              ],
             ),
           ),
 
@@ -445,6 +505,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     required double padSize,
     required double faceSize,
     required bool hasLR,
+    required bool hasDualLR,
     required bool hasZ,
     required bool hasSelect,
     required List<ArcadeFaceButtonDef> faceDefs,
@@ -452,7 +513,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     return Column(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        // Fila superior de gatillos L / Z / R
+        // Fila superior de gatillos L1/L2 · Z · R2/R1
         if (hasLR)
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -460,13 +521,22 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
               Row(
                 children: [
                   _ShoulderTrigger(
-                    label: 'L',
+                    label: hasDualLR ? 'L1' : 'L',
                     pressed: _pressedButtons.contains(10),
                     accent: widget.accent,
-                    width: 84,
+                    width: hasDualLR ? 64 : 84,
                     onChanged: (d) => _setSimpleButton(10, d),
                   ),
-                  if (hasZ) ...[
+                  if (hasDualLR) ...[
+                    const SizedBox(width: 6),
+                    _ShoulderTrigger(
+                      label: 'L2',
+                      pressed: _pressedButtons.contains(12),
+                      accent: const Color(0xFF38BDF8),
+                      width: 60,
+                      onChanged: (d) => _setSimpleButton(12, d),
+                    ),
+                  ] else if (hasZ) ...[
                     const SizedBox(width: 8),
                     _ShoulderTrigger(
                       label: 'Z',
@@ -478,12 +548,26 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
                   ],
                 ],
               ),
-              _ShoulderTrigger(
-                label: 'R',
-                pressed: _pressedButtons.contains(11),
-                accent: widget.accent,
-                width: 84,
-                onChanged: (d) => _setSimpleButton(11, d),
+              Row(
+                children: [
+                  if (hasDualLR) ...[
+                    _ShoulderTrigger(
+                      label: 'R2',
+                      pressed: _pressedButtons.contains(13),
+                      accent: const Color(0xFF38BDF8),
+                      width: 60,
+                      onChanged: (d) => _setSimpleButton(13, d),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  _ShoulderTrigger(
+                    label: hasDualLR ? 'R1' : 'R',
+                    pressed: _pressedButtons.contains(11),
+                    accent: widget.accent,
+                    width: hasDualLR ? 64 : 84,
+                    onChanged: (d) => _setSimpleButton(11, d),
+                  ),
+                ],
               ),
             ],
           )

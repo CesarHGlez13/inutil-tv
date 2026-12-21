@@ -1372,6 +1372,49 @@ class VodCatalogService {
   Future<List<VodEpisode>> _fetchEpisodesRaw(VodItem item) async {
     if (item.episodes.isNotEmpty) return item.episodes;
 
+    // 0. Título proveniente de filmografía TMDB (`tmdb_discover`): resuelve
+    //    temporadas y episodios reales buscando por título español + original.
+    if (item.provider == 'tmdb_discover') {
+      final candidates = <String>[
+        item.title,
+        if (item.slug.isNotEmpty &&
+            item.slug.toLowerCase() != item.title.toLowerCase())
+          item.slug,
+        ...aliasesForQuery(item.title),
+      ];
+      if (item.isAnime) {
+        for (final cand in candidates) {
+          final jkHits = await _jkanime.search(cand);
+          final jkMatch = _pickBestMatch(jkHits, cand, isSeries: true);
+          if (jkMatch != null) {
+            final eps = await _fetchEpisodesRaw(jkMatch);
+            if (eps.isNotEmpty) return eps;
+          }
+        }
+      }
+      for (final cand in candidates) {
+        final results = await Future.wait<List<VodItem>>([
+          _serieskao.searchSeries(cand).catchError((_) => <VodItem>[]),
+          _poseidon.search(cand).catchError((_) => <VodItem>[]),
+        ]);
+        final skMatch = _pickBestMatch(results[0], cand, isSeries: true);
+        if (skMatch != null) {
+          final eps = await _serieskao.fetchSeriesEpisodes(skMatch);
+          if (eps.isNotEmpty) {
+            return _supplementSeriesEpisodes(skMatch, eps, complement: 'poseidon');
+          }
+        }
+        final cpMatch = _pickBestMatch(results[1], cand, isSeries: true);
+        if (cpMatch != null) {
+          final eps = await _poseidon.fetchSeriesEpisodes(cpMatch);
+          if (eps.isNotEmpty) {
+            return _supplementSeriesEpisodes(cpMatch, eps, complement: 'serieskao');
+          }
+        }
+      }
+      return [];
+    }
+
     // 1. Anime en SeriesKao (ej. guardado en Mi Lista / Continuar viendo):
     //    consultamos JKAnime en paralelo y fusionamos episodio-por-episodio
     //    para que SIEMPRE incluya los capítulos más nuevos al corriente.
@@ -2332,6 +2375,82 @@ class VodCatalogService {
             pfSources,
             desiredLang: desired,
           );
+        }
+      }
+      _health.recordFailure(item.title);
+      return [];
+    }
+
+    // 4b. Títulos de filmografía TMDB (`tmdb_discover`): buscan automáticamente
+    //     por título en español y título original en PoseidonHD2, SeriesKao y PelisFlix.
+    if (item.provider == 'tmdb_discover') {
+      final titlesToTry = <String>[
+        item.title,
+        if (item.slug.isNotEmpty &&
+            item.slug.toLowerCase() != item.title.toLowerCase())
+          item.slug,
+        ...aliasesForQuery(item.title),
+      ];
+      if (item.isSeries && episode != null) {
+        for (final cand in titlesToTry) {
+          final skSources = await _serieskao.resolveByTitleAndEpisode(
+            cand,
+            episode.seasonNumber,
+            episode.episodeNumber,
+            onStatus: onStatus,
+            preferredAudioLang: desired,
+            isAnime: item.isAnime,
+          );
+          if (skSources.isNotEmpty) {
+            _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+            return AudioLanguagePriority.prioritizeSources(
+              skSources,
+              desiredLang: desired,
+            );
+          }
+        }
+      }
+      for (final cand in titlesToTry) {
+        onStatus?.call('Buscando "$cand" en servidores HD...');
+        final cpHits = await _poseidon.search(cand);
+        final match = _pickBestMatch(cpHits, cand, isSeries: item.isSeries);
+        if (match != null) {
+          final cpSources = await _poseidon.resolveAllStreamSources(
+            match,
+            episode: episode,
+            onStatus: onStatus,
+            preferredAudioLang: desired,
+          );
+          if (cpSources.isNotEmpty) {
+            _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+            return AudioLanguagePriority.prioritizeSources(
+              cpSources,
+              desiredLang: desired,
+            );
+          }
+        }
+      }
+      if (!item.isSeries) {
+        for (final cand in titlesToTry) {
+          final pfSources = await _rescueMovieFromPelisflix(
+            VodItem(
+              id: item.id,
+              title: cand,
+              poster: item.poster,
+              year: item.year,
+              isSeries: false,
+              provider: 'pelisflix',
+            ),
+            onStatus: onStatus,
+            desiredLang: desired,
+          );
+          if (pfSources.isNotEmpty) {
+            _health.recordSuccess(item.title, latencyMs: sw.elapsedMilliseconds);
+            return AudioLanguagePriority.prioritizeSources(
+              pfSources,
+              desiredLang: desired,
+            );
+          }
         }
       }
       _health.recordFailure(item.title);
