@@ -276,6 +276,36 @@ class DeadStreamRegistry {
     return [...healthy, ...dead];
   }
 
+  /// Devuelve `true` si TODAS las fuentes de [channel] están marcadas como
+  /// caídas dentro del TTL actual (12 h).
+  bool isChannelAllDead(Channel channel, {DateTime? now}) {
+    if (channel.sources.isEmpty) return true;
+    return channel.sources.every((s) => isDead(s.url, now: now));
+  }
+
+  /// Reordena canales de TV en Vivo colocando primero los que tienen al menos
+  /// una fuente sana y relegando al final (u ocultando si [hideFullyDead] es
+  /// true y existen canales sanos) aquellos cuyas fuentes fallaron todas.
+  List<Channel> rankHealthyChannelsFirst(
+    List<Channel> channels, {
+    bool hideFullyDead = false,
+    DateTime? now,
+  }) {
+    if (channels.isEmpty) return channels;
+    final healthy = <Channel>[];
+    final dead = <Channel>[];
+    for (final ch in channels) {
+      if (isChannelAllDead(ch, now: now)) {
+        dead.add(ch);
+      } else {
+        healthy.add(ch);
+      }
+    }
+    if (dead.isEmpty) return channels;
+    if (hideFullyDead && healthy.isNotEmpty) return healthy;
+    return [...healthy, ...dead];
+  }
+
   Future<void> _persist() async {
     try {
       final cutoff = DateTime.now().subtract(ttl).millisecondsSinceEpoch;

@@ -13,6 +13,7 @@ import 'error_telemetry_service.dart';
 import 'franchise_continuity_service.dart';
 import 'inutix_lab_service.dart';
 import 'profile_service.dart';
+import 'provider_circuit_breaker.dart';
 import 'jkanime_service.dart';
 import 'network_config_service.dart';
 import 'pelisflix_service.dart';
@@ -260,27 +261,38 @@ class VodCatalogService {
 
     var falloDeRed = false;
     List<VodItem> primary = [];
-    try {
-      primary = await _poseidon.fetchMovies(page: page, genre: genre);
-    } catch (e) {
+    final cb = ProviderCircuitBreaker.instance;
+    if (cb.allowRequest('poseidon')) {
+      try {
+        primary = await _poseidon.fetchMovies(page: page, genre: genre);
+        if (primary.isNotEmpty) cb.recordSuccess('poseidon');
+      } catch (e) {
+        falloDeRed = true;
+        cb.recordFailure(
+          'poseidon',
+          e,
+          context: 'poseidon.fetchMovies(p=$page,g=${genre ?? "all"})',
+        );
+      }
+    } else {
       falloDeRed = true;
-      ErrorTelemetryService.instance.recordNonFatal(
-        'vod_catalog',
-        e,
-        context: 'poseidon.fetchMovies(p=$page,g=${genre ?? "all"})',
-      );
     }
 
     if (primary.isEmpty && genre != 'tendencias') {
-      try {
-        primary = await _pelisflix.fetchMovies(page: page, genre: genre);
-      } catch (e) {
+      if (cb.allowRequest('pelisflix')) {
+        try {
+          primary = await _pelisflix.fetchMovies(page: page, genre: genre);
+          if (primary.isNotEmpty) cb.recordSuccess('pelisflix');
+        } catch (e) {
+          falloDeRed = true;
+          cb.recordFailure(
+            'pelisflix',
+            e,
+            context: 'pelisflix.fetchMovies(p=$page,g=${genre ?? "all"})',
+          );
+        }
+      } else {
         falloDeRed = true;
-        ErrorTelemetryService.instance.recordNonFatal(
-          'vod_catalog',
-          e,
-          context: 'pelisflix.fetchMovies(p=$page,g=${genre ?? "all"})',
-        );
       }
     }
 

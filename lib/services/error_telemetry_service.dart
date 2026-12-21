@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/app_info.dart';
+import 'provider_circuit_breaker.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
 import 'tv_mode_service.dart';
@@ -187,6 +188,10 @@ class ErrorTelemetryService {
       ..writeln('Fecha UTC: ${DateTime.now().toUtc().toIso8601String()}');
     if (userNote.trim().isNotEmpty) {
       buf.writeln('Nota: ${userNote.trim()}');
+    }
+    final degraded = ProviderCircuitBreaker.instance.degradedSummary();
+    if (degraded.isNotEmpty) {
+      buf.writeln('Proveedores degradados: $degraded');
     }
     if (_categoryCounts.isNotEmpty) {
       final summary = _categoryCounts.entries.toList()

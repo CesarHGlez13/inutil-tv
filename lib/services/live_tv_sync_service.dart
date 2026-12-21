@@ -248,7 +248,8 @@ class LiveTvSyncService {
       }
     }
 
-    return [for (final k in order) byKey[k]!.toChannel(reg)];
+    final merged = [for (final k in order) byKey[k]!.toChannel(reg)];
+    return reg.rankHealthyChannelsFirst(merged);
   }
 
   Future<List<Channel>> _fetchRemoteBackups() async {
