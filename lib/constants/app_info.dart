@@ -21,7 +21,11 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
-    'Nuevo Inutix Arcade (Juegos Retro): catálogo con más de 17,500 clásicos de SNES, GBA, N64, NES, Sega Genesis, Game Boy Color y Game Boy con carátulas HD, descarga directa de ROMs para jugar offline, controles táctiles y mandos Bluetooth/USB y guardado de partidas al instante',
+    'Nuevo Inutix Arcade con PlayStation 1 (PS1) y +20,000 juegos 100% offline: juega clásicos de PlayStation 1, SNES, N64, GBA, NES, Sega Genesis, Game Boy Color y Game Boy con carátulas HD, descarga en un toque sin internet, control DualShock táctil Pro (L1/L2/R1/R2 y △○×□), mando Bluetooth/USB y guardado de partidas al instante',
+    'Control Parental Pro para toda la familia: elige la clasificación de edad por perfil, bloquea secciones específicas (TV en Vivo, Búsqueda, Descargas o Arcade), fija límite de tiempo diario y horario de descanso, bloquea el perfil infantil al iniciar y protege todo con PIN reforzado',
+    'Buscador Inteligente, pestaña Reparto y filmografía completa: busca directamente por actor o director y, al tocar cualquier integrante del reparto, descubre todas sus películas y series con carga infinita, filtro por género y traducción automática entre títulos en español e inglés',
+    'Organiza «Títulos Similares» por género: filtra al instante las recomendaciones de cualquier película, serie o anime por género tanto en móvil como en Smart TV',
+    'Mayor fluidez, estabilidad y TV en Vivo más confiable: interfaz más rápida, recuperación automática ante servidores lentos y priorización inteligente de canales activos',
     'Películas y continuidad de la saga: en la ficha de series y anime ahora ves las películas y especiales en orden recomendado (como «Antes de T1» o «Después de T1»), con aviso al final de cada temporada y acceso directo a la serie principal desde cualquier película',
     'Vista previa en miniatura al adelantar: al deslizar la barra de reproducción el video se pausa y te muestra el fotograma exacto del momento que buscas, avanzando sin reinicios al soltar',
     'Idioma original con subtítulos en español y nuevo panel de Audio: cambia al instante entre Español Latino e idioma original sin perder tu minuto, ahora con nombres claros de idioma, calidad de audio y búsqueda directa de subtítulos',
