@@ -1,0 +1,213 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:tubotv/services/arcade_catalog_service.dart';
+import 'package:tubotv/services/arcade_local_server.dart';
+import 'package:tubotv/services/arcade_multiplayer_service.dart';
+
+void main() {
+  group('Inutix Arcade — Optimización MediaTek / Mali', () {
+    test('defaultCoreOptionsFor activa frameskip y opciones rápidas por consola en modo Fluido',
+        () {
+      final ps1Low = ArcadeLocalServer.defaultCoreOptionsFor('ps1', lowEnd: true);
+      expect(ps1Low['pcsx_rearmed_frameskip_type'], 'auto');
+      expect(ps1Low['pcsx_rearmed_dithering'], 'disabled');
+      expect(ps1Low['pcsx_rearmed_spu_reverb'], 'disabled');
+      expect(ps1Low['vsync'], 'disabled');
+      expect(ps1Low['rewindEnabled'], 'disabled');
+
+      final n64Low = ArcadeLocalServer.defaultCoreOptionsFor('n64', lowEnd: true);
+      expect(n64Low['mupen64plus-43screensize'], '320x240');
+      expect(n64Low['mupen64plus-EnableFBEmulation'], 'False');
+
+      final snesLow =
+          ArcadeLocalServer.defaultCoreOptionsFor('snes', lowEnd: true);
+      expect(snesLow['snes9x_frameskip'], 'auto');
+
+      final gbaLow = ArcadeLocalServer.defaultCoreOptionsFor('gba', lowEnd: true);
+      expect(gbaLow['mgba_frameskip'], 'auto');
+
+      final ps1High =
+          ArcadeLocalServer.defaultCoreOptionsFor('ps1', lowEnd: false);
+      expect(ps1High.containsKey('pcsx_rearmed_frameskip_type'), isFalse);
+      expect(ps1High['rewindEnabled'], 'disabled');
+    });
+
+    test('ArcadeLocalServer inyecta detector GPU Mali, recorte DPR, core options y puente J1-J4',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('inutix_perf_test_');
+      final server = ArcadeLocalServer();
+      try {
+        final romFile = File('${tmp.path}/ctr.chd');
+        await romFile.writeAsBytes(Uint8List(2048));
+        final saveFile = File('${tmp.path}/ctr.state');
+        final ps1Game = ArcadeCatalogService.featuredClassics
+            .firstWhere((g) => g.consoleId == 'ps1');
+        final ps1Console = ArcadeCatalogService.consoleById('ps1');
+
+        final uri = await server.start(
+          game: ps1Game,
+          console: ps1Console,
+          romFile: romFile,
+          saveFile: saveFile,
+          accentHexCss: '#0ea5e9',
+          perfMode: ArcadePerfMode.performance,
+        );
+
+        final res = await http.get(uri);
+        expect(res.statusCode, 200);
+        expect(res.body, contains('UNMASKED_RENDERER_WEBGL'));
+        expect(res.body, contains('EJS_forceLegacyCores = __inutixUseLowEnd'));
+        expect(res.body, contains('EJS_disableLocalStorage = true'));
+        expect(res.body, contains('pcsx_rearmed_frameskip_type'));
+        expect(res.body, contains('window.inutixPlayerBatch'));
+        expect(res.body, contains('window.inutixReleasePlayer'));
+        expect(res.body, contains('window.inutixSetMirror'));
+        expect(res.body, contains("var __inutixPerfModeRequested = 'performance'"));
+      } finally {
+        await server.stop();
+        await tmp.delete(recursive: true);
+      }
+    });
+  });
+
+  group('Inutix Arcade — Multijugador LAN (Host <-> J2/J3 + Espejo)', () {
+    test('QR payload serializa y parsea sala correctamente', () {
+      final room = ArcadeLanRoom(
+        host: '192.168.100.30',
+        port: 43210,
+        code: '4829',
+        gameTitle: 'Crash Team Racing',
+        consoleId: 'ps1',
+        consoleName: 'PS1',
+        hostName: 'Cesar',
+        playersCount: 2,
+        lastSeen: DateTime.now(),
+      );
+      final parsed = ArcadeLanRoom.tryParseQrPayload(room.toQrPayload());
+      expect(parsed, isNotNull);
+      expect(parsed!.host, '192.168.100.30');
+      expect(parsed.port, 43210);
+      expect(parsed.code, '4829');
+      expect(parsed.consoleId, 'ps1');
+      expect(parsed.gameTitle, 'Crash Team Racing');
+    });
+
+    test(
+        'Host WebSocket acepta J2 y J3, rechaza código inválido, reenvía inputs, transmite espejo y libera botones al salir',
+        () async {
+      final host = ArcadeMultiplayerHost();
+      final client2 = ArcadeMultiplayerClient();
+      final client3 = ArcadeMultiplayerClient();
+      final receivedInputs = <(int, List<List<int>>)>[];
+      final disconnectedSlots = <int>[];
+      final mirrorStates = <bool>[];
+      final inputCompleter = Completer<void>();
+
+      final game = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.consoleId == 'ps1');
+      final console = ArcadeCatalogService.consoleById('ps1');
+
+      try {
+        final started = await host.start(
+          game: game,
+          console: console,
+          hostName: 'Cesar',
+          enableUdpBeacon: false,
+          bindAddress: InternetAddress.loopbackIPv4,
+          onInput: (slot, batch) {
+            receivedInputs.add((slot, batch));
+            if (!inputCompleter.isCompleted) inputCompleter.complete();
+          },
+          onPlayerDisconnected: disconnectedSlots.add,
+          onMirrorNeedChanged: mirrorStates.add,
+        );
+        expect(started, isTrue);
+        expect(host.code.length, 4);
+
+        // 1) /info directo devuelve metadatos de la sala
+        final probed = await ArcadeLanDiscovery.probeDirect('127.0.0.1', host.port);
+        expect(probed, isNotNull);
+        expect(probed!.code, host.code);
+        expect(probed.consoleId, 'ps1');
+
+        // 2) Código incorrecto es rechazado
+        final wrongClient = ArcadeMultiplayerClient();
+        final badOk = await wrongClient.connect(
+          host: '127.0.0.1',
+          port: host.port,
+          code: '0000',
+          playerName: 'Intruso',
+        );
+        expect(badOk, isFalse);
+        wrongClient.dispose();
+
+        // 3) J2 y J3 se conectan simultáneamente
+        final ok2 = await client2.connect(
+          host: '127.0.0.1',
+          port: host.port,
+          code: host.code,
+          playerName: 'Luis',
+        );
+        final ok3 = await client3.connect(
+          host: '127.0.0.1',
+          port: host.port,
+          code: host.code,
+          playerName: 'Ana',
+        );
+        expect(ok2, isTrue);
+        expect(ok3, isTrue);
+        expect(client2.playerNumber, 2);
+        expect(client3.playerNumber, 3);
+        expect(host.totalPlayers, 3);
+
+        // 4) J2 envía lote de botones y el Host los recibe en slot 1
+        client2.sendInputBatch([
+          [8, 1],
+          [0, 1],
+        ]);
+        await inputCompleter.future.timeout(const Duration(seconds: 3));
+        expect(receivedInputs.first.$1, 1);
+        expect(receivedInputs.first.$2, [
+          [8, 1],
+          [0, 1],
+        ]);
+
+        // 5) J2 activa Pantalla Espejo -> Host recibe callback y transmite fotograma
+        final frameCompleter = Completer<Uint8List>();
+        client2.mirrorFrameNotifier.addListener(() {
+          final v = client2.mirrorFrameNotifier.value;
+          if (v != null && !frameCompleter.isCompleted) {
+            frameCompleter.complete(v);
+          }
+        });
+        client2.setMirrorEnabled(true);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(host.hasMirrorSubscribers, isTrue);
+        expect(mirrorStates.last, isTrue);
+
+        final fakeJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+        host.broadcastMirrorFrame(base64Encode(fakeJpeg));
+        final gotFrame =
+            await frameCompleter.future.timeout(const Duration(seconds: 3));
+        expect(gotFrame, fakeJpeg);
+
+        // 6) Al desconectarse J2, libera botones de slot 1 y apaga espejo
+        await client2.disconnect();
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(disconnectedSlots, contains(1));
+        expect(host.hasMirrorSubscribers, isFalse);
+        expect(host.totalPlayers, 2);
+      } finally {
+        client2.dispose();
+        client3.dispose();
+        await host.stop();
+        host.dispose();
+      }
+    });
+  });
+}

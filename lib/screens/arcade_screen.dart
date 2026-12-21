@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_multiplayer_service.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
@@ -12,6 +13,7 @@ import '../widgets/arcade_detail_modal.dart';
 import '../widgets/arcade_poster_card.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_emulator_screen.dart';
+import 'arcade_multiplayer_controller_screen.dart';
 
 /// Inutix Arcade — Catálogo cinematográfico de videojuegos retro alineado 1:1
 /// con la estética editorial de Inicio, Películas, Series y Anime:
@@ -380,7 +382,46 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                           ],
                         ),
                       ),
-                      if (_service.downloadedGames.isNotEmpty)
+                      TvFocusable(
+                        key: const ValueKey('arcade-join-multiplayer-btn'),
+                        borderRadius: BorderRadius.circular(18),
+                        onTap: () => _openJoinMultiplayerSheet(context),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cardSurface,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.45),
+                              width: 0.85,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.groups_rounded,
+                                size: 15,
+                                color: accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Multijugador',
+                                style: TextStyle(
+                                  color: heading,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (_service.downloadedGames.isNotEmpty) ...[
+                        const SizedBox(width: 8),
                         TvFocusable(
                           borderRadius: BorderRadius.circular(18),
                           onTap: () => setState(() {
@@ -430,6 +471,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                             ),
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -758,6 +800,21 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _openJoinMultiplayerSheet(BuildContext context) async {
+    if (!TvModeService.instance.isTv) {
+      HapticFeedback.selectionClick();
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.elevatedSurfaceFor(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => const _ArcadeJoinMultiplayerSheet(),
     );
   }
 
@@ -1554,6 +1611,369 @@ class _ArcadeContentRail extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ArcadeJoinMultiplayerSheet extends StatefulWidget {
+  const _ArcadeJoinMultiplayerSheet();
+
+  @override
+  State<_ArcadeJoinMultiplayerSheet> createState() =>
+      _ArcadeJoinMultiplayerSheetState();
+}
+
+class _ArcadeJoinMultiplayerSheetState
+    extends State<_ArcadeJoinMultiplayerSheet> {
+  final _discovery = ArcadeLanDiscovery();
+  final _addrCtrl = TextEditingController();
+  final _codeCtrl = TextEditingController();
+  bool _connecting = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _discovery.addListener(_onChanged);
+    unawaited(_discovery.start());
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _discovery.removeListener(_onChanged);
+    _discovery.stop();
+    _discovery.dispose();
+    _addrCtrl.dispose();
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _joinRoom({
+    required String host,
+    required int port,
+    required String code,
+  }) async {
+    if (_connecting) return;
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+    final client = ArcadeMultiplayerClient();
+    final playerName = ProfileService.instance.activeProfile.name;
+    final ok = await client.connect(
+      host: host,
+      port: port,
+      code: code,
+      playerName: playerName,
+    );
+    if (!mounted) {
+      client.dispose();
+      return;
+    }
+    if (!ok) {
+      final msg = client.disconnectReason ?? 'No se pudo unir a la sala';
+      client.dispose();
+      setState(() {
+        _connecting = false;
+        _error = msg;
+      });
+      return;
+    }
+    final nav = Navigator.of(context);
+    nav.pop();
+    unawaited(
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ArcadeMultiplayerControllerScreen(client: client),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _joinManual() async {
+    final rawAddr = _addrCtrl.text.trim();
+    final rawCode = _codeCtrl.text.trim();
+    final qrRoom = ArcadeLanRoom.tryParseQrPayload(rawAddr);
+    if (qrRoom != null) {
+      await _joinRoom(
+        host: qrRoom.host,
+        port: qrRoom.port,
+        code: rawCode.isNotEmpty ? rawCode : qrRoom.code,
+      );
+      return;
+    }
+    final parts = rawAddr.split(':');
+    if (parts.length != 2) {
+      setState(() => _error =
+          'Escribe la dirección como IP:puerto (ej. 192.168.1.25:43210)');
+      return;
+    }
+    final host = parts[0].trim();
+    final port = int.tryParse(parts[1].trim()) ?? 0;
+    if (host.isEmpty || port <= 0) {
+      setState(() => _error = 'Dirección o puerto inválido');
+      return;
+    }
+    if (rawCode.length < 4) {
+      setState(() => _error = 'Ingresa el código de 4 dígitos de la sala');
+      return;
+    }
+    await _joinRoom(host: host, port: port, code: rawCode);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final cardBg = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final rooms = _discovery.rooms;
+
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Icon(Icons.groups_rounded, color: accent, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Unirse a partida (Jugador 2–4)',
+                          style: TextStyle(
+                            color: heading,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          'Conecta tu celular como mando inalámbrico + pantalla espejo opcional',
+                          style: TextStyle(color: sub, fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Text(
+                    'Salas detectadas en tu Wi-Fi',
+                    style: TextStyle(
+                      color: heading,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: accent,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (rooms.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: border),
+                  ),
+                  child: Text(
+                    'Buscando salas activas en este Wi-Fi…\nPara crear una sala, inicia cualquier juego y toca «Multijugador» en el menú superior.',
+                    style: TextStyle(color: sub, fontSize: 12, height: 1.4),
+                  ),
+                )
+              else
+                for (final r in rooms)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Material(
+                      color: cardBg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: BorderSide(color: accent.withValues(alpha: 0.4)),
+                      ),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: accent.withValues(alpha: 0.18),
+                          child: Icon(Icons.sports_esports_rounded,
+                              color: accent, size: 19),
+                        ),
+                        title: Text(
+                          r.gameTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: heading,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${r.consoleName} · ${r.hostName} · ${r.playersCount}/${r.maxPlayers}J',
+                          style: TextStyle(color: sub, fontSize: 11.5),
+                        ),
+                        trailing: FilledButton(
+                          onPressed: (_connecting || r.isFull)
+                              ? null
+                              : () => _joinRoom(
+                                    host: r.host,
+                                    port: r.port,
+                                    code: r.code,
+                                  ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: accent,
+                            foregroundColor: onAccent,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                          ),
+                          child: Text(r.isFull ? 'Llena' : 'Unirse'),
+                        ),
+                      ),
+                    ),
+                  ),
+              const SizedBox(height: 16),
+              Text(
+                'Conexión directa por IP y código',
+                style: TextStyle(
+                  color: heading,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 6,
+                    child: TextField(
+                      controller: _addrCtrl,
+                      style: TextStyle(color: heading, fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: '192.168.1.25:43210',
+                        hintStyle: TextStyle(color: sub, fontSize: 12),
+                        filled: true,
+                        fillColor: AppColors.inputSurfaceFor(context),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: border),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: TextField(
+                      controller: _codeCtrl,
+                      keyboardType: TextInputType.number,
+                      maxLength: 4,
+                      style: TextStyle(color: heading, fontSize: 13),
+                      decoration: InputDecoration(
+                        counterText: '',
+                        hintText: 'Código',
+                        hintStyle: TextStyle(color: sub, fontSize: 12),
+                        filled: true,
+                        fillColor: AppColors.inputSurfaceFor(context),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: border),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _error!,
+                  style: const TextStyle(
+                    color: AppColors.liveRed,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _connecting ? null : _joinManual,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: onAccent,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  icon: _connecting
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: onAccent,
+                          ),
+                        )
+                      : const Icon(Icons.wifi_tethering_rounded),
+                  label: Text(
+                    _connecting ? 'Conectando…' : 'Conectar como Jugador 2–4',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

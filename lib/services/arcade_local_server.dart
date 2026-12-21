@@ -1,15 +1,38 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'arcade_catalog_service.dart';
 import 'error_telemetry_service.dart';
 
+/// Perfil de rendimiento del emulador para adaptar gráficos/frameskip a cada GPU.
+/// - [auto]: detecta GPUs Mali / PowerVR / gama media (MediaTek Helio/Dimensity)
+///   vía `WEBGL_debug_renderer_info` y activa automáticamente el perfil Fluido.
+/// - [performance]: fuerza WebGL1 legacy, DPR 1.0, frameskip automático y opciones
+///   ligeras por núcleo (ideal para MediaTek / equipos modestos).
+/// - [quality]: máxima nitidez (WebGL2 donde aplique, DPR hasta 1.5, sin frameskip).
+enum ArcadePerfMode {
+  auto('auto', 'Auto'),
+  performance('performance', 'Fluido (MediaTek)'),
+  quality('quality', 'Alta Calidad');
+
+  final String id;
+  final String label;
+  const ArcadePerfMode(this.id, this.label);
+
+  static ArcadePerfMode fromId(String? raw) {
+    for (final m in values) {
+      if (m.id == raw) return m;
+    }
+    return ArcadePerfMode.auto;
+  }
+}
+
 /// Servidor HTTP local (`127.0.0.1`) que sirve:
-/// - `/play`: contenedor HTML5 fullscreen con EmulatorJS (WASM bajo demanda),
-///   puente de entrada de latencia cero (`window.inutixBatch`) para el
-///   controlador táctil nativo de Flutter y detección automática de mandos
-///   Bluetooth/USB.
+/// - `/play`: contenedor HTML5 fullscreen con EmulatorJS (WASM 100% offline),
+///   optimización automática para GPUs Mali / MediaTek, puente multi-jugador
+///   (`window.inutixPlayerBatch`) para J1–J4 y captura ligera opcional de espejo.
 /// - `/rom`: bytes locales de la ROM descargada (soporta Range y CORS).
 /// - `/save`: lectura/escritura binaria del Save State persistente en disco.
 class ArcadeLocalServer {
@@ -21,8 +44,84 @@ class ArcadeLocalServer {
   late File _romFile;
   late File _saveFile;
   String _accentHexCss = '#38BDF8';
+  ArcadePerfMode _perfMode = ArcadePerfMode.auto;
 
   Uri get playUri => Uri.parse('http://127.0.0.1:$_port/play');
+
+  /// Opciones oficiales de Libretro (`EJS_defaultOptions`) calibradas por
+  /// consola para evitar tirones y crujidos de audio en chips MediaTek/Mali.
+  static Map<String, String> defaultCoreOptionsFor(
+    String consoleId, {
+    required bool lowEnd,
+  }) {
+    final opts = <String, String>{
+      'shader': 'disabled',
+      'rewindEnabled': 'disabled',
+      if (lowEnd) 'vsync': 'disabled',
+    };
+    if (!lowEnd) return opts;
+
+    switch (consoleId) {
+      case 'ps1':
+        opts.addAll(const {
+          'pcsx_rearmed_frameskip_type': 'auto',
+          'pcsx_rearmed_frameskip_threshold': '33',
+          'pcsx_rearmed_frameskip_interval': '2',
+          'pcsx_rearmed_dithering': 'disabled',
+          'pcsx_rearmed_duping_enable': 'enabled',
+          'pcsx_rearmed_neon_interlace_enable': 'disabled',
+          'pcsx_rearmed_neon_enhancement_enable': 'disabled',
+          'pcsx_rearmed_spu_interpolation': 'simple',
+          'pcsx_rearmed_spu_reverb': 'disabled',
+        });
+        break;
+      case 'n64':
+        opts.addAll(const {
+          'mupen64plus-43screensize': '320x240',
+          'mupen64plus-BilinearMode': 'standard',
+          'mupen64plus-EnableFBEmulation': 'False',
+          'mupen64plus-EnableCopyColorToRDRAM': 'Off',
+          'mupen64plus-EnableCopyDepthToRDRAM': 'Off',
+          'mupen64plus-FrameDuping': 'True',
+          'mupen64plus-ThreadedRenderer': 'False',
+        });
+        break;
+      case 'snes':
+        opts.addAll(const {
+          'snes9x_frameskip': 'auto',
+          'snes9x_frameskip_threshold': '33',
+          'snes9x_audio_interpolation': 'none',
+          'snes9x_reduce_sprite_flicker': 'disabled',
+        });
+        break;
+      case 'gba':
+        opts.addAll(const {
+          'mgba_frameskip': 'auto',
+          'mgba_frameskip_threshold': '33',
+          'mgba_interframe_blending': 'OFF',
+        });
+        break;
+      case 'nes':
+        opts.addAll(const {
+          'fceumm_frameskip': 'auto',
+          'fceumm_sndquality': 'Low',
+        });
+        break;
+      case 'md':
+        opts.addAll(const {
+          'genesis_plus_gx_audio_filter': 'disabled',
+          'genesis_plus_gx_blargg_ntsc_filter': 'disabled',
+        });
+        break;
+      case 'gbc':
+      case 'gb':
+        opts.addAll(const {
+          'gambatte_mix_frames': 'disabled',
+        });
+        break;
+    }
+    return opts;
+  }
 
   Future<Uri> start({
     required ArcadeGame game,
@@ -30,12 +129,14 @@ class ArcadeLocalServer {
     required File romFile,
     required File saveFile,
     required String accentHexCss,
+    ArcadePerfMode perfMode = ArcadePerfMode.auto,
   }) async {
     _game = game;
     _console = console;
     _romFile = romFile;
     _saveFile = saveFile;
     _accentHexCss = accentHexCss;
+    _perfMode = perfMode;
 
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _port = _server!.port;
@@ -253,6 +354,11 @@ class ArcadeLocalServer {
     final safeTitle = _escapeJs(_game.title);
     final romUrl = 'http://127.0.0.1:$_port/rom/$safeFile';
     final saveUrl = 'http://127.0.0.1:$_port/save';
+    final lowEndOptsJson =
+        jsonEncode(defaultCoreOptionsFor(_console.id, lowEnd: true));
+    final qualityOptsJson =
+        jsonEncode(defaultCoreOptionsFor(_console.id, lowEnd: false));
+    final perfModeId = _perfMode.id;
 
     return '''
 <!DOCTYPE html>
@@ -277,6 +383,10 @@ class ArcadeLocalServer {
     #game {
       width: 100vw;
       height: 100vh;
+    }
+    #game canvas {
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
     }
     /* Ocultamos el gamepad virtual y la barra/engranaje web de EmulatorJS para
        usar el controlador nativo Pro multi-touch y el HUD de Flutter sin
@@ -361,6 +471,61 @@ class ArcadeLocalServer {
       };
     })();
 
+    // Detección de GPU Mali / MediaTek / PowerVR ANTES de cargar EmulatorJS:
+    // en Mali WebView, WebGL2 + DPR 3.0 saturan el bus de memoria y provocan
+    // tirones de 15–30 fps y crujidos de audio. Forzamos WebGL1 + DPR 1.0 +
+    // opciones Libretro rápidas para lograr 60 fps fluidos.
+    var __inutixGpuRenderer = 'unknown';
+    var __inutixPerfModeRequested = '$perfModeId';
+    var __inutixUseLowEnd = (__inutixPerfModeRequested === 'performance');
+    (function detectGpuAndOptimize() {
+      try {
+        var probe = document.createElement('canvas');
+        var gl = probe.getContext('webgl') || probe.getContext('experimental-webgl');
+        if (gl) {
+          var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          if (dbg) {
+            __inutixGpuRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || 'unknown');
+          }
+        }
+      } catch (e) {}
+
+      var isMaliOrBudget = /mali|powervr|img\\s*ge|vivante|tegra|swiftshader|llvmpipe|adreno\\s*\\(?tm\\)?\\s*(3|4|50|51|610|612|616|618|619|702)/i.test(__inutixGpuRenderer);
+      var lowHardware = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 6) ||
+                        (navigator.deviceMemory && navigator.deviceMemory <= 4);
+
+      if (__inutixPerfModeRequested === 'auto') {
+        __inutixUseLowEnd = isMaliOrBudget || lowHardware;
+      } else if (__inutixPerfModeRequested === 'quality') {
+        __inutixUseLowEnd = false;
+      }
+
+      // Recorte de DevicePixelRatio: evita renderizar 2400x1080 en juegos retro 240p
+      // reduciendo hasta 9x el ancho de banda GPU en MediaTek/Mali.
+      var targetDpr = __inutixUseLowEnd ? 1.0 : Math.min(window.devicePixelRatio || 1.0, 1.5);
+      try {
+        Object.defineProperty(window, 'devicePixelRatio', {
+          get: function() { return targetDpr; },
+          configurable: true
+        });
+      } catch (e) {}
+
+      // Asegura preserveDrawingBuffer ligero solo cuando el espejo multijugador está activo
+      var origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+        var opts = Object.assign({}, attrs || {});
+        if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') {
+          opts.antialias = false;
+          opts.powerPreference = 'high-performance';
+          opts.preserveDrawingBuffer = true;
+          if (__inutixUseLowEnd) {
+            opts.desynchronized = true;
+          }
+        }
+        return origGetContext.call(this, type, opts);
+      };
+    })();
+
     window.EJS_pathtodata = 'http://127.0.0.1:$_port/ejs/';
     window.EJS_player = '#game';
     window.EJS_core = '${_console.ejsCore}';
@@ -371,6 +536,9 @@ class ArcadeLocalServer {
     window.EJS_backgroundColor = '#070709';
     window.EJS_startOnLoaded = true;
     window.EJS_disableDatabases = true;
+    window.EJS_disableLocalStorage = true;
+    window.EJS_forceLegacyCores = __inutixUseLowEnd;
+    window.EJS_defaultOptions = __inutixUseLowEnd ? $lowEndOptsJson : $qualityOptsJson;
     window.EJS_netplayServer = '';
     window.EJS_AdUrl = '';
     window.EJS_VirtualGamepadSettings = [];
@@ -409,9 +577,61 @@ class ArcadeLocalServer {
       } catch (e) {}
     }
 
+    // Monitor FPS ligero (1 mensaje/seg, cero sobrecarga) + espejo opcional para J2-J4
+    var __inutixFpsFrames = 0;
+    var __inutixFpsLast = performance.now();
+    var __inutixMirrorEnabled = false;
+    var __inutixMirrorLastSent = 0;
+    var __inutixMirrorCanvas = null;
+    var __inutixMirrorCtx = null;
+
+    window.inutixSetMirror = function(enabled) {
+      __inutixMirrorEnabled = !!enabled;
+      return __inutixMirrorEnabled ? 'on' : 'off';
+    };
+
+    function __inutixCaptureMirrorFrame(now) {
+      if (!__inutixMirrorEnabled) return;
+      // Máximo ~12 fps (cada 82 ms) a 320x240 JPEG/WebP para no impactar al anfitrión
+      if (now - __inutixMirrorLastSent < 82) return;
+      __inutixMirrorLastSent = now;
+      try {
+        var src = document.querySelector('#game canvas');
+        if (!src || src.width < 16 || src.height < 16) return;
+        if (!__inutixMirrorCanvas) {
+          __inutixMirrorCanvas = document.createElement('canvas');
+          __inutixMirrorCanvas.width = 320;
+          __inutixMirrorCanvas.height = 240;
+          __inutixMirrorCtx = __inutixMirrorCanvas.getContext('2d', { alpha: false });
+        }
+        if (!__inutixMirrorCtx) return;
+        __inutixMirrorCtx.drawImage(src, 0, 0, 320, 240);
+        var dataUrl = __inutixMirrorCanvas.toDataURL('image/jpeg', 0.45);
+        var comma = dataUrl.indexOf(',');
+        if (comma !== -1) {
+          notifyBridge('mirror:' + dataUrl.substring(comma + 1));
+        }
+      } catch (e) {}
+    }
+
+    function __inutixPerfLoop(now) {
+      __inutixFpsFrames++;
+      if (now - __inutixFpsLast >= 1000) {
+        var fps = Math.round((__inutixFpsFrames * 1000) / (now - __inutixFpsLast));
+        __inutixFpsFrames = 0;
+        __inutixFpsLast = now;
+        notifyBridge('perf:' + fps + '|' + (__inutixUseLowEnd ? 'low' : 'high') + '|' + __inutixGpuRenderer.substring(0, 48));
+      }
+      if (__inutixMirrorEnabled) {
+        __inutixCaptureMirrorFrame(now);
+      }
+      requestAnimationFrame(__inutixPerfLoop);
+    }
+
     window.EJS_onGameStart = function() {
       hideSplash();
-      notifyBridge('started');
+      notifyBridge('started:' + (__inutixUseLowEnd ? 'low' : 'high') + '|' + __inutixGpuRenderer.substring(0, 48));
+      requestAnimationFrame(__inutixPerfLoop);
     };
     window.EJS_ready = function() {
       setTimeout(hideSplash, 1000);
@@ -426,13 +646,28 @@ class ArcadeLocalServer {
       if (pads.length === 0) notifyBridge('gamepad:disconnected');
     });
 
-    // Puente de entrada ultra rápido (batch en 1 llamada JS)
-    window.inutixBatch = function(pairs) {
+    // Puente de entrada ultra rápido multi-jugador (playerSlot 0=J1, 1=J2, 2=J3, 3=J4)
+    window.inutixPlayerBatch = function(playerSlot, pairs) {
       try {
         var gm = window.EJS_emulator && window.EJS_emulator.gameManager;
         if (!gm || !gm.simulateInput) return;
+        var slot = (typeof playerSlot === 'number' && playerSlot >= 0 && playerSlot <= 3) ? playerSlot : 0;
         for (var i = 0; i < pairs.length; i++) {
-          gm.simulateInput(0, pairs[i][0], pairs[i][1]);
+          gm.simulateInput(slot, pairs[i][0], pairs[i][1]);
+        }
+      } catch (e) {}
+    };
+
+    window.inutixBatch = function(pairs) {
+      window.inutixPlayerBatch(0, pairs);
+    };
+
+    window.inutixReleasePlayer = function(playerSlot) {
+      try {
+        var gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+        if (!gm || !gm.simulateInput) return;
+        for (var idx = 0; idx <= 23; idx++) {
+          gm.simulateInput(playerSlot, idx, 0);
         }
       } catch (e) {}
     };

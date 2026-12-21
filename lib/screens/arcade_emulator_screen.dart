@@ -3,12 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_local_server.dart';
+import '../services/arcade_multiplayer_service.dart';
 import '../services/error_telemetry_service.dart';
+import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/arcade_touch_gamepad.dart';
@@ -42,8 +45,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   static const _kOpacityKey = 'inutix_arcade_pad_opacity_v1';
   static const _kHapticsKey = 'inutix_arcade_pad_haptics_v1';
   static const _kAnalogKey = 'inutix_arcade_pad_analog_v1';
+  static const _kPerfModeKey = 'inutix_arcade_perf_mode_v1';
 
   final _server = ArcadeLocalServer();
+  final _mpHost = ArcadeMultiplayerHost();
+  final Map<int, int> _lastSentInputs = {};
   WebViewController? _controller;
   bool _ready = false;
   bool _menuOpen = false;
@@ -54,7 +60,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   bool _hapticsEnabled = true;
   double _controlScale = 1.0;
   double _controlOpacity = 0.72;
+  ArcadePerfMode _perfMode = ArcadePerfMode.auto;
   final ValueNotifier<String?> _toastNotifier = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> _perfBadgeNotifier = ValueNotifier<String?>(null);
   Timer? _toastTimer;
   String? _bootError;
 
@@ -63,9 +71,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     super.initState();
     _showTouchControls = !TvModeService.instance.isTv;
     _useAnalogStick = widget.game.consoleId == 'n64';
+    _mpHost.addListener(_onMultiplayerChanged);
     _applyImmersiveAndOrientation(landscape: true);
-    unawaited(_loadPadPrefs());
-    WidgetsBinding.instance.addPostFrameCallback((_) => _bootEmulator());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initAndBoot());
+  }
+
+  void _onMultiplayerChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _initAndBoot() async {
+    await _loadPadPrefs();
+    if (!mounted) return;
+    await _bootEmulator();
   }
 
   Future<void> _loadPadPrefs() async {
@@ -76,6 +94,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         _controlScale = (sp.getDouble(_kScaleKey) ?? 1.0).clamp(0.85, 1.2);
         _controlOpacity = (sp.getDouble(_kOpacityKey) ?? 0.72).clamp(0.38, 0.92);
         _hapticsEnabled = sp.getBool(_kHapticsKey) ?? true;
+        _perfMode = ArcadePerfMode.fromId(sp.getString(_kPerfModeKey));
         if (widget.game.consoleId != 'n64') {
           _useAnalogStick = sp.getBool(_kAnalogKey) ?? false;
         }
@@ -89,6 +108,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       await sp.setDouble(_kScaleKey, _controlScale);
       await sp.setDouble(_kOpacityKey, _controlOpacity);
       await sp.setBool(_kHapticsKey, _hapticsEnabled);
+      await sp.setString(_kPerfModeKey, _perfMode.id);
       if (widget.game.consoleId != 'n64') {
         await sp.setBool(_kAnalogKey, _useAnalogStick);
       }
@@ -134,12 +154,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       if (!mounted) return;
       final accentCss = _colorToHexCss(AppColors.accentFor(context));
 
+      await _server.stop();
       final playUri = await _server.start(
         game: widget.game,
         console: console,
         romFile: widget.romFile,
         saveFile: saveFile,
         accentHexCss: accentCss,
+        perfMode: _perfMode,
       );
 
       final ctrl = WebViewController()
@@ -149,12 +171,25 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
           'InutixBridge',
           onMessageReceived: (msg) {
             if (!mounted) return;
-            if (msg.message == 'started') {
+            final m = msg.message;
+            if (m == 'started' || m.startsWith('started:')) {
               setState(() => _ready = true);
-            } else if (msg.message == 'gamepad:connected') {
+              if (m.startsWith('started:low|')) {
+                _showToast('Modo Fluido activo (optimizado MediaTek/Mali)');
+              }
+            } else if (m.startsWith('perf:')) {
+              final parts = m.substring(5).split('|');
+              if (parts.length >= 2) {
+                final fps = parts[0];
+                final tier = parts[1] == 'low' ? 'Fluido' : 'Calidad';
+                _perfBadgeNotifier.value = '$fps FPS · $tier';
+              }
+            } else if (m.startsWith('mirror:')) {
+              _mpHost.broadcastMirrorFrame(m.substring(7));
+            } else if (m == 'gamepad:connected') {
               setState(() => _showTouchControls = false);
               _showToast('Mando físico conectado · Táctil oculto');
-            } else if (msg.message == 'gamepad:disconnected' &&
+            } else if (m == 'gamepad:disconnected' &&
                 !TvModeService.instance.isTv) {
               setState(() => _showTouchControls = true);
               _showToast('Mando desconectado · Controles táctiles activos');
@@ -205,7 +240,347 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   void _sendInputBatch(List<List<int>> batch) {
     final ctrl = _controller;
     if (ctrl == null || batch.isEmpty) return;
-    unawaited(ctrl.runJavaScript('window.inutixBatch(${jsonEncode(batch)});'));
+    // Deduplica eventos idénticos o micro-vibración analógica para no saturar
+    // el puente JS único en chips MediaTek/Mali.
+    final changed = <List<int>>[];
+    for (final pair in batch) {
+      if (pair.length < 2) continue;
+      final idx = pair[0];
+      final val = pair[1];
+      final prev = _lastSentInputs[idx];
+      if (prev == val) continue;
+      if (idx >= 16 && prev != null && val != 0 && (prev - val).abs() < 1600) {
+        continue;
+      }
+      _lastSentInputs[idx] = val;
+      changed.add([idx, val]);
+    }
+    if (changed.isEmpty) return;
+    unawaited(ctrl.runJavaScript('window.inutixBatch(${jsonEncode(changed)});'));
+  }
+
+  void _sendRemotePlayerBatch(int playerSlot, List<List<int>> batch) {
+    final ctrl = _controller;
+    if (ctrl == null || batch.isEmpty) return;
+    unawaited(
+      ctrl.runJavaScript(
+        'window.inutixPlayerBatch($playerSlot,${jsonEncode(batch)});',
+      ),
+    );
+  }
+
+  void _releaseRemotePlayer(int playerSlot) {
+    final ctrl = _controller;
+    if (ctrl != null) {
+      unawaited(ctrl.runJavaScript('window.inutixReleasePlayer($playerSlot);'));
+    }
+    _showToast('Jugador ${playerSlot + 1} desconectado');
+  }
+
+  void _setMirrorActive(bool active) {
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    unawaited(
+      ctrl.runJavaScript('window.inutixSetMirror(${active ? 'true' : 'false'});'),
+    );
+  }
+
+  Future<void> _cyclePerfMode() async {
+    HapticFeedback.selectionClick();
+    final next = switch (_perfMode) {
+      ArcadePerfMode.auto => ArcadePerfMode.performance,
+      ArcadePerfMode.performance => ArcadePerfMode.quality,
+      ArcadePerfMode.quality => ArcadePerfMode.auto,
+    };
+    setState(() {
+      _perfMode = next;
+      _menuOpen = false;
+      _ready = false;
+      _controller = null;
+    });
+    _lastSentInputs.clear();
+    _perfBadgeNotifier.value = null;
+    await _savePadPrefs();
+    _showToast('Rendimiento: ${next.label} · Aplicando…');
+    await _bootEmulator();
+  }
+
+  Future<void> _openMultiplayerSheet() async {
+    HapticFeedback.selectionClick();
+    if (!_mpHost.isRunning) {
+      final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
+      final hostName = ProfileService.instance.activeProfile.name;
+      final ok = await _mpHost.start(
+        game: widget.game,
+        console: console,
+        hostName: hostName,
+        onInput: _sendRemotePlayerBatch,
+        onPlayerDisconnected: _releaseRemotePlayer,
+        onMirrorNeedChanged: _setMirrorActive,
+      );
+      if (!ok) {
+        _showToast('No se pudo abrir la sala Wi-Fi Multijugador');
+        return;
+      }
+      _showToast('Sala Multijugador abierta · Código ${_mpHost.code}');
+    }
+    if (!mounted) return;
+    setState(() => _menuOpen = false);
+    final accent = AppColors.accentFor(context);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF101218),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        return AnimatedBuilder(
+          animation: _mpHost,
+          builder: (context, _) {
+            final room = _mpHost.roomDescriptor;
+            final players = _mpHost.connectedPlayers;
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Icon(Icons.groups_rounded, color: accent, size: 22),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Multijugador Local Wi-Fi (hasta 4J)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                '${widget.game.title} · ${_mpHost.totalPlayers}/4 jugadores',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () async {
+                            await _mpHost.stop();
+                            if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                            _showToast('Sala Multijugador cerrada');
+                          },
+                          child: const Text(
+                            'Cerrar sala',
+                            style: TextStyle(
+                              color: AppColors.liveRed,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    if (room != null)
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.05),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: QrImageView(
+                                data: room.toQrPayload(),
+                                size: 88,
+                                padding: EdgeInsets.zero,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'CÓDIGO DE SALA',
+                                    style: TextStyle(
+                                      color: Color(0xFF94A3B8),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 1.0,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _mpHost.code,
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 4,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Wi-Fi: ${_mpHost.addressLabel}',
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  const Text(
+                                    'En el otro celular: Arcade → Multijugador (aparece automático en el mismo Wi-Fi).',
+                                    style: TextStyle(
+                                      color: Color(0xFF94A3B8),
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Jugadores conectados',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                      leading: CircleAvatar(
+                        radius: 15,
+                        backgroundColor: accent.withValues(alpha: 0.25),
+                        child: Text(
+                          'J1',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      title: const Text(
+                        'Tú (Anfitrión)',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      trailing: const Text(
+                        'Conectado',
+                        style: TextStyle(
+                          color: Color(0xFF10B981),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (players.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          'Esperando a Jugador 2, 3 o 4 en tu misma red Wi-Fi…',
+                          style: TextStyle(
+                            color: Color(0xFF94A3B8),
+                            fontSize: 12,
+                          ),
+                        ),
+                      )
+                    else
+                      for (final p in players)
+                        ListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 8),
+                          leading: CircleAvatar(
+                            radius: 15,
+                            backgroundColor:
+                                const Color(0xFF10B981).withValues(alpha: 0.22),
+                            child: Text(
+                              'J${p.playerNumber}',
+                              style: const TextStyle(
+                                color: Color(0xFF10B981),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          title: Text(
+                            p.name,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            p.mirrorEnabled
+                                ? 'Mando + Pantalla espejo en vivo'
+                                : 'Mando inalámbrico TV (<8 ms)',
+                            style: const TextStyle(
+                              color: Color(0xFF94A3B8),
+                              fontSize: 11,
+                            ),
+                          ),
+                          trailing: IconButton(
+                            icon: const Icon(
+                              Icons.person_remove_rounded,
+                              color: AppColors.liveRed,
+                              size: 18,
+                            ),
+                            onPressed: () => unawaited(_mpHost.kickPlayer(p.slot)),
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   void _showToast(String text) {
@@ -329,6 +704,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   void dispose() {
     _toastTimer?.cancel();
     _toastNotifier.dispose();
+    _perfBadgeNotifier.dispose();
+    _mpHost.removeListener(_onMultiplayerChanged);
+    unawaited(_mpHost.stop());
+    _mpHost.dispose();
     unawaited(_server.stop());
     unawaited(_restoreSystemUi());
     super.dispose();
@@ -497,13 +876,35 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          _menuOpen ? 'Cerrar' : console.shortName,
+                          _menuOpen
+                              ? 'Cerrar'
+                              : (_mpHost.isRunning
+                                  ? '${console.shortName} · ${_mpHost.totalPlayers}J'
+                                  : console.shortName),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
+                        if (!_menuOpen)
+                          ValueListenableBuilder<String?>(
+                            valueListenable: _perfBadgeNotifier,
+                            builder: (context, badge, _) {
+                              if (badge == null) return const SizedBox.shrink();
+                              return Padding(
+                                padding: const EdgeInsets.only(left: 7),
+                                child: Text(
+                                  badge,
+                                  style: const TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                       ],
                     ),
                   ),
@@ -535,6 +936,24 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                       runSpacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        _HudActionChip(
+                          icon: Icons.groups_rounded,
+                          label: _mpHost.isRunning
+                              ? 'Sala ${_mpHost.code} (${_mpHost.totalPlayers}J)'
+                              : 'Multijugador',
+                          accent: _mpHost.isRunning
+                              ? const Color(0xFF10B981)
+                              : accent,
+                          onTap: _openMultiplayerSheet,
+                        ),
+                        _HudActionChip(
+                          icon: Icons.speed_rounded,
+                          label: 'Modo: ${_perfMode.label}',
+                          accent: _perfMode == ArcadePerfMode.performance
+                              ? const Color(0xFF10B981)
+                              : accent,
+                          onTap: _cyclePerfMode,
+                        ),
                         _HudActionChip(
                           icon: Icons.save_rounded,
                           label: 'Guardar',
