@@ -20,12 +20,14 @@ import 'tv_focusable.dart';
 class ArcadeDetailModal extends StatefulWidget {
   final ArcadeGame game;
   final Future<void> Function(ArcadeGame game) onPlay;
+  final Future<void> Function(ArcadeGame game)? onPlayMultiplayer;
   final void Function(ArcadeGame game) onSelectSimilar;
 
   const ArcadeDetailModal({
     super.key,
     required this.game,
     required this.onPlay,
+    this.onPlayMultiplayer,
     required this.onSelectSimilar,
   });
 
@@ -33,6 +35,7 @@ class ArcadeDetailModal extends StatefulWidget {
     BuildContext context, {
     required ArcadeGame game,
     required Future<void> Function(ArcadeGame game) onPlay,
+    Future<void> Function(ArcadeGame game)? onPlayMultiplayer,
     required void Function(ArcadeGame game) onSelectSimilar,
   }) {
     final isTv = TvModeService.of(context);
@@ -43,6 +46,7 @@ class ArcadeDetailModal extends StatefulWidget {
         pageBuilder: (_, __, ___) => ArcadeDetailModal(
           game: game,
           onPlay: onPlay,
+          onPlayMultiplayer: onPlayMultiplayer,
           onSelectSimilar: onSelectSimilar,
         ),
         transitionsBuilder: (_, animation, __, child) {
@@ -232,6 +236,22 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                 fg: subtitle,
                                 border: border,
                               ),
+                              _MetaPill(
+                                label: game.isMultiplayer
+                                    ? (game.multiplayerNote.isNotEmpty
+                                        ? '${game.playersBadge} · ${game.multiplayerNote}'
+                                        : game.playersLabel)
+                                    : '1 jugador',
+                                bg: game.isMultiplayer
+                                    ? const Color(0x284F46E5)
+                                    : elevated,
+                                fg: game.isMultiplayer
+                                    ? const Color(0xFFA5B4FC)
+                                    : subtitle,
+                                border: game.isMultiplayer
+                                    ? const Color(0x666366F1)
+                                    : border,
+                              ),
                               if (game.sizeLabel.isNotEmpty)
                                 _MetaPill(
                                   label: game.sizeLabel,
@@ -352,6 +372,107 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                               ],
                             ),
                           ),
+
+                          if (game.isMultiplayer &&
+                              widget.onPlayMultiplayer != null) ...[
+                            const SizedBox(height: 12),
+                            TvFocusable(
+                              key: const ValueKey(
+                                  'arcade-detail-multiplayer-cta'),
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: dl.isDownloading
+                                  ? null
+                                  : () async {
+                                      HapticFeedback.mediumImpact();
+                                      Navigator.of(context).pop();
+                                      await widget.onPlayMultiplayer!(game);
+                                    },
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      accent.withValues(alpha: 0.22),
+                                      const Color(0xFF4F46E5)
+                                          .withValues(alpha: 0.16),
+                                    ],
+                                  ),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: accent.withValues(alpha: 0.45),
+                                    width: 0.9,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 38,
+                                      height: 38,
+                                      decoration: BoxDecoration(
+                                        color: accent.withValues(alpha: 0.2),
+                                        borderRadius: BorderRadius.circular(11),
+                                      ),
+                                      child: Icon(
+                                        Icons.groups_rounded,
+                                        color: accent,
+                                        size: 21,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Jugar con amigos (${game.playersBadge})',
+                                            style: TextStyle(
+                                              color: heading,
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Crea una sala En Línea (código 6 letras) o Local Wi-Fi',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: subtitle,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: accent,
+                                        borderRadius: BorderRadius.circular(18),
+                                      ),
+                                      child: Text(
+                                        'Crear sala',
+                                        style: TextStyle(
+                                          color: AppColors.onAccentFor(context),
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -523,6 +644,39 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                               ),
                             ),
                           ),
+                          if (game.isMultiplayer &&
+                              widget.onPlayMultiplayer != null) ...[
+                            const SizedBox(width: 10),
+                            Tooltip(
+                              message: 'Jugar con amigos (${game.playersBadge})',
+                              child: TvFocusable(
+                                borderRadius: BorderRadius.circular(25),
+                                onTap: dl.isDownloading
+                                    ? null
+                                    : () async {
+                                        HapticFeedback.mediumImpact();
+                                        Navigator.of(context).pop();
+                                        await widget.onPlayMultiplayer!(game);
+                                      },
+                                child: Container(
+                                  width: 50,
+                                  height: 50,
+                                  decoration: BoxDecoration(
+                                    color: accent.withValues(alpha: 0.18),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: accent.withValues(alpha: 0.55),
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    Icons.groups_rounded,
+                                    color: accent,
+                                    size: 22,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 10),
                           TvFocusable(
                             borderRadius: BorderRadius.circular(25),

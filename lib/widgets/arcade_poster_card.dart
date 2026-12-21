@@ -323,6 +323,54 @@ class _ArcadePosterCardState extends State<ArcadePosterCard> {
               ),
             ),
 
+            // Badge discreto 2J / 4J abajo-derecha en juegos Multijugador reales
+            if (widget.game.isMultiplayer)
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5.5,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: widget.game.maxPlayers >= 4
+                        ? const Color(0xE04F46E5)
+                        : const Color(0xDC0F172A),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: widget.game.maxPlayers >= 4
+                          ? const Color(0xB3A5B4FC)
+                          : const Color(0x9938BDF8),
+                      width: 0.7,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.groups_rounded,
+                        size: 9.5,
+                        color: widget.game.maxPlayers >= 4
+                            ? Colors.white
+                            : const Color(0xFF7DD3FC),
+                      ),
+                      const SizedBox(width: 2.5),
+                      Text(
+                        widget.game.playersBadge,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.2,
+                          height: 1.0,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
             // Indicador discreto Offline arriba-derecha si ya está descargada
             if (widget.downloaded)
               Positioned(

@@ -29,11 +29,13 @@ import '../widgets/tv_focusable.dart';
 class ArcadeEmulatorScreen extends StatefulWidget {
   final ArcadeGame game;
   final File romFile;
+  final bool autoOpenMultiplayer;
 
   const ArcadeEmulatorScreen({
     super.key,
     required this.game,
     required this.romFile,
+    this.autoOpenMultiplayer = false,
   });
 
   @override
@@ -65,6 +67,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   final ValueNotifier<String?> _perfBadgeNotifier = ValueNotifier<String?>(null);
   Timer? _toastTimer;
   String? _bootError;
+  bool _autoOpenedMultiplayer = false;
 
   @override
   void initState() {
@@ -84,6 +87,15 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     await _loadPadPrefs();
     if (!mounted) return;
     await _bootEmulator();
+    if (widget.autoOpenMultiplayer &&
+        !_autoOpenedMultiplayer &&
+        mounted &&
+        _bootError == null) {
+      _autoOpenedMultiplayer = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openMultiplayerSheet());
+      });
+    }
   }
 
   Future<void> _loadPadPrefs() async {
@@ -467,7 +479,81 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                               ),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
+                        if (!widget.game.isMultiplayer)
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0x22F59E0B),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: const Color(0x66F59E0B),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.info_outline_rounded,
+                                  color: Color(0xFFFBBF24),
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Text(
+                                    'Este título es de 1 jugador (${ArcadeCatalogService.consoleById(widget.game.consoleId).shortName}). Puedes abrir la sala para compartir la Pantalla Espejo o turnarse el control.',
+                                    style: const TextStyle(
+                                      color: Color(0xFFFDE68A),
+                                      fontSize: 11.5,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0x224F46E5),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: const Color(0x666366F1),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.verified_rounded,
+                                  color: Color(0xFFA5B4FC),
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Compatible hasta ${widget.game.maxPlayers} jugadores'
+                                    '${widget.game.multiplayerNote.isNotEmpty ? ' · ${widget.game.multiplayerNote}' : ''}',
+                                    style: const TextStyle(
+                                      color: Color(0xFFE0E7FF),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
 
                         // Selector inicial: En Línea (Internet) vs Local Wi-Fi
                         if (!_mpHost.isRunning) ...[

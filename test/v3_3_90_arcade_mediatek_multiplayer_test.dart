@@ -354,5 +354,85 @@ void main() {
         await relayServer.close(force: true);
       }
     });
+
+    test(
+      'Catálogo Arcade clasifica 4J, 2J y 1J (portátiles siempre 1J) con fallback JSON retrocompatible',
+      () {
+        ArcadeGame byId(String id) =>
+            ArcadeCatalogService.featuredClassics.firstWhere((g) => g.id == id);
+
+        // 4 Jugadores reales
+        for (final id in const [
+          'n64_mk64',
+          'n64_smash',
+          'n64_goldeneye',
+          'n64_starfox',
+          'ps1_ctr',
+        ]) {
+          final g = byId(id);
+          expect(g.maxPlayers, 4, reason: '$id debe ser 4J');
+          expect(g.isMultiplayer, isTrue);
+          expect(g.playersBadge, '4J');
+          expect(g.multiplayerNote, isNotEmpty);
+        }
+
+        // 2 Jugadores reales
+        for (final id in const [
+          'snes_sf2t',
+          'snes_smk',
+          'ps1_tekken3',
+          'nes_contra',
+          'md_sor2',
+          'md_mk2',
+          'md_sonic2',
+          'ps1_gt1',
+          'ps1_thps',
+        ]) {
+          final g = byId(id);
+          expect(g.maxPlayers, 2, reason: '$id debe ser 2J');
+          expect(g.isMultiplayer, isTrue);
+          expect(g.playersBadge, '2J');
+          expect(g.multiplayerNote, isNotEmpty);
+        }
+
+        // 1 Jugador reales (incluyendo portátiles GBA/GBC/GB aunque sean carreras)
+        for (final id in const [
+          'gba_emerald',
+          'gba_mksc',
+          'n64_oot',
+          'n64_sm64',
+          'ps1_silenth',
+          'ps1_crash2',
+          'md_sonic1',
+          'gbc_gold',
+        ]) {
+          final g = byId(id);
+          expect(g.maxPlayers, 1, reason: '$id debe ser 1J');
+          expect(g.isMultiplayer, isFalse);
+          expect(g.playersBadge, '1J');
+        }
+
+        // Fallback retrocompatible cuando JSON en caché de disco no trae maxPlayers
+        final legacyJson = <String, dynamic>{
+          'id': 'n64_mk64_cached',
+          'title': 'Mario Kart 64',
+          'consoleId': 'n64',
+          'fileName': 'Mario Kart 64 (USA).z64',
+          'archiveId': 'N64ROMsPACK',
+          'sizeBytes': 12345,
+          'genre': 'Carreras',
+          'boxartUrl': '',
+        };
+        final hydrated = ArcadeGame.fromJson(legacyJson);
+        expect(hydrated.maxPlayers, 4);
+        expect(hydrated.isMultiplayer, isTrue);
+        expect(hydrated.multiplayerNote, 'Pantalla dividida');
+
+        // Round-trip completo
+        final roundTrip = ArcadeGame.fromJson(hydrated.toJson());
+        expect(roundTrip.maxPlayers, 4);
+        expect(roundTrip.multiplayerNote, 'Pantalla dividida');
+      },
+    );
   });
 }

@@ -46,6 +46,8 @@ class ArcadeGame {
   final String description;
   final String boxartUrl;
   final bool isFeatured;
+  final int maxPlayers;
+  final String multiplayerNote;
 
   const ArcadeGame({
     required this.id,
@@ -60,7 +62,16 @@ class ArcadeGame {
     this.description = '',
     required this.boxartUrl,
     this.isFeatured = false,
+    this.maxPlayers = 1,
+    this.multiplayerNote = '',
   });
+
+  bool get isMultiplayer => maxPlayers >= 2;
+
+  String get playersBadge => maxPlayers >= 2 ? '${maxPlayers}J' : '1J';
+
+  String get playersLabel =>
+      maxPlayers >= 2 ? 'Hasta $maxPlayers jugadores' : '1 jugador';
 
   String get downloadUrl =>
       'https://archive.org/download/$archiveId/${Uri.encodeComponent(fileName)}';
@@ -100,22 +111,44 @@ class ArcadeGame {
         'description': description,
         'boxartUrl': boxartUrl,
         'isFeatured': isFeatured,
+        'maxPlayers': maxPlayers,
+        'multiplayerNote': multiplayerNote,
       };
 
-  factory ArcadeGame.fromJson(Map<String, dynamic> j) => ArcadeGame(
-        id: (j['id'] ?? '').toString(),
-        title: (j['title'] ?? '').toString(),
-        consoleId: (j['consoleId'] ?? 'snes').toString(),
-        fileName: (j['fileName'] ?? '').toString(),
-        archiveId: (j['archiveId'] ?? '').toString(),
-        sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
-        genre: (j['genre'] ?? 'Clásico').toString(),
-        year: (j['year'] ?? '').toString(),
-        region: (j['region'] ?? 'USA').toString(),
-        description: (j['description'] ?? '').toString(),
-        boxartUrl: (j['boxartUrl'] ?? '').toString(),
-        isFeatured: j['isFeatured'] == true,
-      );
+  factory ArcadeGame.fromJson(Map<String, dynamic> j) {
+    final title = (j['title'] ?? '').toString();
+    final consoleId = (j['consoleId'] ?? 'snes').toString();
+    final genre = (j['genre'] ?? 'Clásico').toString();
+    final rawPlayers = (j['maxPlayers'] as num?)?.toInt();
+    final maxPlayers = (rawPlayers != null && rawPlayers >= 1)
+        ? rawPlayers.clamp(1, 4)
+        : ArcadeCatalogService.inferMaxPlayers(consoleId, title, genre);
+    final rawNote = (j['multiplayerNote'] ?? '').toString().trim();
+    final multiplayerNote = rawNote.isNotEmpty
+        ? rawNote
+        : ArcadeCatalogService.inferMultiplayerNote(
+            consoleId,
+            title,
+            maxPlayers,
+            genre,
+          );
+    return ArcadeGame(
+      id: (j['id'] ?? '').toString(),
+      title: title,
+      consoleId: consoleId,
+      fileName: (j['fileName'] ?? '').toString(),
+      archiveId: (j['archiveId'] ?? '').toString(),
+      sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
+      genre: genre,
+      year: (j['year'] ?? '').toString(),
+      region: (j['region'] ?? 'USA').toString(),
+      description: (j['description'] ?? '').toString(),
+      boxartUrl: (j['boxartUrl'] ?? '').toString(),
+      isFeatured: j['isFeatured'] == true,
+      maxPlayers: maxPlayers,
+      multiplayerNote: multiplayerNote,
+    );
+  }
 }
 
 class ArcadeDownloadState {
@@ -319,8 +352,14 @@ class ArcadeCatalogService extends ChangeNotifier {
       String? archiveIdOverride,
       String? boxartOverrideName,
       bool featured = true,
+      int? maxPlayers,
+      String? multiplayerNote,
     }) {
       final c = consoleById(consoleId);
+      final resolvedPlayers =
+          maxPlayers ?? inferMaxPlayers(consoleId, title, genre);
+      final resolvedNote = multiplayerNote ??
+          inferMultiplayerNote(consoleId, title, resolvedPlayers, genre);
       return ArcadeGame(
         id: id,
         title: title,
@@ -337,6 +376,8 @@ class ArcadeCatalogService extends ChangeNotifier {
           boxartOverrideName ?? fileName,
         ),
         isFeatured: featured,
+        maxPlayers: resolvedPlayers,
+        multiplayerNote: resolvedNote,
       );
     }
 
@@ -1137,6 +1178,9 @@ class ArcadeCatalogService extends ChangeNotifier {
 
       final id =
           '${console.id}_${key.replaceAll(RegExp(r'[^a-z0-9]+'), '_')}';
+      final inferredGenre = inferGenre(cleanTitle);
+      final inferredPlayers =
+          inferMaxPlayers(console.id, cleanTitle, inferredGenre);
       bestByTitle[key] = (
         priority,
         ArcadeGame(
@@ -1146,9 +1190,16 @@ class ArcadeCatalogService extends ChangeNotifier {
           fileName: name,
           archiveId: console.archiveId,
           sizeBytes: size,
-          genre: inferGenre(cleanTitle),
+          genre: inferredGenre,
           region: extractRegion(name),
           boxartUrl: buildLibretroBoxartUrl(console.libretroRepo, name),
+          maxPlayers: inferredPlayers,
+          multiplayerNote: inferMultiplayerNote(
+            console.id,
+            cleanTitle,
+            inferredPlayers,
+            inferredGenre,
+          ),
         ),
       );
     }
@@ -1211,6 +1262,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       final estimatedChdBytes =
           itemSize > 0 ? (itemSize ~/ 2).clamp(20 * 1024 * 1024, 650 * 1024 * 1024) : 250 * 1024 * 1024;
       final boxartBase = '$cleanTitle (USA)';
+      final inferredGenre = inferGenre(cleanTitle);
+      final inferredPlayers =
+          inferMaxPlayers(console.id, cleanTitle, inferredGenre);
       out.add(
         ArcadeGame(
           id: 'ps1_${identifier.toLowerCase()}',
@@ -1219,9 +1273,16 @@ class ArcadeCatalogService extends ChangeNotifier {
           fileName: 'playstationdisc.chd',
           archiveId: identifier,
           sizeBytes: estimatedChdBytes,
-          genre: inferGenre(cleanTitle),
+          genre: inferredGenre,
           region: extractRegion(rawTitle.contains('(') ? rawTitle : '(USA)'),
           boxartUrl: buildLibretroBoxartUrl(console.libretroRepo, boxartBase),
+          maxPlayers: inferredPlayers,
+          multiplayerNote: inferMultiplayerNote(
+            console.id,
+            cleanTitle,
+            inferredPlayers,
+            inferredGenre,
+          ),
         ),
       );
     }
@@ -1302,6 +1363,285 @@ class ArcadeCatalogService extends ChangeNotifier {
     return 'Clásico';
   }
 
+  /// Clasifica el soporte real de multijugador (`1`, `2` o `4` jugadores)
+  /// por consola y título. Las portátiles de 1 solo mando (`gba`, `gbc`, `gb`)
+  /// se marcan siempre como `1` para no prometer 2J simultáneos sin Link Cable.
+  static int inferMaxPlayers(
+    String consoleId,
+    String title, [
+    String genre = '',
+  ]) {
+    final cid = consoleId.toLowerCase().trim();
+    if (cid == 'gba' || cid == 'gbc' || cid == 'gb') {
+      return 1;
+    }
+
+    final l = title.toLowerCase().trim();
+
+    // Títulos 1J estrictos (aventuras/RPG/terror/plataformas individuales)
+    const singlePlayerMarkers = [
+      'zelda',
+      'metroid',
+      'castlevania',
+      'chrono trigger',
+      'chrono cross',
+      'pokemon',
+      'pokémon',
+      'mega man',
+      'megaman',
+      'final fantasy',
+      'dragon quest',
+      'earthbound',
+      'spyro',
+      'crash bandicoot',
+      'silent hill',
+      'resident evil',
+      'metal gear',
+      'tomb raider',
+      'super mario 64',
+      'rayman',
+      'aladdin',
+      'punch-out',
+      'punch out',
+      'pilotwings',
+      'excitebike',
+      'shinobi',
+      'banjo-kazooie',
+      'banjo kazooie',
+      'fire emblem',
+      'breath of fire',
+      'harvest moon',
+      'parasite eve',
+      'dino crisis',
+      'vagrant story',
+      'xenogears',
+      'suikoden',
+      'medievil',
+      'ape escape',
+      'klonoa',
+      'odyssey',
+    ];
+    for (final m in singlePlayerMarkers) {
+      if (l.contains(m)) return 1;
+    }
+    // Sonic 1 es 1J; Sonic 2 / 3 / & Knuckles son 2J.
+    if (l.contains('sonic the hedgehog') &&
+        !l.contains('2') &&
+        !l.contains('3') &&
+        !l.contains('knuckles') &&
+        !l.contains('spinball') &&
+        !l.contains('battle')) {
+      return 1;
+    }
+
+    // Clásicos reales de 4 jugadores (N64 4 puertos / PS1 Multitap / SNES-MD 4J)
+    const fourPlayerMarkers = [
+      'mario kart 64',
+      'super smash bros',
+      'smash bros',
+      'goldeneye',
+      'perfect dark',
+      'mario party',
+      'star fox 64',
+      'starfox 64',
+      'diddy kong racing',
+      'mario tennis',
+      'mario golf',
+      'crash team racing',
+      'crash bash',
+      'bomberman',
+      'gauntlet',
+      'micro machines',
+      'nba jam',
+      'nba hangtime',
+      'nba live',
+      'fifa',
+      'winning eleven',
+      'pro evolution',
+      'international superstar soccer',
+      'wwf',
+      'wcw',
+      'nhl',
+      'nfl blitz',
+      'madden',
+      'twisted metal',
+      'vigilante 8',
+      'snowboard kids',
+      'f-zero x',
+      'quake ii',
+      'quake 2',
+      'duke nukem',
+      'poy poy',
+      'team buddies',
+      'secret of mana',
+      'super off road',
+      'turok: rage',
+      'turok rage',
+      'conker',
+      'jet force gemini',
+    ];
+    for (final m in fourPlayerMarkers) {
+      if (l.contains(m)) return 4;
+    }
+
+    // Clásicos reales de 2 jugadores (versus, cooperativo, carreras, turnos)
+    const twoPlayerMarkers = [
+      'street fighter',
+      'mortal kombat',
+      'tekken',
+      'king of fighters',
+      'killer instinct',
+      'fatal fury',
+      'samurai shodown',
+      'marvel vs',
+      'capcom vs',
+      'x-men vs',
+      'soul blade',
+      'soul edge',
+      'bloody roar',
+      'rival schools',
+      'dead or alive',
+      'virtua fighter',
+      'darkstalkers',
+      'guilty gear',
+      'contra',
+      'metal slug',
+      'streets of rage',
+      'final fight',
+      'double dragon',
+      'battletoads',
+      'tmnt',
+      'turtles',
+      'sunset riders',
+      'zombies ate my neighbors',
+      'gunstar heroes',
+      'pocky & rocky',
+      'goof troop',
+      'kirby super star',
+      'donkey kong country',
+      'super mario kart',
+      'mario kart',
+      'gran turismo',
+      'need for speed',
+      'ridge racer',
+      'wipeout',
+      'tony hawk',
+      'cool boarders',
+      'dave mirra',
+      'dr. mario',
+      'tetris',
+      'puyo',
+      'bust-a-move',
+      'puzzle bobble',
+      'bubble bobble',
+      'snow bros',
+      'chip \'n dale',
+      'jackal',
+      'life force',
+      'gradius',
+      'r-type',
+      'raiden',
+      'sonic the hedgehog 2',
+      'sonic 2',
+      'sonic the hedgehog 3',
+      'sonic 3',
+      'sonic & knuckles',
+      'toejam',
+      'golden axe',
+      'altered beast',
+      'super mario world',
+      'super mario bros',
+      'ice climber',
+      'balloon fight',
+      'joust',
+      'rampage',
+      'worms',
+      'wave race',
+      '1080',
+      'cruis\'n',
+      'nba',
+      'soccer',
+      'tennis',
+      'golf',
+      'baseball',
+      'boxing',
+      'wrestling',
+    ];
+    for (final m in twoPlayerMarkers) {
+      if (l.contains(m)) return 2;
+    }
+
+    final g = genre.toLowerCase();
+    if (g == 'peleas' || g == 'deportes' || g == 'carreras') {
+      return 2;
+    }
+
+    return 1;
+  }
+
+  /// Etiqueta breve del modo multijugador (ej. `Pantalla dividida`, `Versus`, `Cooperativo`, `Turnos`).
+  static String inferMultiplayerNote(
+    String consoleId,
+    String title,
+    int maxPlayers, [
+    String genre = '',
+  ]) {
+    if (maxPlayers < 2) return '';
+    final l = title.toLowerCase();
+    final g = genre.toLowerCase();
+    if (l.contains('mario kart') ||
+        l.contains('crash team racing') ||
+        l.contains('goldeneye') ||
+        l.contains('perfect dark') ||
+        l.contains('gran turismo') ||
+        l.contains('need for speed') ||
+        l.contains('tony hawk') ||
+        l.contains('f-zero') ||
+        l.contains('diddy kong racing') ||
+        l.contains('twisted metal') ||
+        l.contains('vigilante 8') ||
+        g == 'carreras') {
+      return 'Pantalla dividida';
+    }
+    if (l.contains('street fighter') ||
+        l.contains('mortal kombat') ||
+        l.contains('tekken') ||
+        l.contains('smash') ||
+        l.contains('king of fighters') ||
+        l.contains('killer instinct') ||
+        l.contains('fatal fury') ||
+        l.contains('soul blade') ||
+        l.contains('bloody roar') ||
+        l.contains('star fox') ||
+        l.contains('bomberman') ||
+        g == 'peleas') {
+      return 'Versus';
+    }
+    if (l.contains('contra') ||
+        l.contains('streets of rage') ||
+        l.contains('metal slug') ||
+        l.contains('double dragon') ||
+        l.contains('final fight') ||
+        l.contains('turtles') ||
+        l.contains('tmnt') ||
+        l.contains('battletoads') ||
+        l.contains('golden axe') ||
+        l.contains('gunstar') ||
+        l.contains('sonic the hedgehog 2') ||
+        l.contains('sonic 2') ||
+        l.contains('secret of mana')) {
+      return 'Cooperativo';
+    }
+    if (l.contains('super mario world') ||
+        l.contains('super mario bros') ||
+        l.contains('donkey kong country') ||
+        l.contains('mario party')) {
+      return l.contains('mario party') ? 'Tablero 4J' : 'Turnos / Coop';
+    }
+    if (g == 'deportes') return 'Versus / Coop';
+    return 'Multijugador';
+  }
+
   // ── Descarga real de ROMs con progreso y offline ───────────────────────────
 
   Future<File?> downloadRom(ArcadeGame game) async {
@@ -1371,6 +1711,8 @@ class ArcadeCatalogService extends ChangeNotifier {
         description: game.description,
         boxartUrl: game.boxartUrl,
         isFeatured: game.isFeatured,
+        maxPlayers: game.maxPlayers,
+        multiplayerNote: game.multiplayerNote,
       );
       await _persistDownloadedMeta();
       notifyListeners();

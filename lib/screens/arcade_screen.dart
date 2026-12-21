@@ -43,6 +43,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   static const _genres = [
     'Todos',
+    'Multijugador',
     'Destacados',
     'Plataformas',
     'Aventura / RPG',
@@ -127,10 +128,32 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _selectedConsole = consoleId;
+      if (consoleId == 'all' && _selectedGenre == 'Multijugador') {
+        _selectedGenre = 'Todos';
+      }
       _visibleLimit = 60;
     });
     if (consoleId != 'all') {
       unawaited(_service.loadConsoleCatalog(consoleId));
+    }
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _selectMultiplayerSection() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _selectedConsole = 'all';
+      _selectedGenre = 'Multijugador';
+      _visibleLimit = 60;
+    });
+    for (final cid in const ['n64', 'ps1', 'snes', 'md', 'nes']) {
+      unawaited(_service.loadConsoleCatalog(cid));
     }
     if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
       _scrollCtrl.animateTo(
@@ -171,8 +194,10 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       if (seenKeys.contains(key)) return;
       if (!_matchesConsoleAndQuery(g)) return;
       if (_selectedGenre == 'Destacados' && !g.isFeatured) return;
+      if (_selectedGenre == 'Multijugador' && !g.isMultiplayer) return;
       if (_selectedGenre != 'Todos' &&
           _selectedGenre != 'Destacados' &&
+          _selectedGenre != 'Multijugador' &&
           g.genre != _selectedGenre) {
         return;
       }
@@ -195,6 +220,45 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       }
     }
 
+    if (_selectedGenre == 'Multijugador') {
+      out.sort((a, b) {
+        if (a.isFeatured != b.isFeatured) return a.isFeatured ? -1 : 1;
+        if (a.maxPlayers != b.maxPlayers) {
+          return b.maxPlayers.compareTo(a.maxPlayers);
+        }
+        return a.title.compareTo(b.title);
+      });
+    }
+
+    return out;
+  }
+
+  List<ArcadeGame> _railMultiplayerGames({int limit = 16}) {
+    final isKids = ProfileService.instance.isKidsMode;
+    final seen = <String>{};
+    final out = <ArcadeGame>[];
+    for (final g in ArcadeCatalogService.featuredClassics) {
+      if (!g.isMultiplayer) continue;
+      if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
+      final key = '${g.consoleId}|${g.title.toLowerCase()}';
+      if (seen.add(key)) out.add(g);
+    }
+    out.sort((a, b) {
+      if (a.maxPlayers != b.maxPlayers) {
+        return b.maxPlayers.compareTo(a.maxPlayers);
+      }
+      return a.title.compareTo(b.title);
+    });
+    if (out.length >= limit) return out.take(limit).toList();
+    for (final cid in const ['n64', 'ps1', 'snes', 'md', 'nes']) {
+      for (final g in _service.cachedGamesForConsole(cid)) {
+        if (!g.isMultiplayer) continue;
+        if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
+        final key = '${g.consoleId}|${g.title.toLowerCase()}';
+        if (seen.add(key)) out.add(g);
+        if (out.length >= limit) return out;
+      }
+    }
     return out;
   }
 
@@ -238,7 +302,10 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         c.fullName.toLowerCase().contains(q);
   }
 
-  Future<void> _playGame(ArcadeGame game) async {
+  Future<void> _playGame(
+    ArcadeGame game, {
+    bool autoOpenMultiplayer = false,
+  }) async {
     HapticFeedback.mediumImpact();
     var romFile = await _service.localRomFile(game);
     if (!await romFile.exists() || await romFile.length() <= 1024) {
@@ -259,7 +326,11 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ArcadeEmulatorScreen(game: game, romFile: romFile),
+        builder: (_) => ArcadeEmulatorScreen(
+          game: game,
+          romFile: romFile,
+          autoOpenMultiplayer: autoOpenMultiplayer,
+        ),
       ),
     );
   }
@@ -270,6 +341,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         context,
         game: game,
         onPlay: _playGame,
+        onPlayMultiplayer: (g) => _playGame(g, autoOpenMultiplayer: true),
         onSelectSimilar: _showGameDetails,
       ),
     );
@@ -548,8 +620,16 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       _editorialChip(
                         context,
                         label: 'Todo',
-                        selected: _selectedConsole == 'all',
+                        selected: _selectedConsole == 'all' &&
+                            _selectedGenre != 'Multijugador',
                         onTap: () => _selectConsole('all'),
+                      ),
+                      _editorialChip(
+                        context,
+                        label: 'Multijugador',
+                        selected: _selectedConsole == 'all' &&
+                            _selectedGenre == 'Multijugador',
+                        onTap: _selectMultiplayerSection,
                       ),
                       for (final c in ArcadeCatalogService.consoles)
                         _editorialChip(
@@ -586,6 +666,18 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       service: _service,
                       onPlay: _playGame,
                       onDetails: _showGameDetails,
+                    ),
+                  ),
+
+                // 2.5) Sección Multijugador (2–4J En Línea y Local Wi-Fi)
+                if (_railMultiplayerGames().isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Multijugador · Juega con amigos (2–4J)',
+                      games: _railMultiplayerGames(),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: _selectMultiplayerSection,
                     ),
                   ),
 
@@ -814,7 +906,9 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (_) => const _ArcadeJoinMultiplayerSheet(),
+      builder: (_) => _ArcadeJoinMultiplayerSheet(
+        onExploreMultiplayer: _selectMultiplayerSection,
+      ),
     );
   }
 
@@ -1616,7 +1710,9 @@ class _ArcadeContentRail extends StatelessWidget {
 }
 
 class _ArcadeJoinMultiplayerSheet extends StatefulWidget {
-  const _ArcadeJoinMultiplayerSheet();
+  final VoidCallback? onExploreMultiplayer;
+
+  const _ArcadeJoinMultiplayerSheet({this.onExploreMultiplayer});
 
   @override
   State<_ArcadeJoinMultiplayerSheet> createState() =>
@@ -2171,6 +2267,38 @@ class _ArcadeJoinMultiplayerSheetState
                     label: Text(
                       _connecting ? 'Conectando…' : 'Conectar en Wi-Fi Local',
                       style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+              ],
+              if (widget.onExploreMultiplayer != null) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onExploreMultiplayer!();
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: heading,
+                      side: BorderSide(color: border),
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.sports_esports_rounded,
+                      size: 17,
+                      color: accent,
+                    ),
+                    label: const Text(
+                      'Ver juegos compatibles Multijugador (2–4J)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),
