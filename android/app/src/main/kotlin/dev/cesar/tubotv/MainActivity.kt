@@ -94,6 +94,12 @@ class MainActivity : FlutterActivity() {
             { this },
         )
 
+        InutixBackgroundDownloadPlugin.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            applicationContext,
+            { this },
+        )
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             APP_UPDATE_CHANNEL,

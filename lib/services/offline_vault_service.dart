@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import 'background_download_service.dart';
 import 'hls_stream_proxy.dart';
 import 'license_guard.dart';
 import 'network_config_service.dart';
@@ -781,10 +782,53 @@ class OfflineVaultService extends ChangeNotifier {
         _pausedOrCancelledIds.contains(downloadId) ||
         !_items.any((i) => i.id == downloadId);
 
+    final bgTaskId = 'vod:$downloadId';
+    int pendingOthers() => _items
+        .where((i) => i.id != downloadId && i.status == DownloadStatus.queued)
+        .length;
+
+    String displayNameOf(OfflineDownloadItem it) {
+      if (it.isSeries && it.episodeNumber > 0) {
+        return '${it.title} T${it.seasonNumber}·E${it.episodeNumber}';
+      }
+      return it.title;
+    }
+
+    String fmtMb(int bytes) {
+      if (bytes <= 0) return '0 MB';
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+
     void update(OfflineDownloadItem Function(OfflineDownloadItem cur) fn) {
       final i = _items.indexWhere((e) => e.id == downloadId);
       if (i < 0) return;
-      _items[i] = fn(_items[i]);
+      final next = fn(_items[i]);
+      _items[i] = next;
+      if (next.status == DownloadStatus.resolving) {
+        BackgroundDownloadService.instance.reportProgress(
+          taskId: bgTaskId,
+          title: displayNameOf(next),
+          subtitle: 'Conectando con el servidor…',
+          progress: next.progress,
+          indeterminate: true,
+          queuedExtra: pendingOthers(),
+        );
+      } else if (next.status == DownloadStatus.downloading) {
+        final pct = (next.progress * 100).round().clamp(0, 100);
+        final sub = next.totalBytes > 0
+            ? '$pct% · ${fmtMb(next.downloadedBytes)} / ${fmtMb(next.totalBytes)}'
+            : (next.segmentsTotal > 0
+                ? '$pct% · ${next.segmentsDone}/${next.segmentsTotal} bloques'
+                : '$pct% · ${fmtMb(next.downloadedBytes)}');
+        BackgroundDownloadService.instance.reportProgress(
+          taskId: bgTaskId,
+          title: displayNameOf(next),
+          subtitle: sub,
+          progress: next.progress,
+          indeterminate: next.progress <= 0.01 && next.downloadedBytes == 0,
+          queuedExtra: pendingOthers(),
+        );
+      }
       notifyListeners();
     }
 
@@ -916,6 +960,7 @@ class OfflineVaultService extends ChangeNotifier {
       }
 
       if (ok) {
+        final doneItem = current();
         update((c) => c.copyWith(
               status: DownloadStatus.completed,
               progress: 1.0,
@@ -923,6 +968,14 @@ class OfflineVaultService extends ChangeNotifier {
               completedAtMs: DateTime.now().millisecondsSinceEpoch,
               errorMessage: '',
             ));
+        if (doneItem != null) {
+          BackgroundDownloadService.instance.reportCompleted(
+            taskId: bgTaskId,
+            title: displayNameOf(doneItem),
+            subtitle: 'Lista en Descargas para ver sin conexión',
+            queuedExtra: pendingOthers(),
+          );
+        }
       } else {
         update((c) => c.copyWith(
               status: DownloadStatus.failed,
@@ -943,6 +996,11 @@ class OfflineVaultService extends ChangeNotifier {
             ));
         await _persistMeta();
       }
+    } finally {
+      BackgroundDownloadService.instance.finishTask(
+        bgTaskId,
+        queuedExtra: pendingOthers(),
+      );
     }
   }
 

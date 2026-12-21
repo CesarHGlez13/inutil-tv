@@ -14,6 +14,7 @@ import '../widgets/arcade_poster_card.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_emulator_screen.dart';
 import 'arcade_multiplayer_controller_screen.dart';
+import 'arcade_qr_scanner_screen.dart';
 
 /// Inutix Arcade — Catálogo cinematográfico de videojuegos retro alineado 1:1
 /// con la estética editorial de Inicio, Películas, Series y Anime:
@@ -1751,6 +1752,37 @@ class _ArcadeJoinMultiplayerSheetState
     super.dispose();
   }
 
+  Future<void> _scanQrAndJoin() async {
+    if (_connecting) return;
+    HapticFeedback.selectionClick();
+    final scanned = await Navigator.of(context).push<ArcadeLanRoom>(
+      MaterialPageRoute<ArcadeLanRoom>(
+        builder: (_) => const ArcadeQrScannerScreen(),
+      ),
+    );
+    if (scanned == null || !mounted) return;
+    if (scanned.host == 'online') {
+      setState(() {
+        _onlineTab = true;
+        _error = null;
+        _onlineCodeCtrl.text = scanned.code;
+      });
+      await _joinOnline();
+      return;
+    }
+    setState(() {
+      _onlineTab = false;
+      _error = null;
+      _addrCtrl.text = '${scanned.host}:${scanned.port}';
+      _codeCtrl.text = scanned.code;
+    });
+    await _joinRoom(
+      host: scanned.host,
+      port: scanned.port,
+      code: scanned.code,
+    );
+  }
+
   Future<void> _joinOnline() async {
     if (_connecting) return;
     final raw = _onlineCodeCtrl.text.trim();
@@ -1966,6 +1998,46 @@ class _ArcadeJoinMultiplayerSheetState
                       ],
                     ),
                   ),
+                  if (!TvModeService.of(context)) ...[
+                    const SizedBox(width: 8),
+                    TvFocusable(
+                      key: const ValueKey('arcade-scan-qr-btn'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: _connecting ? null : _scanQrAndJoin,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.5),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.qr_code_scanner_rounded,
+                              size: 16,
+                              color: accent,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'QR',
+                              style: TextStyle(
+                                color: heading,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 14),

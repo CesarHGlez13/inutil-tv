@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'background_download_service.dart';
 import 'profile_service.dart';
 
 /// Consola retro soportada por Inutix Arcade (EmulatorJS + Archive.org).
@@ -1655,81 +1656,197 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
 
     if (_downloads[game.id]?.isDownloading == true) return null;
+    final console = consoleById(game.consoleId);
+    final bgTaskId = 'arcade:${game.id}';
+    final displayTitle = '${game.title} (${console.shortName})';
+
+    final tmpFile = File('${target.path}.part');
+    var existingBytes = 0;
+    if (await tmpFile.exists()) {
+      existingBytes = await tmpFile.length();
+      if (game.sizeBytes > 0 && existingBytes > game.sizeBytes) {
+        try {
+          await tmpFile.delete();
+        } catch (_) {}
+        existingBytes = 0;
+      }
+    }
+
     _downloads[game.id] = ArcadeDownloadState(
-      progress: 0.02,
+      progress: game.sizeBytes > 0 && existingBytes > 0
+          ? (existingBytes / game.sizeBytes).clamp(0.02, 0.98)
+          : 0.02,
+      receivedBytes: existingBytes,
       totalBytes: game.sizeBytes,
       isDownloading: true,
     );
     notifyListeners();
+    BackgroundDownloadService.instance.reportProgress(
+      taskId: bgTaskId,
+      title: displayTitle,
+      subtitle: existingBytes > 0
+          ? 'Reanudando descarga…'
+          : 'Preparando ROM offline…',
+      progress: _downloads[game.id]!.progress,
+      indeterminate: existingBytes == 0,
+    );
 
-    final client = http.Client();
-    final tmpFile = File('${target.path}.part');
-    try {
-      final req = http.Request('GET', Uri.parse(game.downloadUrl))
-        ..headers['User-Agent'] = _ua;
-      final res = await client.send(req).timeout(const Duration(seconds: 45));
-      if (res.statusCode != 200) {
-        throw HttpException('HTTP ${res.statusCode}');
+    String fmtMb(int bytes) {
+      if (bytes <= 0) return '0 MB';
+      if (bytes >= 1024 * 1024) {
+        return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
       }
-      final total = res.contentLength ?? game.sizeBytes;
-      final sink = tmpFile.openWrite();
-      var received = 0;
-      var lastNotify = DateTime.now();
+      return '${(bytes / 1024).round()} KB';
+    }
 
-      await for (final chunk in res.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        final now = DateTime.now();
-        if (now.difference(lastNotify).inMilliseconds >= 120) {
-          lastNotify = now;
-          _downloads[game.id] = ArcadeDownloadState(
-            progress: total > 0 ? (received / total).clamp(0.0, 0.99) : 0.5,
-            receivedBytes: received,
-            totalBytes: total,
-            isDownloading: true,
+    const maxAttempts = 3;
+    try {
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        final client = http.Client();
+        IOSink? sink;
+        try {
+          existingBytes = await tmpFile.exists() ? await tmpFile.length() : 0;
+          final req = http.Request('GET', Uri.parse(game.downloadUrl))
+            ..headers['User-Agent'] = _ua;
+          if (existingBytes > 0) {
+            req.headers['Range'] = 'bytes=$existingBytes-';
+          }
+          final res =
+              await client.send(req).timeout(const Duration(seconds: 45));
+
+          if (res.statusCode == 416) {
+            // Rango inválido (archivo parcial desfasado): reiniciamos limpio
+            try {
+              if (await tmpFile.exists()) await tmpFile.delete();
+            } catch (_) {}
+            existingBytes = 0;
+            continue;
+          }
+          if (res.statusCode != 200 && res.statusCode != 206) {
+            throw HttpException('HTTP ${res.statusCode}');
+          }
+
+          final isResumed = res.statusCode == 206 && existingBytes > 0;
+          int total = game.sizeBytes;
+          if (isResumed) {
+            final cr = res.headers['content-range'] ?? '';
+            final slashIdx = cr.lastIndexOf('/');
+            final parsedTotal =
+                slashIdx > 0 ? int.tryParse(cr.substring(slashIdx + 1)) : null;
+            if (parsedTotal != null && parsedTotal > 0) {
+              total = parsedTotal;
+            } else if ((res.contentLength ?? 0) > 0) {
+              total = existingBytes + res.contentLength!;
+            }
+          } else {
+            existingBytes = 0;
+            if ((res.contentLength ?? 0) > 0) {
+              total = res.contentLength!;
+            }
+          }
+
+          sink = tmpFile.openWrite(
+            mode: isResumed ? FileMode.append : FileMode.write,
           );
+          var received = existingBytes;
+          var lastNotify = DateTime.now();
+
+          await for (final chunk in res.stream) {
+            sink.add(chunk);
+            received += chunk.length;
+            final now = DateTime.now();
+            if (now.difference(lastNotify).inMilliseconds >= 120) {
+              lastNotify = now;
+              final progress =
+                  total > 0 ? (received / total).clamp(0.0, 0.99) : 0.5;
+              _downloads[game.id] = ArcadeDownloadState(
+                progress: progress,
+                receivedBytes: received,
+                totalBytes: total,
+                isDownloading: true,
+              );
+              notifyListeners();
+              final pct = (progress * 100).round().clamp(0, 100);
+              BackgroundDownloadService.instance.reportProgress(
+                taskId: bgTaskId,
+                title: displayTitle,
+                subtitle: total > 0
+                    ? '$pct% · ${fmtMb(received)} / ${fmtMb(total)}'
+                    : '$pct% · ${fmtMb(received)}',
+                progress: progress,
+                indeterminate: false,
+              );
+            }
+          }
+          await sink.flush();
+          await sink.close();
+          sink = null;
+
+          if (await target.exists()) await target.delete();
+          await tmpFile.rename(target.path);
+
+          _downloads.remove(game.id);
+          final finalBytes = await target.length();
+          _downloadedGames[game.id] = ArcadeGame(
+            id: game.id,
+            title: game.title,
+            consoleId: game.consoleId,
+            fileName: game.fileName,
+            archiveId: game.archiveId,
+            sizeBytes: finalBytes,
+            genre: game.genre,
+            year: game.year,
+            region: game.region,
+            description: game.description,
+            boxartUrl: game.boxartUrl,
+            isFeatured: game.isFeatured,
+            maxPlayers: game.maxPlayers,
+            multiplayerNote: game.multiplayerNote,
+          );
+          await _persistDownloadedMeta();
           notifyListeners();
+          BackgroundDownloadService.instance.reportCompleted(
+            taskId: bgTaskId,
+            title: displayTitle,
+            subtitle: 'ROM lista offline (${fmtMb(finalBytes)})',
+          );
+          return target;
+        } catch (e) {
+          try {
+            await sink?.flush();
+            await sink?.close();
+          } catch (_) {}
+          debugPrint(
+            '[Arcade] downloadRom(${game.title}) attempt $attempt/$maxAttempts failed: $e',
+          );
+          if (attempt < maxAttempts) {
+            BackgroundDownloadService.instance.reportProgress(
+              taskId: bgTaskId,
+              title: displayTitle,
+              subtitle: 'Reintentando conexión ($attempt/$maxAttempts)…',
+              progress: _downloads[game.id]?.progress ?? 0.05,
+              indeterminate: true,
+            );
+            await Future<void>.delayed(Duration(milliseconds: 1400 * attempt));
+          } else {
+            rethrow;
+          }
+        } finally {
+          client.close();
         }
       }
-      await sink.flush();
-      await sink.close();
-
-      if (await target.exists()) await target.delete();
-      await tmpFile.rename(target.path);
-
-      _downloads.remove(game.id);
-      _downloadedGames[game.id] = ArcadeGame(
-        id: game.id,
-        title: game.title,
-        consoleId: game.consoleId,
-        fileName: game.fileName,
-        archiveId: game.archiveId,
-        sizeBytes: await target.length(),
-        genre: game.genre,
-        year: game.year,
-        region: game.region,
-        description: game.description,
-        boxartUrl: game.boxartUrl,
-        isFeatured: game.isFeatured,
-        maxPlayers: game.maxPlayers,
-        multiplayerNote: game.multiplayerNote,
-      );
-      await _persistDownloadedMeta();
-      notifyListeners();
-      return target;
+      return null;
     } catch (e) {
       debugPrint('[Arcade] downloadRom(${game.title}) failed: $e');
-      try {
-        if (await tmpFile.exists()) await tmpFile.delete();
-      } catch (_) {}
+      // Conservamos `.part` válido para poder reanudar en el siguiente intento
       _downloads[game.id] = const ArcadeDownloadState(
         isDownloading: false,
-        error: 'No se pudo descargar la ROM. Intenta de nuevo.',
+        error: 'Descarga pausada por red. Toca de nuevo para reanudar.',
       );
       notifyListeners();
       return null;
     } finally {
-      client.close();
+      BackgroundDownloadService.instance.finishTask(bgTaskId);
     }
   }
 
