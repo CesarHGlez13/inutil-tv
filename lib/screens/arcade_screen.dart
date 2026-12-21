@@ -54,6 +54,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   String _selectedGenre = 'Todos';
   String _searchQuery = '';
   int _visibleLimit = 60;
+  int _lastFilteredCount = 0;
 
   List<ArcadeGame> get _heroGames {
     // Selección variada de consolas para el Hero deslizable
@@ -103,7 +104,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 
   void _onScroll() {
-    if (!_scrollCtrl.hasClients) return;
+    if (!_scrollCtrl.hasClients || _visibleLimit >= _lastFilteredCount) return;
     if (_scrollCtrl.position.pixels >=
         _scrollCtrl.position.maxScrollExtent - 600) {
       setState(() => _visibleLimit += 60);
@@ -284,6 +285,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final border = AppColors.cardBorderFor(context);
 
     final games = _computeFilteredGames();
+    _lastFilteredCount = games.length;
     final visibleGames = games.take(_visibleLimit).toList();
     final showEditorialDiscovery = _searchQuery.isEmpty &&
         _selectedConsole == 'all' &&

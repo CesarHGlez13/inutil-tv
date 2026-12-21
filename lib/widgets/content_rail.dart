@@ -34,7 +34,8 @@ class ContentRail extends StatelessWidget {
     if (!loading && items.isEmpty) return const SizedBox.shrink();
     final subColor = AppColors.contentSubtitleFor(context);
 
-    return Column(
+    return RepaintBoundary(
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
@@ -123,6 +124,7 @@ class ContentRail extends StatelessWidget {
                 ),
         ),
       ],
+    ),
     );
   }
 

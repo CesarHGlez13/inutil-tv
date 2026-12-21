@@ -97,14 +97,18 @@ extension _PlayerOverlaysUi on _PlayerScreenState {
     );
   }
 
-  /// Envuelve overlays del reproductor con blur SOLO en móvil. En Smart TV / TV
-  /// Box evita `BackdropFilter` sobre la superficie de video (previene tirones
-  /// de GPU Mali-G31 por readback de `SurfaceTexture`).
+  /// Envuelve overlays del reproductor con blur SOLO en móvil cuando el modo
+  /// visual usa cristal/blur. En Smart TV / TV Box o en modo Sólido (gama baja)
+  /// evita `BackdropFilter` sobre la superficie de video (previene tirones de
+  /// GPU Mali-G31 por readback de `SurfaceTexture`).
   Widget _wrapPlayerGlassOverlay({
     required Widget child,
     double sigmaMobile = 14,
   }) {
-    if (TvModeService.instance.isTv) return child;
+    if (TvModeService.instance.isTv ||
+        !AppColors.surfaceBackgroundModeFor(context).usesBackdrop) {
+      return child;
+    }
     return BackdropFilter(
       filter: ImageFilter.blur(
         sigmaX: sigmaMobile,

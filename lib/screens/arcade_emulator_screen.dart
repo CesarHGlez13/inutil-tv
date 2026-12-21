@@ -54,7 +54,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   bool _hapticsEnabled = true;
   double _controlScale = 1.0;
   double _controlOpacity = 0.72;
-  String? _toastText;
+  final ValueNotifier<String?> _toastNotifier = ValueNotifier<String?>(null);
   Timer? _toastTimer;
   String? _bootError;
 
@@ -210,9 +210,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   void _showToast(String text) {
     _toastTimer?.cancel();
-    setState(() => _toastText = text);
+    _toastNotifier.value = text;
     _toastTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => _toastText = null);
+      if (mounted) _toastNotifier.value = null;
     });
   }
 
@@ -328,6 +328,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   @override
   void dispose() {
     _toastTimer?.cancel();
+    _toastNotifier.dispose();
     unawaited(_server.stop());
     unawaited(_restoreSystemUi());
     super.dispose();
@@ -360,7 +361,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       );
     }
     if (_controller != null) {
-      return WebViewWidget(controller: _controller!);
+      return RepaintBoundary(child: WebViewWidget(controller: _controller!));
     }
     return Center(
       child: Column(
@@ -626,38 +627,45 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                 ),
               ),
 
-            // ── Toast flotante ────────────────────────────────────────────
-            if (_toastText != null)
-              Positioned(
-                top: 12,
-                left: 96,
-                right: 24,
-                child: SafeArea(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.84),
-                        borderRadius: BorderRadius.circular(24),
-                        border:
-                            Border.all(color: accent.withValues(alpha: 0.45)),
-                      ),
-                      child: Text(
-                        _toastText!,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
+            // ── Toast flotante (aislado con ValueNotifier para cero rebuilds) ──
+            Positioned(
+              top: 12,
+              left: 96,
+              right: 24,
+              child: SafeArea(
+                child: ValueListenableBuilder<String?>(
+                  valueListenable: _toastNotifier,
+                  builder: (context, toastText, _) {
+                    if (toastText == null) return const SizedBox.shrink();
+                    return Align(
+                      alignment: Alignment.topCenter,
+                      child: RepaintBoundary(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.84),
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(
+                                color: accent.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(
+                            toastText,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
+            ),
           ],
         );
           },
