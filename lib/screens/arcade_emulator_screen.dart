@@ -322,8 +322,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     if (!mounted) return;
     setState(() => _menuOpen = false);
     final accent = AppColors.accentFor(context);
-    var startingOnline = false;
-    var startingLan = false;
+    var starting = false;
+    var autoTriggered = false;
     String? startErr;
 
     await showModalBottomSheet<void>(
@@ -336,71 +336,84 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       builder: (sheetCtx) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
+            Future<void> launchUnified({bool forceLan = false}) async {
+              if (starting) return;
+              setSheetState(() {
+                starting = true;
+                startErr = null;
+              });
+              final console =
+                  ArcadeCatalogService.consoleById(widget.game.consoleId);
+              final hostName = ProfileService.instance.activeProfile.name;
+
+              var ok = false;
+              if (!forceLan) {
+                ok = await _mpHost.startOnline(
+                  game: widget.game,
+                  console: console,
+                  hostName: hostName,
+                  onInput: _sendRemotePlayerBatch,
+                  onPlayerDisconnected: _releaseRemotePlayer,
+                  onMirrorNeedChanged: _setMirrorActive,
+                );
+                // Respaldo automático a Wi-Fi Local si no hay internet ahora
+                if (!ok) {
+                  final onlineErr = _mpHost.lastError;
+                  final lanOk = await _mpHost.start(
+                    game: widget.game,
+                    console: console,
+                    hostName: hostName,
+                    onInput: _sendRemotePlayerBatch,
+                    onPlayerDisconnected: _releaseRemotePlayer,
+                    onMirrorNeedChanged: _setMirrorActive,
+                  );
+                  if (lanOk) {
+                    ok = true;
+                    _showToast(
+                      'Sin internet · Sala Wi-Fi local lista (${_mpHost.code})',
+                    );
+                  } else {
+                    startErr = onlineErr ??
+                        'No se pudo abrir la sala Multijugador';
+                  }
+                } else {
+                  _showToast('Sala Multijugador lista · Código ${_mpHost.code}');
+                }
+              } else {
+                ok = await _mpHost.start(
+                  game: widget.game,
+                  console: console,
+                  hostName: hostName,
+                  onInput: _sendRemotePlayerBatch,
+                  onPlayerDisconnected: _releaseRemotePlayer,
+                  onMirrorNeedChanged: _setMirrorActive,
+                );
+                if (ok) {
+                  _showToast('Sala Wi-Fi local lista · Código ${_mpHost.code}');
+                } else {
+                  startErr = 'No se pudo abrir la sala en Wi-Fi local';
+                }
+              }
+
+              if (!sheetCtx.mounted) return;
+              setSheetState(() => starting = false);
+            }
+
+            if (!_mpHost.isRunning && !autoTriggered && !starting) {
+              autoTriggered = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (sheetCtx.mounted && !_mpHost.isRunning) {
+                  unawaited(launchUnified());
+                }
+              });
+            }
+
             return AnimatedBuilder(
               animation: _mpHost,
               builder: (context, _) {
                 final room = _mpHost.roomDescriptor;
                 final players = _mpHost.connectedPlayers;
                 final isOnline = _mpHost.isOnline;
-
-                Future<void> launchOnline() async {
-                  if (startingOnline || startingLan) return;
-                  setSheetState(() {
-                    startingOnline = true;
-                    startErr = null;
-                  });
-                  final console =
-                      ArcadeCatalogService.consoleById(widget.game.consoleId);
-                  final hostName = ProfileService.instance.activeProfile.name;
-                  final ok = await _mpHost.startOnline(
-                    game: widget.game,
-                    console: console,
-                    hostName: hostName,
-                    onInput: _sendRemotePlayerBatch,
-                    onPlayerDisconnected: _releaseRemotePlayer,
-                    onMirrorNeedChanged: _setMirrorActive,
-                  );
-                  if (!sheetCtx.mounted) return;
-                  setSheetState(() {
-                    startingOnline = false;
-                    if (!ok) {
-                      startErr = _mpHost.lastError ??
-                          'No se pudo abrir la sala en línea';
-                    }
-                  });
-                  if (ok) {
-                    _showToast('Sala En Línea abierta · Código ${_mpHost.code}');
-                  }
-                }
-
-                Future<void> launchLan() async {
-                  if (startingOnline || startingLan) return;
-                  setSheetState(() {
-                    startingLan = true;
-                    startErr = null;
-                  });
-                  final console =
-                      ArcadeCatalogService.consoleById(widget.game.consoleId);
-                  final hostName = ProfileService.instance.activeProfile.name;
-                  final ok = await _mpHost.start(
-                    game: widget.game,
-                    console: console,
-                    hostName: hostName,
-                    onInput: _sendRemotePlayerBatch,
-                    onPlayerDisconnected: _releaseRemotePlayer,
-                    onMirrorNeedChanged: _setMirrorActive,
-                  );
-                  if (!sheetCtx.mounted) return;
-                  setSheetState(() {
-                    startingLan = false;
-                    if (!ok) {
-                      startErr = 'No se pudo abrir la sala Local Wi-Fi';
-                    }
-                  });
-                  if (ok) {
-                    _showToast('Sala Wi-Fi abierta · Código ${_mpHost.code}');
-                  }
-                }
 
                 return SafeArea(
                   child: SingleChildScrollView(
@@ -437,9 +450,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                   Text(
                                     _mpHost.isRunning
                                         ? (isOnline
-                                            ? 'Multijugador En Línea (hasta 4J)'
-                                            : 'Multijugador Local Wi-Fi (hasta 4J)')
-                                        : 'Crear Sala Multijugador (hasta 4J)',
+                                            ? 'Sala Multijugador En Línea'
+                                            : 'Sala Multijugador Wi-Fi Local')
+                                        : 'Sala Multijugador',
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 16,
@@ -449,7 +462,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                   Text(
                                     _mpHost.isRunning
                                         ? '${widget.game.title} · ${_mpHost.totalPlayers}/4 jugadores'
-                                        : 'Elige jugar por Internet (4G/Wi-Fi) o en tu misma red Wi-Fi',
+                                        : 'Conectando sala para hasta 4 jugadores…',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
@@ -555,112 +568,72 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                             ),
                           ),
 
-                        // Selector inicial: En Línea (Internet) vs Local Wi-Fi
+                        // Estado unificado: auto-crea sala sin abrumar con menús
                         if (!_mpHost.isRunning) ...[
-                          Material(
-                            color: accent.withValues(alpha: 0.14),
-                            shape: RoundedRectangleBorder(
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 20,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.05),
                               borderRadius: BorderRadius.circular(16),
-                              side: BorderSide(
-                                color: accent.withValues(alpha: 0.55),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.12),
                               ),
                             ),
-                            child: ListTile(
-                              onTap: startingOnline ? null : launchOnline,
-                              leading: CircleAvatar(
-                                backgroundColor: accent.withValues(alpha: 0.22),
-                                child: startingOnline
-                                    ? SizedBox(
-                                        width: 18,
-                                        height: 18,
+                            child: starting
+                                ? Column(
+                                    children: [
+                                      SizedBox(
+                                        width: 26,
+                                        height: 26,
                                         child: CircularProgressIndicator(
-                                          strokeWidth: 2,
+                                          strokeWidth: 2.5,
                                           color: accent,
                                         ),
-                                      )
-                                    : Icon(Icons.public_rounded, color: accent),
-                              ),
-                              title: const Text(
-                                'Sala En Línea (Internet)',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              subtitle: const Text(
-                                'Juega con amigos en cualquier ciudad o 4G/5G usando un código de 6 letras.',
-                                style: TextStyle(
-                                  color: Color(0xFFCBD5E1),
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                              trailing: Icon(
-                                Icons.chevron_right_rounded,
-                                color: accent,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Material(
-                            color: Colors.white.withValues(alpha: 0.05),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.14),
-                              ),
-                            ),
-                            child: ListTile(
-                              onTap: startingLan ? null : launchLan,
-                              leading: CircleAvatar(
-                                backgroundColor:
-                                    Colors.white.withValues(alpha: 0.10),
-                                child: startingLan
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : const Icon(
-                                        Icons.wifi_rounded,
-                                        color: Colors.white,
                                       ),
-                              ),
-                              title: const Text(
-                                'Sala Local Wi-Fi (<8 ms)',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              subtitle: const Text(
-                                'Ideal para Smart TV o 2 celulares en casa (funciona incluso sin internet).',
-                                style: TextStyle(
-                                  color: Color(0xFF94A3B8),
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                              trailing: const Icon(
-                                Icons.chevron_right_rounded,
-                                color: Colors.white54,
-                              ),
-                            ),
+                                      const SizedBox(height: 12),
+                                      const Text(
+                                        'Creando sala Multijugador…',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Column(
+                                    children: [
+                                      if (startErr != null)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(bottom: 12),
+                                          child: Text(
+                                            startErr!,
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(
+                                              color: AppColors.liveRed,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      FilledButton.icon(
+                                        onPressed: () => launchUnified(),
+                                        icon: const Icon(Icons.refresh_rounded),
+                                        label: const Text(
+                                          'Reintentar crear sala',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                           ),
-                          if (startErr != null) ...[
-                            const SizedBox(height: 10),
-                            Text(
-                              startErr!,
-                              style: const TextStyle(
-                                color: AppColors.liveRed,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
                         ] else ...[
                           if (room != null)
                             Container(
@@ -748,8 +721,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                         const SizedBox(height: 4),
                                         Text(
                                           isOnline
-                                              ? 'Tu amigo entra en Arcade → Multijugador → En línea con este código.'
-                                              : 'En el otro celular: Arcade → Multijugador → Local Wi-Fi.',
+                                              ? 'Tu amigo abre Arcade → ícono 👥 y escanea este QR o ingresa el código.'
+                                              : 'Modo Wi-Fi local (<8 ms). Tu amigo escanea el QR o toca tu sala en Arcade.',
                                           style: const TextStyle(
                                             color: Color(0xFF94A3B8),
                                             fontSize: 11,
