@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
 import 'audio_language_priority.dart';
+import 'error_telemetry_service.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
 import 'stream_validator.dart';
@@ -815,7 +816,12 @@ class CuevanaPoseidonService {
           RegExp(r'''iframe[^>]+src=["'](https?://[^"']+)["']''')
               .firstMatch(res.body);
       return m?.group(1);
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_poseidon',
+        e,
+        context: 'resolveEmbedRedirect',
+      );
       return null;
     }
   }

@@ -9,6 +9,7 @@ import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'ai_microdrama_service.dart';
 import 'cuevana_poseidon_service.dart';
+import 'error_telemetry_service.dart';
 import 'franchise_continuity_service.dart';
 import 'inutix_lab_service.dart';
 import 'profile_service.dart';
@@ -261,15 +262,25 @@ class VodCatalogService {
     List<VodItem> primary = [];
     try {
       primary = await _poseidon.fetchMovies(page: page, genre: genre);
-    } catch (_) {
+    } catch (e) {
       falloDeRed = true;
+      ErrorTelemetryService.instance.recordNonFatal(
+        'vod_catalog',
+        e,
+        context: 'poseidon.fetchMovies(p=$page,g=${genre ?? "all"})',
+      );
     }
 
     if (primary.isEmpty && genre != 'tendencias') {
       try {
         primary = await _pelisflix.fetchMovies(page: page, genre: genre);
-      } catch (_) {
+      } catch (e) {
         falloDeRed = true;
+        ErrorTelemetryService.instance.recordNonFatal(
+          'vod_catalog',
+          e,
+          context: 'pelisflix.fetchMovies(p=$page,g=${genre ?? "all"})',
+        );
       }
     }
 
@@ -332,57 +343,89 @@ class VodCatalogService {
       try {
         primary = await _serieskao.fetchGenreSeries(category.substring(4),
             page: page);
-      } catch (_) {}
+      } catch (e) {
+        ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+            context: 'serieskao.genre($category,p=$page)');
+      }
     } else if (category == 'tendencias') {
       try {
         primary =
             await _poseidon.fetchSeries(page: page, section: 'tendencias');
-      } catch (_) {}
+      } catch (e) {
+        ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+            context: 'poseidon.series(tendencias,p=$page)');
+      }
       if (primary.isEmpty) {
         try {
           primary = await _serieskao.fetchPopularSeries(page: page);
-        } catch (_) {}
+        } catch (e) {
+          ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+              context: 'serieskao.popular(fallback,p=$page)');
+        }
       }
     } else if (category == 'estrenos') {
       try {
         primary = await _poseidon.fetchSeries(page: page, section: 'estrenos');
-      } catch (_) {}
+      } catch (e) {
+        ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+            context: 'poseidon.series(estrenos,p=$page)');
+      }
       if (primary.isEmpty) {
         try {
           primary = await _poseidon.fetchSeries(page: page);
-        } catch (_) {}
+        } catch (e) {
+          ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+              context: 'poseidon.series(default,p=$page)');
+        }
       }
       if (primary.isEmpty) {
         try {
           primary = await _serieskao.fetchLatestSeries(page: page);
-        } catch (_) {}
+        } catch (e) {
+          ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+              context: 'serieskao.latest(fallback,p=$page)');
+        }
       }
     } else if (category == 'recientes') {
       try {
         primary = await _serieskao.fetchLatestSeries(page: page);
-      } catch (_) {}
+      } catch (e) {
+        ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+            context: 'serieskao.latest(p=$page)');
+      }
       if (primary.isEmpty) {
         try {
           primary = await _poseidon.fetchSeries(page: page);
-        } catch (_) {}
+        } catch (e) {
+          ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+              context: 'poseidon.series(recientes,p=$page)');
+        }
       }
     } else {
       // 'populares': catálogo más sólido con todos los capítulos vivos
       try {
         primary = await _serieskao.fetchPopularSeries(page: page);
-      } catch (_) {}
+      } catch (e) {
+        ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+            context: 'serieskao.popular(p=$page)');
+      }
       if (primary.isEmpty) {
         try {
           primary = await _poseidon.fetchSeries(page: page);
-        } catch (_) {}
+        } catch (e) {
+          ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+              context: 'poseidon.series(populares,p=$page)');
+        }
       }
     }
 
     if (primary.isEmpty && (!category.startsWith('gen:') || page == 1)) {
       try {
         primary = await _pelisflix.fetchSeries(page: page);
-      } catch (_) {
+      } catch (e) {
         falloDeRed = true;
+        ErrorTelemetryService.instance.recordNonFatal('vod_catalog', e,
+            context: 'pelisflix.series(p=$page)');
       }
     }
 

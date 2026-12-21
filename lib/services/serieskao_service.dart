@@ -8,6 +8,7 @@ import 'package:pointycastle/export.dart' as pc;
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'cuevana_poseidon_service.dart';
+import 'error_telemetry_service.dart';
 import 'pelisflix_service.dart';
 import 'profile_service.dart';
 import 'remote_providers_config.dart';
@@ -708,7 +709,12 @@ class SeriesKaoService {
     dynamic rawList;
     try {
       rawList = jsonDecode(dataLinkMatch.group(1)!);
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_serieskao',
+        e,
+        context: 'decodeDataLink',
+      );
       return [];
     }
     if (rawList is! List) return [];
@@ -775,7 +781,12 @@ class SeriesKaoService {
       );
       final decrypted = cipher.process(ct);
       return utf8.decode(decrypted, allowMalformed: true);
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_serieskao',
+        e,
+        context: 'decryptAes256Cbc',
+      );
       return null;
     }
   }

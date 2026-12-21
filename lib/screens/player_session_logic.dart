@@ -402,7 +402,12 @@ extension _PlayerSessionLogic on _PlayerScreenState {
 
     try {
       await _player.seek(clamped).timeout(const Duration(seconds: 5));
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'player_seek',
+        e,
+        context: 'seekFallback(${clamped.inSeconds}s)',
+      );
       _seekExact(clamped);
     }
     if (!mounted || playGen != _playGeneration || seekGen != _seekOpGen) return;

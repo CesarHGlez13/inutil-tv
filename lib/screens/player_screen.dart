@@ -2119,7 +2119,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                   .setProperty('user-agent', uaForAudio);
             }
             await _player.setAudioTrack(AudioTrack.uri(externalAudioUrl!));
-          } catch (_) {}
+          } catch (e) {
+            ErrorTelemetryService.instance.recordNonFatal(
+              'player_audio',
+              e,
+              context: 'setExternalAudioTrack',
+            );
+          }
         }());
       }
 
@@ -2150,7 +2156,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                   language: firstSub.language,
                 ),
               );
-            } catch (_) {}
+            } catch (e) {
+              ErrorTelemetryService.instance.recordNonFatal(
+                'player_subtitle',
+                e,
+                context: 'setSubtitleTrack',
+              );
+            }
           },
           overrideDelay: subDelay,
         );
@@ -2165,8 +2177,13 @@ class _PlayerScreenState extends State<PlayerScreen>
           overrideDelay: const Duration(milliseconds: 1400),
         );
       }
-    } on TimeoutException {
+    } on TimeoutException catch (e) {
       if (!mounted || gen != _playGeneration) return;
+      ErrorTelemetryService.instance.recordNonFatal(
+        'player_open',
+        e,
+        context: 'timeout(idx=$index)',
+      );
       if (_usingZeroCopyTv && !_didCodecFallbackForCurrent) {
         debugPrint(
           '[PlayerScreen] _player.open() excedió 8s en mediacodec_embed; '
@@ -2176,8 +2193,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
       _failoverOrShowError('Tiempo de espera al abrir flujo');
-    } catch (_) {
+    } catch (e, st) {
       if (!mounted || gen != _playGeneration) return;
+      ErrorTelemetryService.instance.recordNonFatal(
+        'player_open',
+        e,
+        stackTrace: st,
+        context: 'openStream(idx=$index)',
+      );
       _failoverOrShowError('Error al abrir flujo');
     }
   }

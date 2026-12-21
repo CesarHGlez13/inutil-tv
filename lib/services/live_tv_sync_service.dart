@@ -4,6 +4,7 @@ import 'shared_http_pool.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import 'error_telemetry_service.dart';
 import 'stream_validator.dart';
 
 /// Sincronizador autónomo multi-fuente para TV en Vivo.
@@ -202,7 +203,13 @@ class LiveTvSyncService {
             .toList();
         if (cached.isNotEmpty) return cached;
       }
-    } catch (_) {}
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'live_tv_sync',
+        e,
+        context: 'readCachedBackups',
+      );
+    }
     return _fetchRemoteBackups();
   }
 
@@ -307,7 +314,12 @@ class LiveTvSyncService {
         }
       }
       return out;
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'live_tv_sync',
+        e,
+        context: 'fetchTdtChannels',
+      );
       return [];
     }
   }
@@ -362,7 +374,12 @@ class LiveTvSyncService {
         }
       }
       return out;
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'live_tv_sync',
+        e,
+        context: 'fetchTdtChannels',
+      );
       return [];
     }
   }

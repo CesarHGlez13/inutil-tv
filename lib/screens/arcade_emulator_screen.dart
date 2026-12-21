@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_local_server.dart';
+import '../services/error_telemetry_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/arcade_touch_gamepad.dart';
@@ -171,6 +172,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
               debugPrint(
                 '[ArcadeWebView] resource error (${err.errorCode}): '
                 '${err.description} · url=${err.url}',
+              );
+              ErrorTelemetryService.instance.recordNonFatal(
+                'arcade_webview',
+                '${err.errorCode}: ${err.description}',
+                context: widget.game.consoleId,
               );
             },
           ),

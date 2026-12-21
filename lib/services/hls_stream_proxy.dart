@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import 'error_telemetry_service.dart';
 import 'network_config_service.dart';
 import 'signed_stream_url_service.dart';
 import 'stream_validator.dart';
@@ -1996,7 +1997,12 @@ class HlsStreamProxy {
       final text = utf8.decode(rawBytes, allowMalformed: true);
       if (!text.contains('#EXTM3U')) return null;
       return (resolvedBase: resolvedBase, text: text);
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'hls_proxy',
+        e,
+        context: 'fetchRawPlaylist',
+      );
       return null;
     }
   }
@@ -2044,7 +2050,12 @@ class HlsStreamProxy {
       final raw = await _readAllBytes(res);
       if (raw.isNotEmpty) session.cachedKeys[keyIdx] = raw;
       return raw;
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'hls_proxy',
+        e,
+        context: 'fetchKeyBytes(idx=$keyIdx)',
+      );
       return null;
     }
   }

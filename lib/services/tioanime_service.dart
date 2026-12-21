@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'shared_http_pool.dart';
 
 import '../models/models.dart';
+import 'error_telemetry_service.dart';
 import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
@@ -227,7 +228,13 @@ class TioAnimeService {
       if (check.statusCode == 200 && check.body.contains('var anime_info')) {
         return directSlug;
       }
-    } catch (_) {}
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_tioanime',
+        e,
+        context: 'directSlug($directSlug)',
+      );
+    }
 
     // 2. Buscar en el directorio de TioAnime
     try {
@@ -238,7 +245,12 @@ class TioAnimeService {
       if (res.statusCode != 200) return null;
       final m = RegExp(r'href="/anime/([^"]+)"').firstMatch(res.body);
       return m?.group(1);
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_tioanime',
+        e,
+        context: 'searchDirectory',
+      );
       return null;
     }
   }
@@ -264,7 +276,12 @@ class TioAnimeService {
           'User-Agent': StreamValidator.defaultUserAgent,
         },
       );
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_tioanime',
+        e,
+        context: 'extractYourUpload',
+      );
       return null;
     }
   }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'audio_language_priority.dart';
+import 'error_telemetry_service.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
 import 'stream_validator.dart';
@@ -292,7 +293,12 @@ class PelisflixService {
               ));
             }
             return eps;
-          } catch (_) {
+          } catch (e) {
+            ErrorTelemetryService.instance.recordNonFatal(
+              'scraper_pelisflix',
+              e,
+              context: 'fetchSeasonEpisodes',
+            );
             return <VodEpisode>[];
           }
         }));

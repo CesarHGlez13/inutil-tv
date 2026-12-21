@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
 import 'cuevana_poseidon_service.dart';
+import 'error_telemetry_service.dart';
 import 'pelisflix_service.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
@@ -438,7 +439,12 @@ class JkAnimeService {
         );
       }
       return html;
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_jkanime',
+        e,
+        context: 'fetchAnimePage($cleanSlug)',
+      );
       return null;
     }
   }
@@ -641,7 +647,12 @@ class JkAnimeService {
         isAiring: airing,
         genres: genres,
       );
-    } catch (_) {
+    } catch (e) {
+      ErrorTelemetryService.instance.recordNonFatal(
+        'scraper_jkanime',
+        e,
+        context: 'fetchDetails($cleanSlug)',
+      );
       return (
         overview: '',
         poster: upgradePosterUrl('', cleanSlug),
