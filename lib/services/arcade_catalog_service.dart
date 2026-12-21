@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'arcade_boxart_index.dart';
 import 'background_download_service.dart';
 import 'profile_service.dart';
 
@@ -730,6 +731,8 @@ class ArcadeCatalogService extends ChangeNotifier {
         genre: 'Aventura / RPG',
         year: '2001',
         desc: 'Rompecabezas brillantes entre pasado y presente en la tierra de Labrynna.',
+        boxartOverrideName:
+            'Legend of Zelda, The - Oracle of Ages (USA, Australia)',
       ),
       g(
         id: 'gbc_smbdx',
@@ -910,7 +913,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         genre: 'Acción',
         year: '1999',
         desc: 'Escapa de Raccoon City mientras Nemesis te persigue sin descanso por toda la ciudad.',
-        boxartOverrideName: 'Resident Evil 3 - Nemesis (USA)',
+        boxartOverrideName: 'Resident Evil 3 - Nemesis (USA, Canada)',
       ),
     ];
   }
@@ -991,6 +994,11 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
     _initialized = true;
     notifyListeners();
+    unawaited(
+      ArcadeBoxartIndex.instance.ensureLoaded().then((_) {
+        notifyListeners();
+      }),
+    );
   }
 
   static String localRomFileName(ArcadeGame game) {

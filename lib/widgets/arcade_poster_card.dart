@@ -1,6 +1,7 @@
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
+import '../services/arcade_boxart_index.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/tv_mode_service.dart';
@@ -31,21 +32,76 @@ class ArcadeBoxartCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: ArcadeBoxartIndex.instance,
+      builder: (context, _) => _buildArtwork(context),
+    );
+  }
+
+  Widget _buildFallbackChain(
+    String titleUrl,
+    String? archiveThumb,
+    Widget typographic,
+    BoxFit fit,
+  ) {
+    Widget tail = typographic;
+    if (archiveThumb != null && archiveThumb.isNotEmpty) {
+      tail = FastArtwork(
+        url: archiveThumb,
+        tier: ArtworkTier.poster,
+        cacheWidth: 320,
+        fit: fit,
+        placeholder: typographic,
+        errorWidget: typographic,
+      );
+    }
+    if (titleUrl.isNotEmpty) {
+      return FastArtwork(
+        url: titleUrl,
+        tier: ArtworkTier.poster,
+        cacheWidth: 320,
+        fit: fit,
+        placeholder: typographic,
+        errorWidget: tail,
+      );
+    }
+    return tail;
+  }
+
+  Widget _buildArtwork(BuildContext context) {
     final fallback = _buildTypographicFallback();
-    if (game.boxartUrl.isEmpty) return fallback;
+    final idx = ArcadeBoxartIndex.instance;
+    final boxartUrl = idx.resolveBoxartUrl(game);
+    final backdropUrl = idx.resolveBackdropUrl(game);
+    final titleUrl = idx.resolveTitleScreenUrl(game);
+    final archiveThumb = ArcadeBoxartIndex.archiveFallbackThumbUrl(game);
+
+    if (boxartUrl.isEmpty) {
+      return _buildFallbackChain(
+        titleUrl,
+        archiveThumb,
+        fallback,
+        BoxFit.cover,
+      );
+    }
 
     if (preferBackdrop) {
       return FastArtwork(
-        url: game.backdropUrl,
+        url: backdropUrl,
         tier: ArtworkTier.backdrop,
         fit: BoxFit.cover,
         placeholder: fallback,
         errorWidget: FastArtwork(
-          url: game.boxartUrl,
+          url: boxartUrl,
           tier: ArtworkTier.poster,
           fit: BoxFit.cover,
           placeholder: fallback,
-          errorWidget: fallback,
+          errorWidget: _buildFallbackChain(
+            titleUrl,
+            archiveThumb,
+            fallback,
+            BoxFit.cover,
+          ),
         ),
       );
     }
@@ -72,7 +128,7 @@ class ArcadeBoxartCanvas extends StatelessWidget {
             child: Transform.scale(
               scale: 1.18,
               child: FastArtwork(
-                url: game.boxartUrl,
+                url: boxartUrl,
                 tier: ArtworkTier.poster,
                 cacheWidth: 160,
                 fit: BoxFit.cover,
@@ -111,12 +167,17 @@ class ArcadeBoxartCanvas extends StatelessWidget {
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: FastArtwork(
-                  url: game.boxartUrl,
+                  url: boxartUrl,
                   tier: ArtworkTier.poster,
                   cacheWidth: 340,
                   fit: BoxFit.contain,
                   placeholder: fallback,
-                  errorWidget: fallback,
+                  errorWidget: _buildFallbackChain(
+                    titleUrl,
+                    archiveThumb,
+                    fallback,
+                    BoxFit.contain,
+                  ),
                 ),
               ),
             ),
@@ -126,12 +187,17 @@ class ArcadeBoxartCanvas extends StatelessWidget {
     }
 
     return FastArtwork(
-      url: game.boxartUrl,
+      url: boxartUrl,
       tier: ArtworkTier.poster,
       cacheWidth: 340,
       fit: BoxFit.cover,
       placeholder: fallback,
-      errorWidget: fallback,
+      errorWidget: _buildFallbackChain(
+        titleUrl,
+        archiveThumb,
+        fallback,
+        BoxFit.cover,
+      ),
     );
   }
 
