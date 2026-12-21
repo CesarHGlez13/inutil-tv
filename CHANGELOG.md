@@ -1,5 +1,12 @@
 # Changelog — Inutix TV
 
+## 3.3.91 — 2026-12-21
+- **Multijugador Arcade unificado (1–4 jugadores, En Línea + Wi-Fi Local):** botón único `👥` en el header de Arcade; al crear sala genera código de 6 letras en línea (o pasa solo a Wi-Fi Local si no hay internet); al unirse ofrece escáner QR nativo, código de sala y salas locales detectadas al instante.
+- **+38,161 carátulas HD oficiales Libretro en Arcade:** índice local de 8 consolas (SNES, PS1, GBA, N64, NES, Genesis, GBC, GB) con resolución inteligente de región/acentos y respaldo automático a Title Screen / miniatura oficial.
+- **Descargas en segundo plano reales:** servicio nativo Android con notificación de progreso en vivo que no se cancela al apagar la pantalla o cambiar de app; reanudación automática con HTTP `Range` en ROMs grandes (PS1) y hasta 3 reintentos ante cortes de red.
+- **Rendimiento MediaTek/Mali y catálogo:** motor de rendimiento adaptativo por consola, filtro `Multijugador`, carrusel destacado y clasificación `2J`/`4J` en las tarjetas.
+- **Fixes:** scrubbing de video sin reiniciar en 0, miniaturas al mover la barra de reproducción, audio original con subtítulos, continuidad de sagas (películas entre temporadas) y control parental blindado por cuenta.
+
 ## 3.3.90 — 2026-12-21
 - **Nuevo Inutix Arcade con PlayStation 1 (PS1) y +20,000 juegos 100% offline:** explora y juega clásicos de **PlayStation 1, Super Nintendo, Nintendo 64, Game Boy Advance, NES, Sega Genesis, Game Boy Color y Game Boy** con carátulas HD, descarga en un toque para jugar completamente sin internet, **controles táctiles Pro multi-touch** (DualShock con L1/L2/R1/R2 y △○×□, cruceta de 8 direcciones deslizante, joystick analógico opcional, modo portátil vertical, turbo 2× y vibración háptica), mando Bluetooth/USB automático y guardado de partidas al instante.
 - **Control Parental Pro para toda la familia:** configura por perfil la clasificación de edad, bloquea secciones específicas (como TV en Vivo, Búsqueda, Descargas o Arcade), establece límite de tiempo diario y horario de descanso, bloquea el perfil infantil al abrir la app y protege todo con PIN reforzado.
