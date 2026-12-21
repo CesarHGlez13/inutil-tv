@@ -434,5 +434,57 @@ void main() {
         expect(roundTrip.multiplayerNote, 'Pantalla dividida');
       },
     );
+
+    test(
+      'WebSocket En Línea ignora connectionFactory global (HttpOverrides) que rompe detachSocket en Android',
+      () async {
+        final relayServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        relayServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/v1/arcade/ws' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.add(jsonEncode({'t': 'hosted', 'code': 'Z9Q2W4'}));
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final host = ArcadeMultiplayerHost();
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = _PoisonConnectionFactoryOverrides();
+        try {
+          final ok = await host.startOnline(
+            game: ArcadeCatalogService.featuredClassics.first,
+            console: ArcadeCatalogService.consoleById('nes'),
+            hostName: 'Cesar',
+            onInput: (_, __) {},
+            onPlayerDisconnected: (_) {},
+            onMirrorNeedChanged: (_) {},
+            wsBaseUrlOverride:
+                'ws://127.0.0.1:${relayServer.port}/v1/arcade/ws',
+            authTokenOverride: 'inutix_ses_test',
+          );
+          expect(ok, isTrue, reason: 'No debe fallar por HttpOverrides global');
+          expect(host.code, 'Z9Q2W4');
+        } finally {
+          HttpOverrides.global = prevOverrides;
+          await host.stop();
+          host.dispose();
+          await relayServer.close(force: true);
+        }
+      },
+    );
   });
+}
+
+class _PoisonConnectionFactoryOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final c = super.createHttpClient(context);
+    c.connectionFactory = (uri, proxyHost, proxyPort) {
+      throw const SocketException('poisoned global connectionFactory');
+    };
+    return c;
+  }
 }

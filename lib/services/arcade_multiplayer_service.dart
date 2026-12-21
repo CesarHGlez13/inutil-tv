@@ -6,6 +6,77 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'arcade_catalog_service.dart';
 import 'firebase_auth_service.dart';
+import 'network_config_service.dart';
+
+class _DirectWsHttpOverrides extends HttpOverrides {
+  _DirectWsHttpOverrides();
+}
+
+/// Crea un `HttpClient` nativo de `dart:io` libre del `connectionFactory`
+/// global de `NetworkConfigService` (que interfiere con el upgrade RFC 6455 /
+/// `detachSocket` de `WebSocket.connect` en Android).
+HttpClient _createDirectWsHttpClient({
+  bool isLan = false,
+  Duration timeout = const Duration(seconds: 8),
+}) {
+  final client = HttpOverrides.runWithHttpOverrides(
+    () => HttpClient(),
+    _DirectWsHttpOverrides(),
+  )..connectionTimeout = timeout;
+  try {
+    final net = NetworkConfigService.instance;
+    final extProxy = isLan ? '' : net.externalProxyHostPort;
+    client.findProxy = (uri) {
+      if (extProxy.isNotEmpty) return 'PROXY $extProxy';
+      return 'DIRECT';
+    };
+    client.badCertificateCallback = (cert, host, port) {
+      return isLan || net.tlsFallbackEnabled;
+    };
+  } catch (_) {
+    client.findProxy = (_) => 'DIRECT';
+  }
+  return client;
+}
+
+Future<WebSocket> _connectDirectWebSocket(
+  Uri uri, {
+  required Map<String, dynamic> headers,
+  bool isLan = false,
+  Duration timeout = const Duration(seconds: 8),
+}) async {
+  final client = _createDirectWsHttpClient(isLan: isLan, timeout: timeout);
+  try {
+    return await WebSocket.connect(
+      uri.toString(),
+      headers: headers,
+      customClient: client,
+    ).timeout(timeout);
+  } catch (_) {
+    client.close(force: true);
+    rethrow;
+  }
+}
+
+String _humanizeOnlineWsError(Object e, {required String fallback}) {
+  final s = e.toString();
+  if (e is TimeoutException) {
+    return 'El servidor en línea tardó demasiado en responder';
+  }
+  if (s.contains('401')) {
+    return 'Sesión expirada: cierra y vuelve a iniciar sesión para jugar en línea';
+  }
+  if (s.contains('403')) {
+    return 'Licencia no activa para crear/unirse a salas en línea';
+  }
+  if (s.contains('404')) {
+    return 'Sala no encontrada o cerrada (revisa el código de 6 letras)';
+  }
+  if (s.contains('503')) {
+    return 'Sala llena o servidor temporalmente saturado';
+  }
+  return fallback;
+}
 
 /// Puerto UDP estándar de descubrimiento LAN para salas Inutix Arcade.
 const int kArcadeDiscoveryUdpPort = 41236;
@@ -256,16 +327,24 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
 
   static Future<Map<String, dynamic>> _buildOnlineAuthHeaders({
     String? tokenOverride,
+    bool forceRefresh = false,
   }) async {
     var token = tokenOverride?.trim() ?? '';
     if (token.isEmpty) {
       try {
-        await InutilAuthService.instance.ensureFreshIdToken();
+        await InutilAuthService.instance.ensureFreshIdToken(
+          force: forceRefresh,
+        );
         token = InutilAuthService.instance.currentUser?.idToken.trim() ?? '';
       } catch (_) {}
     }
-    if (token.isEmpty) return const {};
-    return {'Authorization': 'Bearer $token'};
+    final headers = <String, dynamic>{
+      'User-Agent': 'Inutix-TV/3.3',
+    };
+    if (token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+    return headers;
   }
 
   static Future<String> resolveLocalLanIp() async {
@@ -577,10 +656,26 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
 
     final hostedCompleter = Completer<bool>();
     try {
-      _onlineSocket = await WebSocket.connect(
-        uri.toString(),
-        headers: headers,
-      ).timeout(const Duration(seconds: 8));
+      try {
+        _onlineSocket = await _connectDirectWebSocket(
+          uri,
+          headers: headers,
+          isLan: false,
+          timeout: const Duration(seconds: 8),
+        );
+      } catch (firstErr) {
+        if (authTokenOverride == null && firstErr.toString().contains('401')) {
+          final freshHeaders = await _buildOnlineAuthHeaders(forceRefresh: true);
+          _onlineSocket = await _connectDirectWebSocket(
+            uri,
+            headers: freshHeaders,
+            isLan: false,
+            timeout: const Duration(seconds: 8),
+          );
+        } else {
+          rethrow;
+        }
+      }
 
       _onlineSocket!.listen(
         (raw) {
@@ -689,7 +784,10 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
       return true;
     } catch (e) {
       debugPrint('[ArcadeMP] Online host error: $e');
-      _lastError = 'No se pudo conectar al servidor en línea (api.inutix.com)';
+      _lastError = _humanizeOnlineWsError(
+        e,
+        fallback: 'No se pudo conectar al servidor en línea (api.inutix.com)',
+      );
       await stop(notify: true);
       return false;
     }
@@ -834,7 +932,10 @@ class ArcadeLanDiscovery extends ChangeNotifier {
 
   /// Consulta directa `/info` por IP y puerto (respaldo si el router bloquea UDP).
   static Future<ArcadeLanRoom?> probeDirect(String host, int port) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    final client = _createDirectWsHttpClient(
+      isLan: true,
+      timeout: const Duration(seconds: 4),
+    );
     try {
       final req = await client.getUrl(Uri.parse('http://$host:$port/info'));
       final res = await req.close().timeout(const Duration(seconds: 4));
@@ -919,6 +1020,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     return _connectSocket(
       uri: uri,
       headers: const {},
+      isLan: true,
       autoMirror: false,
       errorFallback: 'No se pudo conectar (revisa Wi-Fi y código)',
     );
@@ -954,7 +1056,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     return _connectSocket(
       uri: uri,
       headers: headers,
+      isLan: false,
       autoMirror: autoMirror,
+      allowAuthRefreshRetry: authTokenOverride == null,
       errorFallback: 'Sala no encontrada o cerrada (revisa el código)',
     );
   }
@@ -962,7 +1066,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   Future<bool> _connectSocket({
     required Uri uri,
     required Map<String, dynamic> headers,
+    required bool isLan,
     required bool autoMirror,
+    bool allowAuthRefreshRetry = false,
     required String errorFallback,
   }) async {
     await disconnect();
@@ -970,10 +1076,31 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
 
     final welcomeCompleter = Completer<bool>();
     try {
-      _socket = await WebSocket.connect(
-        uri.toString(),
-        headers: headers,
-      ).timeout(const Duration(seconds: 7));
+      try {
+        _socket = await _connectDirectWebSocket(
+          uri,
+          headers: headers,
+          isLan: isLan,
+          timeout: const Duration(seconds: 8),
+        );
+      } catch (firstErr) {
+        if (!isLan &&
+            allowAuthRefreshRetry &&
+            firstErr.toString().contains('401')) {
+          final freshHeaders =
+              await ArcadeMultiplayerHost._buildOnlineAuthHeaders(
+            forceRefresh: true,
+          );
+          _socket = await _connectDirectWebSocket(
+            uri,
+            headers: freshHeaders,
+            isLan: false,
+            timeout: const Duration(seconds: 8),
+          );
+        } else {
+          rethrow;
+        }
+      }
       _socket!.listen(
         (raw) {
           if (raw is! String) return;
@@ -1064,7 +1191,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       return true;
     } catch (e) {
       debugPrint('[ArcadeMP] Client connect error: $e');
-      _disconnectReason = errorFallback;
+      _disconnectReason = isLan
+          ? errorFallback
+          : _humanizeOnlineWsError(e, fallback: errorFallback);
       await disconnect(keepReason: true);
       return false;
     }
