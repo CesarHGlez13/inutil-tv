@@ -31,6 +31,7 @@ import '../widgets/tv_focusable.dart';
 import '../widgets/tv_remote_sheet.dart';
 import 'about_screen.dart';
 import 'downloads_screen.dart';
+import 'parental_control_screen.dart';
 import 'tv_qr_scanner_screen.dart';
 
 /// Ajustes y Perfil de Usuario de InútilTV v3.0 — paridad visual con Inútil Music:
@@ -1127,11 +1128,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _actionRow(
                         context,
                         glyph: InutilGlyph.profile,
-                        title: 'Perfiles y Control Parental',
-                        subtitle: ProfileService.instance.isKidsMode
-                            ? 'Modo Niños activo · ${ProfileService.instance.hasPin ? "PIN de 4 dígitos activo" : "sin PIN"}'
+                        title: 'Perfiles y Modo Niños',
+                        subtitle: ProfileService.instance.isRestrictedProfile
+                            ? '${ProfileService.instance.activeProfile.name} · ${ProfileService.instance.activePolicy.compactSummary}'
                             : 'Perfil actual: ${ProfileService.instance.activeProfile.name} (${ProfileService.instance.profiles.length} perfiles)',
                         onTap: () => ProfileSwitcherSheet.show(context),
+                      ),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      _actionRow(
+                        context,
+                        glyph: InutilGlyph.settings,
+                        title: 'Control Parental Avanzado',
+                        subtitle: ProfileService.instance.hasPin
+                            ? 'PIN activo · Bloqueo por sección, límites diarios y horarios'
+                            : 'Protege con PIN, bloquea apartados, horarios y fija perfil en el equipo',
+                        onTap: () => ParentalControlScreen.open(context),
                       ),
                       Divider(color: AppColors.dividerFor(context), height: 1),
                       _actionRow(

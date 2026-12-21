@@ -1,9 +1,10 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../screens/parental_control_screen.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
+import 'parental_lock_overlay.dart';
 import 'tv_focusable.dart';
 
 /// Hoja / diálogo de **Perfiles y Modo Niños con PIN Parental** (TV D-pad + Móvil).
@@ -56,10 +57,12 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
     }
 
     var pin = '';
-    if (_service.isKidsMode && !profile.isKids && _service.hasPin) {
-      final entered = await _askPinDialog(
-        title: 'Salir del Modo Niños',
+    if (_service.requiresPinToSwitchTo(profile)) {
+      final entered = await ParentalPinDialog.show(
+        context,
+        title: 'Cambiar de perfil',
         subtitle: 'Ingresa tu PIN parental de 4 dígitos.',
+        requireValidCurrentPin: true,
       );
       if (entered == null) return;
       pin = entered;
@@ -373,9 +376,11 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                                       ),
                                     ),
                                     Text(
-                                      p.isKids
-                                          ? 'Modo Niños · filtra terror y +18'
-                                          : 'Catálogo completo',
+                                      p.id == _service.lockedDeviceProfileId
+                                          ? '${p.policy.compactSummary} · Fijado en este equipo'
+                                          : (p.policy.isRestricted
+                                              ? p.policy.compactSummary
+                                              : 'Catálogo completo'),
                                       style: TextStyle(
                                         color: sub,
                                         fontSize: 11.5,
@@ -425,7 +430,7 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                         ),
                       ),
                       if (_service.profiles.length < 4 &&
-                          !_service.isKidsMode) ...[
+                          !_service.isRestrictedProfile) ...[
                         const SizedBox(width: 8),
                         Expanded(
                           child: TvFocusable(
@@ -453,6 +458,38 @@ class _ProfileSwitcherSheetState extends State<ProfileSwitcherSheet> {
                         ),
                       ],
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  TvFocusable(
+                    descendantsAreFocusable: false,
+                    descendantsAreTraversable: false,
+                    borderRadius: BorderRadius.circular(12),
+                    focusColor: accent,
+                    onTap: () {
+                      final nav = Navigator.of(context);
+                      nav.pop();
+                      ParentalControlScreen.open(nav.context);
+                    },
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        final nav = Navigator.of(context);
+                        nav.pop();
+                        ParentalControlScreen.open(nav.context);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: accent,
+                        side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                      ),
+                      icon: const Icon(Icons.admin_panel_settings_rounded,
+                          size: 18),
+                      label: const Text(
+                        'Configurar Control Parental (bloqueos, horarios)',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),

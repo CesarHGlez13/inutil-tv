@@ -181,7 +181,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               style: appTabTitleStyle(context).copyWith(fontSize: 21),
             ),
             actions: [
-              if (!isKids && _vault.items.isNotEmpty)
+              if (profiles.canEditDownloads && _vault.items.isNotEmpty)
                 IconButton(
                   tooltip: 'Eliminar descargas',
                   onPressed: _confirmClearAll,

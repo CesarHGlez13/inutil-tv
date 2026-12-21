@@ -271,7 +271,26 @@ class _HomeTabState extends State<HomeTab> {
         final myListItems = filterVod(_myList.items);
         final isTv = TvModeService.of(context);
         final visibleQuickFilters = _quickFilters.where((f) {
-          if (f == 'Descargas' && isTv && _vault.items.isEmpty) return false;
+          if (f == 'En Vivo' && !profileSvc.isSectionAllowed(AppSection.liveTv)) {
+            return false;
+          }
+          if (f == 'Cine' && !profileSvc.isSectionAllowed(AppSection.movies)) {
+            return false;
+          }
+          if (f == 'Series' && !profileSvc.isSectionAllowed(AppSection.series)) {
+            return false;
+          }
+          if (f == 'Anime' && !profileSvc.isSectionAllowed(AppSection.anime)) {
+            return false;
+          }
+          if (f == 'Arcade' && !profileSvc.isSectionAllowed(AppSection.arcade)) {
+            return false;
+          }
+          if (f == 'Descargas' &&
+              (!profileSvc.isSectionAllowed(AppSection.downloads) ||
+                  (isTv && _vault.items.isEmpty))) {
+            return false;
+          }
           return true;
         }).toList();
         final effectiveFilter =
@@ -308,17 +327,30 @@ class _HomeTabState extends State<HomeTab> {
                 .toList();
 
         final showHero = effectiveFilter == 'Todo';
-        final showLive =
-            effectiveFilter == 'Todo' || effectiveFilter == 'En Vivo';
+        final showLive = profileSvc.isSectionAllowed(AppSection.liveTv) &&
+            (effectiveFilter == 'Todo' || effectiveFilter == 'En Vivo');
         final showMyList =
             (effectiveFilter == 'Todo' || effectiveFilter == 'Mi Lista') &&
                 myListItems.isNotEmpty;
+
+        final allowMovies = profileSvc.isSectionAllowed(AppSection.movies);
+        final allowSeries = profileSvc.isSectionAllowed(AppSection.series);
+        final allowAnime = profileSvc.isSectionAllowed(AppSection.anime);
+        bool vodSectionAllowed(VodItem v) {
+          if (v.isAnime) return allowAnime;
+          if (v.isSeries) return allowSeries;
+          return allowMovies;
+        }
 
         // Top 10 Hoy en Inutix: selección editorial combinada sin duplicados
         final top10Items = <VodItem>[];
         if (showHero) {
           final seenTop = <String>{};
-          final buckets = <List<VodItem>>[liveMovies, series, anime];
+          final buckets = <List<VodItem>>[
+            if (allowMovies) liveMovies,
+            if (allowSeries) series,
+            if (allowAnime) anime,
+          ];
           for (var round = 0; round < 5 && top10Items.length < 10; round++) {
             for (final b in buckets) {
               if (round < b.length &&
@@ -332,41 +364,43 @@ class _HomeTabState extends State<HomeTab> {
 
         final filteredRails = <MapEntry<String, List<VodItem>>>[];
         for (final rail in rails.entries) {
+          final allowedItems = rail.value.where(vodSectionAllowed).toList();
+          if (allowedItems.isEmpty) continue;
           final k = rail.key.toLowerCase();
           final isPersonalized = k.contains('novedades') ||
               k.contains('especialmente') ||
               k.contains('porque viste') ||
               k.contains('descubrimientos');
           if (effectiveFilter == 'Todo') {
-            filteredRails.add(rail);
+            filteredRails.add(MapEntry(rail.key, allowedItems));
           } else if (effectiveFilter == 'Cine') {
             if (isPersonalized) {
               final onlyMovies =
-                  rail.value.where((v) => !v.isSeries && !v.isAnime).toList();
+                  allowedItems.where((v) => !v.isSeries && !v.isAnime).toList();
               if (onlyMovies.isNotEmpty) {
                 filteredRails.add(MapEntry(rail.key, onlyMovies));
               }
             } else if (!k.contains('serie') && !k.contains('anime')) {
-              filteredRails.add(rail);
+              filteredRails.add(MapEntry(rail.key, allowedItems));
             }
           } else if (effectiveFilter == 'Series') {
             if (isPersonalized) {
               final onlySeries =
-                  rail.value.where((v) => v.isSeries && !v.isAnime).toList();
+                  allowedItems.where((v) => v.isSeries && !v.isAnime).toList();
               if (onlySeries.isNotEmpty) {
                 filteredRails.add(MapEntry(rail.key, onlySeries));
               }
             } else if (k.contains('serie')) {
-              filteredRails.add(rail);
+              filteredRails.add(MapEntry(rail.key, allowedItems));
             }
           } else if (effectiveFilter == 'Anime') {
             if (isPersonalized) {
-              final onlyAnime = rail.value.where((v) => v.isAnime).toList();
+              final onlyAnime = allowedItems.where((v) => v.isAnime).toList();
               if (onlyAnime.isNotEmpty) {
                 filteredRails.add(MapEntry(rail.key, onlyAnime));
               }
             } else if (k.contains('anime')) {
-              filteredRails.add(rail);
+              filteredRails.add(MapEntry(rail.key, allowedItems));
             }
           }
         }
@@ -1135,7 +1169,11 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Widget _buildEditorialHubsRail(BuildContext context) {
-    final hubs = TmdbEnrichmentService.hubs;
+    final profileSvc = ProfileService.instance;
+    final showArcadeHub = profileSvc.isSectionAllowed(AppSection.arcade);
+    final showStudioHubs = profileSvc.isSectionAllowed(AppSection.search);
+    if (!showArcadeHub && !showStudioHubs) return const SizedBox.shrink();
+    final hubs = showStudioHubs ? TmdbEnrichmentService.hubs : const [];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1158,10 +1196,10 @@ class _HomeTabState extends State<HomeTab> {
             padding: const EdgeInsets.symmetric(
               horizontal: appPagePaddingHorizontal,
             ),
-            itemCount: hubs.length + 1,
+            itemCount: hubs.length + (showArcadeHub ? 1 : 0),
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, idx) {
-              if (idx == 0) {
+              if (showArcadeHub && idx == 0) {
                 const base = Color(0xFF6D28D9);
                 return TvFocusable(
                   key: const ValueKey('home-hub-arcade'),
@@ -1237,7 +1275,7 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                 );
               }
-              final hub = hubs[idx - 1];
+              final hub = hubs[showArcadeHub ? idx - 1 : idx];
               final base = Color(hub.accentColorValue);
               return TvFocusable(
                 key: ValueKey('home-hub-${hub.id}'),

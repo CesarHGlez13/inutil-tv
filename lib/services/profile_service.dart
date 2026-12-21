@@ -12,6 +12,274 @@ import 'inutil_cloud_backup_service.dart';
 import 'my_list_service.dart';
 import 'watch_history.dart';
 
+/// Nivel de madurez / clasificación de contenido para Control Parental.
+enum ParentalMaturityTier {
+  littleKids,
+  kids,
+  teen,
+  adult;
+
+  String get id => name;
+
+  String get label => switch (this) {
+        ParentalMaturityTier.littleKids => 'Pequeños (0–7)',
+        ParentalMaturityTier.kids => 'Niños (8–12)',
+        ParentalMaturityTier.teen => 'Juvenil (13+)',
+        ParentalMaturityTier.adult => 'Sin restricciones',
+      };
+
+  String get shortLabel => switch (this) {
+        ParentalMaturityTier.littleKids => 'Pequeños',
+        ParentalMaturityTier.kids => 'Niños',
+        ParentalMaturityTier.teen => 'Juvenil',
+        ParentalMaturityTier.adult => 'Adulto',
+      };
+
+  String get description => switch (this) {
+        ParentalMaturityTier.littleKids =>
+          'Solo infantil curado. Oculta TV en Vivo, Buscador, Arcade y Salas.',
+        ParentalMaturityTier.kids =>
+          'Contenido infantil y familiar. Filtra TV, Cine, Series, Anime y Arcade.',
+        ParentalMaturityTier.teen =>
+          'Bloquea contenido sexual, explícito y canales +18. Permite catálogo general.',
+        ParentalMaturityTier.adult =>
+          'Acceso completo al catálogo y todas las funciones.',
+      };
+
+  static ParentalMaturityTier fromId(String? raw, {required bool fallbackKids}) {
+    for (final v in values) {
+      if (v.name == raw) return v;
+    }
+    return fallbackKids
+        ? ParentalMaturityTier.kids
+        : ParentalMaturityTier.adult;
+  }
+}
+
+/// Apartados de la aplicación que los papás pueden bloquear por perfil.
+enum AppSection {
+  liveTv,
+  movies,
+  series,
+  anime,
+  arcade,
+  search,
+  downloads,
+  watchParty;
+
+  String get label => switch (this) {
+        AppSection.liveTv => 'TV en Vivo',
+        AppSection.movies => 'Películas',
+        AppSection.series => 'Series',
+        AppSection.anime => 'Anime',
+        AppSection.arcade => 'Inutix Arcade',
+        AppSection.search => 'Buscador',
+        AppSection.downloads => 'Descargas',
+        AppSection.watchParty => 'Salas de Cine',
+      };
+
+  static AppSection? fromId(String raw) {
+    for (final s in values) {
+      if (s.name == raw) return s;
+    }
+    return null;
+  }
+}
+
+/// Política granular de Control Parental por perfil (sincronizada en la cuenta).
+@immutable
+class ParentalProfilePolicy {
+  final ParentalMaturityTier maturity;
+  final Set<AppSection> blockedSections;
+
+  /// Límite diario en minutos (`0` = sin límite).
+  final int dailyLimitMinutes;
+
+  /// Horario de descanso nocturno ("Hora de dormir").
+  final bool bedtimeEnabled;
+  final int bedtimeStartHour;
+  final int bedtimeEndHour;
+
+  /// Exige PIN parental para entrar a Ajustes desde este perfil.
+  final bool blockSettings;
+
+  /// Impide borrar o vaciar descargas desde este perfil.
+  final bool blockDownloadsEdit;
+
+  const ParentalProfilePolicy({
+    this.maturity = ParentalMaturityTier.adult,
+    this.blockedSections = const {},
+    this.dailyLimitMinutes = 0,
+    this.bedtimeEnabled = false,
+    this.bedtimeStartHour = 21,
+    this.bedtimeEndHour = 7,
+    this.blockSettings = false,
+    this.blockDownloadsEdit = false,
+  });
+
+  factory ParentalProfilePolicy.unrestricted() => const ParentalProfilePolicy();
+
+  factory ParentalProfilePolicy.littleKids() => const ParentalProfilePolicy(
+        maturity: ParentalMaturityTier.littleKids,
+        blockedSections: {
+          AppSection.liveTv,
+          AppSection.search,
+          AppSection.arcade,
+          AppSection.watchParty,
+        },
+        dailyLimitMinutes: 60,
+        bedtimeEnabled: true,
+        bedtimeStartHour: 20,
+        bedtimeEndHour: 7,
+        blockSettings: true,
+        blockDownloadsEdit: true,
+      );
+
+  factory ParentalProfilePolicy.kids() => const ParentalProfilePolicy(
+        maturity: ParentalMaturityTier.kids,
+        blockedSections: {AppSection.watchParty},
+        dailyLimitMinutes: 0,
+        bedtimeEnabled: false,
+        bedtimeStartHour: 21,
+        bedtimeEndHour: 7,
+        blockSettings: true,
+        blockDownloadsEdit: true,
+      );
+
+  factory ParentalProfilePolicy.teen() => const ParentalProfilePolicy(
+        maturity: ParentalMaturityTier.teen,
+        blockedSections: {},
+        dailyLimitMinutes: 0,
+        bedtimeEnabled: false,
+        bedtimeStartHour: 22,
+        bedtimeEndHour: 7,
+        blockSettings: true,
+        blockDownloadsEdit: false,
+      );
+
+  factory ParentalProfilePolicy.presetFor(ParentalMaturityTier tier) =>
+      switch (tier) {
+        ParentalMaturityTier.littleKids => ParentalProfilePolicy.littleKids(),
+        ParentalMaturityTier.kids => ParentalProfilePolicy.kids(),
+        ParentalMaturityTier.teen => ParentalProfilePolicy.teen(),
+        ParentalMaturityTier.adult => ParentalProfilePolicy.unrestricted(),
+      };
+
+  bool get isKidsTier =>
+      maturity == ParentalMaturityTier.littleKids ||
+      maturity == ParentalMaturityTier.kids;
+
+  bool get isRestricted =>
+      maturity != ParentalMaturityTier.adult ||
+      blockedSections.isNotEmpty ||
+      dailyLimitMinutes > 0 ||
+      bedtimeEnabled;
+
+  /// Evalúa si [now] cae dentro del horario de descanso configurado.
+  bool isBedtimeAt(DateTime now) {
+    if (!bedtimeEnabled) return false;
+    final h = now.hour;
+    if (bedtimeStartHour == bedtimeEndHour) return false;
+    if (bedtimeStartHour > bedtimeEndHour) {
+      // Horario nocturno que cruza medianoche (ej. 21:00 -> 07:00)
+      return h >= bedtimeStartHour || h < bedtimeEndHour;
+    }
+    return h >= bedtimeStartHour && h < bedtimeEndHour;
+  }
+
+  String get bedtimeLabel =>
+      '${bedtimeStartHour.toString().padLeft(2, '0')}:00 – ${bedtimeEndHour.toString().padLeft(2, '0')}:00';
+
+  String get compactSummary {
+    final parts = <String>[maturity.shortLabel];
+    if (dailyLimitMinutes > 0) {
+      final h = dailyLimitMinutes ~/ 60;
+      final m = dailyLimitMinutes % 60;
+      parts.add(h > 0 ? (m > 0 ? '${h}h ${m}m/día' : '${h}h/día') : '${m}m/día');
+    }
+    if (bedtimeEnabled) {
+      parts.add('Descanso $bedtimeLabel');
+    }
+    if (blockedSections.isNotEmpty) {
+      parts.add('${blockedSections.length} bloq.');
+    }
+    return parts.join(' · ');
+  }
+
+  ParentalProfilePolicy copyWith({
+    ParentalMaturityTier? maturity,
+    Set<AppSection>? blockedSections,
+    int? dailyLimitMinutes,
+    bool? bedtimeEnabled,
+    int? bedtimeStartHour,
+    int? bedtimeEndHour,
+    bool? blockSettings,
+    bool? blockDownloadsEdit,
+  }) =>
+      ParentalProfilePolicy(
+        maturity: maturity ?? this.maturity,
+        blockedSections: blockedSections ?? this.blockedSections,
+        dailyLimitMinutes: (dailyLimitMinutes ?? this.dailyLimitMinutes).clamp(0, 720),
+        bedtimeEnabled: bedtimeEnabled ?? this.bedtimeEnabled,
+        bedtimeStartHour: (bedtimeStartHour ?? this.bedtimeStartHour).clamp(0, 23),
+        bedtimeEndHour: (bedtimeEndHour ?? this.bedtimeEndHour).clamp(0, 23),
+        blockSettings: blockSettings ?? this.blockSettings,
+        blockDownloadsEdit: blockDownloadsEdit ?? this.blockDownloadsEdit,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'maturity': maturity.id,
+        'blockedSections': blockedSections.map((s) => s.name).toList(),
+        'dailyLimitMinutes': dailyLimitMinutes,
+        'bedtimeEnabled': bedtimeEnabled,
+        'bedtimeStartHour': bedtimeStartHour,
+        'bedtimeEndHour': bedtimeEndHour,
+        'blockSettings': blockSettings,
+        'blockDownloadsEdit': blockDownloadsEdit,
+      };
+
+  factory ParentalProfilePolicy.fromJson(
+    Map<String, dynamic>? j, {
+    required bool fallbackIsKids,
+  }) {
+    if (j == null) {
+      return fallbackIsKids
+          ? ParentalProfilePolicy.kids()
+          : ParentalProfilePolicy.unrestricted();
+    }
+    final tier = ParentalMaturityTier.fromId(
+      j['maturity']?.toString(),
+      fallbackKids: fallbackIsKids,
+    );
+    final rawBlocked = (j['blockedSections'] as List?) ?? const [];
+    final blocked = <AppSection>{};
+    for (final raw in rawBlocked) {
+      final parsed = AppSection.fromId(raw.toString());
+      if (parsed != null) blocked.add(parsed);
+    }
+    final defaultPolicy = ParentalProfilePolicy.presetFor(tier);
+    return ParentalProfilePolicy(
+      maturity: tier,
+      blockedSections: blocked,
+      dailyLimitMinutes:
+          ((j['dailyLimitMinutes'] as num?)?.toInt() ?? 0).clamp(0, 720),
+      bedtimeEnabled: j['bedtimeEnabled'] == true,
+      bedtimeStartHour:
+          ((j['bedtimeStartHour'] as num?)?.toInt() ?? defaultPolicy.bedtimeStartHour)
+              .clamp(0, 23),
+      bedtimeEndHour:
+          ((j['bedtimeEndHour'] as num?)?.toInt() ?? defaultPolicy.bedtimeEndHour)
+              .clamp(0, 23),
+      blockSettings: j['blockSettings'] is bool
+          ? j['blockSettings'] == true
+          : defaultPolicy.blockSettings,
+      blockDownloadsEdit: j['blockDownloadsEdit'] is bool
+          ? j['blockDownloadsEdit'] == true
+          : defaultPolicy.blockDownloadsEdit,
+    );
+  }
+}
+
 /// Perfil de visualización dentro de una misma cuenta Inutix (Principal, Niños, etc.).
 @immutable
 class UserProfile {
@@ -19,27 +287,66 @@ class UserProfile {
   final String name;
   final bool isKids;
   final int colorHex;
+  final ParentalProfilePolicy policy;
 
   const UserProfile({
     required this.id,
     required this.name,
     this.isKids = false,
     this.colorHex = 0xFF38BDF8,
-  });
+    ParentalProfilePolicy? policy,
+  }) : policy = policy ??
+            (isKids
+                ? const ParentalProfilePolicy(
+                    maturity: ParentalMaturityTier.kids,
+                    blockedSections: {AppSection.watchParty},
+                    blockSettings: true,
+                    blockDownloadsEdit: true,
+                  )
+                : const ParentalProfilePolicy());
+
+  UserProfile copyWith({
+    String? name,
+    bool? isKids,
+    int? colorHex,
+    ParentalProfilePolicy? policy,
+  }) {
+    final nextPolicy = policy ?? this.policy;
+    final nextKids = isKids ?? nextPolicy.isKidsTier;
+    return UserProfile(
+      id: id,
+      name: name ?? this.name,
+      isKids: nextKids,
+      colorHex: colorHex ?? this.colorHex,
+      policy: nextPolicy,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'isKids': isKids,
         'colorHex': colorHex,
+        'policy': policy.toJson(),
       };
 
-  factory UserProfile.fromJson(Map<String, dynamic> j) => UserProfile(
-        id: (j['id'] ?? 'main').toString(),
-        name: (j['name'] ?? 'Principal').toString(),
-        isKids: j['isKids'] == true,
-        colorHex: (j['colorHex'] as num?)?.toInt() ?? 0xFF38BDF8,
-      );
+  factory UserProfile.fromJson(Map<String, dynamic> j) {
+    final rawKids = j['isKids'] == true;
+    final policyMap = j['policy'] is Map
+        ? Map<String, dynamic>.from(j['policy'] as Map)
+        : null;
+    final policy = ParentalProfilePolicy.fromJson(
+      policyMap,
+      fallbackIsKids: rawKids,
+    );
+    return UserProfile(
+      id: (j['id'] ?? 'main').toString(),
+      name: (j['name'] ?? 'Principal').toString(),
+      isKids: policyMap != null ? policy.isKidsTier : rawKids,
+      colorHex: (j['colorHex'] as num?)?.toInt() ?? 0xFF38BDF8,
+      policy: policy,
+    );
+  }
 }
 
 /// Gestión de **Perfiles + Modo Niños + PIN Parental de 4 dígitos**.
@@ -60,6 +367,11 @@ class ProfileService extends ChangeNotifier {
   static const _kPinSalt = 'inutix_tv_parental_2026_v1';
   static const _kVaultPinHashKey = 'inutix_private_vault_pin_hash_v1';
   static const _kVaultPinSalt = 'inutix_tv_private_vault_2026_v1';
+  // Claves estrictamente locales del dispositivo (no se sincronizan al celular de los papás).
+  static const _kLockedDeviceProfileKey = 'inutix_locked_device_profile_v1';
+  static const _kUsageKey = 'inutix_parental_usage_v1';
+  static const int _maxFailedPinAttempts = 5;
+  static const Duration _pinLockoutDuration = Duration(seconds: 30);
 
   static const List<UserProfile> _defaultProfiles = [
     UserProfile(
@@ -222,6 +534,11 @@ class ProfileService extends ChangeNotifier {
   String _activeId = 'main';
   String _pinHash = '';
   String _vaultPinHash = '';
+  String? _lockedDeviceProfileId;
+  // Mapa `profileId|YYYY-MM-DD` -> {usedSec, bonusMin, bedtimeUnlocked}
+  final Map<String, Map<String, dynamic>> _usageByProfileDay = {};
+  int _failedPinAttempts = 0;
+  DateTime? _pinLockedUntil;
   bool _loaded = false;
   Future<void>? _loadFuture;
 
@@ -230,9 +547,192 @@ class ProfileService extends ChangeNotifier {
         (p) => p.id == _activeId,
         orElse: () => _profiles.first,
       );
+  ParentalProfilePolicy get activePolicy => activeProfile.policy;
   bool get isKidsMode => activeProfile.isKids;
+  bool get isRestrictedProfile =>
+      activeProfile.isKids || activePolicy.isRestricted;
   bool get hasPin => _pinHash.isNotEmpty;
   bool get hasPrivateVaultPin => _vaultPinHash.isNotEmpty;
+  String? get lockedDeviceProfileId => _lockedDeviceProfileId;
+
+  bool get isPinLockedOut {
+    final until = _pinLockedUntil;
+    if (until == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _pinLockedUntil = null;
+      _failedPinAttempts = 0;
+      return false;
+    }
+    return true;
+  }
+
+  int get pinLockoutSeconds {
+    if (!isPinLockedOut) return 0;
+    final diff = _pinLockedUntil!.difference(DateTime.now()).inSeconds;
+    return diff < 1 ? 1 : diff;
+  }
+
+  int get remainingPinAttempts =>
+      (_maxFailedPinAttempts - _failedPinAttempts).clamp(0, _maxFailedPinAttempts);
+
+  /// Indica si un apartado está permitido para el perfil activo.
+  bool isSectionAllowed(AppSection section) =>
+      !activePolicy.blockedSections.contains(section);
+
+  /// Exige PIN parental para entrar a Ajustes desde un perfil restringido.
+  bool get requiresPinForSettings =>
+      hasPin && (activePolicy.blockSettings || isKidsMode);
+
+  /// Indica si el perfil activo puede borrar/administrar descargas.
+  bool get canEditDownloads => !isKidsMode && !activePolicy.blockDownloadsEdit;
+
+  /// Verifica si se requiere PIN para cambiar desde el perfil actual a [target].
+  bool requiresPinToSwitchTo(UserProfile target) {
+    if (!hasPin) return false;
+    if (target.id == activeProfile.id) return false;
+    if (_lockedDeviceProfileId != null &&
+        _lockedDeviceProfileId == activeProfile.id &&
+        target.id != _lockedDeviceProfileId) {
+      return true;
+    }
+    if (isKidsMode && !target.isKids) return true;
+    if (isRestrictedProfile && !target.policy.isRestricted) return true;
+    if (activePolicy.maturity == ParentalMaturityTier.littleKids &&
+        target.policy.maturity != ParentalMaturityTier.littleKids) {
+      return true;
+    }
+    return false;
+  }
+
+  static String _dayKey(String profileId, DateTime now) =>
+      '$profileId|${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+  Map<String, dynamic> _usageEntry(String profileId, DateTime now) {
+    final key = _dayKey(profileId, now);
+    return _usageByProfileDay.putIfAbsent(
+      key,
+      () => <String, dynamic>{
+        'usedSec': 0,
+        'bonusMin': 0,
+        'bedtimeUnlocked': false,
+      },
+    );
+  }
+
+  int usedSecondsToday({String? profileId, DateTime? now}) {
+    final pid = profileId ?? activeProfile.id;
+    final current = now ?? DateTime.now();
+    final entry = _usageByProfileDay[_dayKey(pid, current)];
+    return (entry?['usedSec'] as num?)?.toInt() ?? 0;
+  }
+
+  int usedMinutesToday({String? profileId, DateTime? now}) =>
+      usedSecondsToday(profileId: profileId, now: now) ~/ 60;
+
+  int bonusMinutesToday({String? profileId, DateTime? now}) {
+    final pid = profileId ?? activeProfile.id;
+    final current = now ?? DateTime.now();
+    final entry = _usageByProfileDay[_dayKey(pid, current)];
+    return (entry?['bonusMin'] as num?)?.toInt() ?? 0;
+  }
+
+  int? remainingMinutesToday({String? profileId, DateTime? now}) {
+    final pid = profileId ?? activeProfile.id;
+    final prof = _profiles.where((p) => p.id == pid).firstOrNull;
+    if (prof == null || prof.policy.dailyLimitMinutes <= 0) return null;
+    final totalAllowedSec =
+        (prof.policy.dailyLimitMinutes + bonusMinutesToday(profileId: pid, now: now)) *
+            60;
+    final used = usedSecondsToday(profileId: pid, now: now);
+    final remSec = (totalAllowedSec - used).clamp(0, totalAllowedSec);
+    return (remSec / 60).ceil();
+  }
+
+  bool isTimeLimitReached({String? profileId, DateTime? now}) {
+    final pid = profileId ?? activeProfile.id;
+    final prof = _profiles.where((p) => p.id == pid).firstOrNull;
+    if (prof == null || prof.policy.dailyLimitMinutes <= 0) return false;
+    final totalAllowedSec =
+        (prof.policy.dailyLimitMinutes + bonusMinutesToday(profileId: pid, now: now)) *
+            60;
+    return usedSecondsToday(profileId: pid, now: now) >= totalAllowedSec;
+  }
+
+  bool isBedtimeActive({String? profileId, DateTime? now}) {
+    final pid = profileId ?? activeProfile.id;
+    final current = now ?? DateTime.now();
+    final prof = _profiles.where((p) => p.id == pid).firstOrNull;
+    if (prof == null || !prof.policy.isBedtimeAt(current)) return false;
+    final entry = _usageByProfileDay[_dayKey(pid, current)];
+    if (entry?['bedtimeUnlocked'] == true) return false;
+    return true;
+  }
+
+  /// Devuelve `true` si el perfil activo está bloqueado en este momento por
+  /// límite diario de uso o por horario de descanso ("Hora de dormir").
+  bool isUsageLockedNow({DateTime? now}) =>
+      isTimeLimitReached(now: now) || isBedtimeActive(now: now);
+
+  Future<void> recordForegroundSeconds(int seconds, {DateTime? now}) async {
+    if (seconds <= 0) return;
+    if (activePolicy.dailyLimitMinutes <= 0) return;
+    final current = now ?? DateTime.now();
+    final wasLocked = isTimeLimitReached(now: current);
+    final entry = _usageEntry(activeProfile.id, current);
+    entry['usedSec'] = ((entry['usedSec'] as num?)?.toInt() ?? 0) + seconds;
+    final isNowLocked = isTimeLimitReached(now: current);
+    await _persistUsage(current);
+    if (!wasLocked && isNowLocked) {
+      notifyListeners();
+    }
+  }
+
+  Future<bool> grantExtraTimeMinutes(
+    int minutes, {
+    String? profileId,
+    String pin = '',
+    DateTime? now,
+  }) async {
+    if (minutes <= 0) return false;
+    if (hasPin && !verifyPin(pin)) return false;
+    final pid = profileId ?? activeProfile.id;
+    final current = now ?? DateTime.now();
+    final entry = _usageEntry(pid, current);
+    entry['bonusMin'] = ((entry['bonusMin'] as num?)?.toInt() ?? 0) + minutes;
+    await _persistUsage(current);
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> unlockBedtimeForToday({
+    String? profileId,
+    String pin = '',
+    DateTime? now,
+  }) async {
+    if (hasPin && !verifyPin(pin)) return false;
+    final pid = profileId ?? activeProfile.id;
+    final current = now ?? DateTime.now();
+    final entry = _usageEntry(pid, current);
+    entry['bedtimeUnlocked'] = true;
+    await _persistUsage(current);
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> _persistUsage(DateTime now) async {
+    try {
+      // Limpia días antiguos (> 7 días) para mantener SharedPreferences mínimo.
+      final cutoff = now.subtract(const Duration(days: 7));
+      _usageByProfileDay.removeWhere((k, _) {
+        final sep = k.lastIndexOf('|');
+        if (sep < 0) return true;
+        final dt = DateTime.tryParse(k.substring(sep + 1));
+        return dt == null || dt.isBefore(cutoff);
+      });
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kUsageKey, jsonEncode(_usageByProfileDay));
+    } catch (_) {}
+  }
 
   Future<void> load({bool force = false}) {
     if (!force && _loadFuture != null) return _loadFuture!;
@@ -260,6 +760,28 @@ class ProfileService extends ChangeNotifier {
       }
       _activeId = sp.getString(_kActiveIdKey) ?? _profiles.first.id;
       _pinHash = sp.getString(_kPinHashKey) ?? '';
+      _lockedDeviceProfileId = sp.getString(_kLockedDeviceProfileKey);
+      if (_lockedDeviceProfileId != null &&
+          _lockedDeviceProfileId!.isNotEmpty &&
+          _profiles.any((p) => p.id == _lockedDeviceProfileId)) {
+        // Dispositivo fijado en un perfil infantil/restringido: al abrir la app
+        // SIEMPRE arranca en ese perfil (ideal para tablet o TV del cuarto).
+        _activeId = _lockedDeviceProfileId!;
+      } else {
+        _lockedDeviceProfileId = null;
+      }
+      final rawUsage = sp.getString(_kUsageKey);
+      _usageByProfileDay.clear();
+      if (rawUsage != null && rawUsage.isNotEmpty) {
+        final decodedUsage = jsonDecode(rawUsage);
+        if (decodedUsage is Map) {
+          decodedUsage.forEach((k, v) {
+            if (k is String && v is Map) {
+              _usageByProfileDay[k] = Map<String, dynamic>.from(v);
+            }
+          });
+        }
+      }
       try {
         _vaultPinHash = sp.getString(_kVaultPinHashKey) ?? '';
       } catch (_) {
@@ -284,10 +806,21 @@ class ProfileService extends ChangeNotifier {
 
   bool verifyPin(String pin) {
     if (!hasPin) return true;
+    if (isPinLockedOut) return false;
     final uid = InutilAuthService.instance.currentUser?.uid ?? '';
-    if (uid.isNotEmpty && _hashPin(pin, uid: uid) == _pinHash) return true;
-    // Retrocompatibilidad con hashes guardados antes de la sal por UID.
-    return _hashPin(pin) == _pinHash;
+    final ok = (uid.isNotEmpty && _hashPin(pin, uid: uid) == _pinHash) ||
+        // Retrocompatibilidad con hashes guardados antes de la sal por UID.
+        _hashPin(pin) == _pinHash;
+    if (ok) {
+      _failedPinAttempts = 0;
+      _pinLockedUntil = null;
+      return true;
+    }
+    _failedPinAttempts++;
+    if (_failedPinAttempts >= _maxFailedPinAttempts) {
+      _pinLockedUntil = DateTime.now().add(_pinLockoutDuration);
+    }
+    return false;
   }
 
   // ── Bóveda Privada (+18): siempre protegida por PIN, jamás persistida abierta ─
@@ -366,17 +899,18 @@ class ProfileService extends ChangeNotifier {
     return true;
   }
 
-  /// Cambia de perfil. Si se intenta salir de Modo Niños y hay PIN, exige [pin].
+  /// Cambia de perfil. Si se intenta salir de un perfil infantil/restringido o
+  /// fijado en este equipo y hay PIN, exige [pin].
   /// Recarga el historial y Mi Lista aislados para el perfil seleccionado.
   Future<bool> switchProfile(String profileId, {String pin = ''}) async {
     final target = _profiles.where((p) => p.id == profileId).firstOrNull;
     if (target == null) return false;
-    if (isKidsMode && !target.isKids && hasPin && !verifyPin(pin)) {
+    if (requiresPinToSwitchTo(target) && !verifyPin(pin)) {
       return false;
     }
     _activeId = target.id;
     debugPrint(
-        '[ProfileService] switchProfile -> ${target.id} (kids=${target.isKids})');
+        '[ProfileService] switchProfile -> ${target.id} (kids=${target.isKids}, tier=${target.policy.maturity.id})');
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_kActiveIdKey, _activeId);
@@ -392,17 +926,78 @@ class ProfileService extends ChangeNotifier {
     return true;
   }
 
+  /// Actualiza la política de Control Parental de [profileId] (exige PIN si existe).
+  Future<bool> updateProfilePolicy(
+    String profileId,
+    ParentalProfilePolicy policy, {
+    String pin = '',
+  }) async {
+    if (hasPin && !verifyPin(pin)) return false;
+    final idx = _profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return false;
+    final current = _profiles[idx];
+    final updated = current.copyWith(
+      policy: policy,
+      isKids: policy.isKidsTier,
+    );
+    _profiles = [
+      for (var i = 0; i < _profiles.length; i++)
+        if (i == idx) updated else _profiles[i],
+    ];
+    notifyListeners();
+    await _persistProfiles();
+    return true;
+  }
+
+  /// Fija (o libera con `null`) el perfil con el que arranca siempre este equipo
+  /// (tablet o TV del cuarto de los hijos). Es local al equipo y exige PIN.
+  Future<bool> setDeviceLockedProfile(
+    String? profileId, {
+    String pin = '',
+  }) async {
+    if (hasPin && !verifyPin(pin)) return false;
+    if (profileId != null && !_profiles.any((p) => p.id == profileId)) {
+      return false;
+    }
+    _lockedDeviceProfileId = profileId;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (profileId == null) {
+        await sp.remove(_kLockedDeviceProfileKey);
+      } else {
+        await sp.setString(_kLockedDeviceProfileKey, profileId);
+      }
+    } catch (_) {}
+    notifyListeners();
+    return true;
+  }
+
   Future<bool> addProfile({
     required String name,
     bool isKids = false,
     int colorHex = 0xFFC084FC,
+    ParentalProfilePolicy? policy,
+    String pin = '',
   }) async {
+    // Impide bypass: desde un perfil restringido con PIN no se puede crear otro
+    // perfil sin ingresar el PIN parental.
+    if (isRestrictedProfile && hasPin && !verifyPin(pin)) return false;
     final clean = name.trim();
     if (clean.isEmpty || _profiles.length >= 4) return false;
     final id = 'p_${DateTime.now().millisecondsSinceEpoch}';
+    final effectivePolicy = policy ??
+        (isKids
+            ? ParentalProfilePolicy.kids()
+            : ParentalProfilePolicy.unrestricted());
     _profiles = [
       ..._profiles,
-      UserProfile(id: id, name: clean, isKids: isKids, colorHex: colorHex),
+      UserProfile(
+        id: id,
+        name: clean,
+        isKids: effectivePolicy.isKidsTier,
+        colorHex: colorHex,
+        policy: effectivePolicy,
+      ),
     ];
     notifyListeners();
     await _persistProfiles();
@@ -412,10 +1007,19 @@ class ProfileService extends ChangeNotifier {
   Future<bool> deleteProfile(String id, {String pin = ''}) async {
     if (id == 'main' || _profiles.length <= 1) return false;
     // Evita bypass de control parental borrando el perfil infantil activo.
-    if ((isKidsMode || _activeId == id) && hasPin && !verifyPin(pin)) {
+    if ((isRestrictedProfile || _activeId == id || _lockedDeviceProfileId == id) &&
+        hasPin &&
+        !verifyPin(pin)) {
       return false;
     }
     _profiles = _profiles.where((p) => p.id != id).toList();
+    if (_lockedDeviceProfileId == id) {
+      _lockedDeviceProfileId = null;
+      try {
+        final sp = await SharedPreferences.getInstance();
+        await sp.remove(_kLockedDeviceProfileKey);
+      } catch (_) {}
+    }
     if (_activeId == id) {
       _activeId = _profiles.first.id;
       await Future.wait([
@@ -443,7 +1047,12 @@ class ProfileService extends ChangeNotifier {
   /// 3. Temas maduros → bloqueado; si no, exige género familiar/infantil
   ///    explícito (para anime sólo `infantil`/`familia`/`kodomo`).
   bool isVodAllowed(VodItem item) {
-    if (!isKidsMode) return true;
+    final tier = activePolicy.maturity;
+    if (tier == ParentalMaturityTier.adult && !isKidsMode) return true;
+    if (tier == ParentalMaturityTier.teen && !isKidsMode) {
+      // Juvenil (13+): bloquea todo contenido explícito/sexual/NSFW/TV-MA.
+      return !isExplicitAdult(item);
+    }
     return isVodAllowedForKids(item);
   }
 
@@ -504,14 +1113,16 @@ class ProfileService extends ChangeNotifier {
   /// de `WatchProgress.toVodItem()`.
   static final Map<String, bool> _hardAdultByKey = <String, bool>{};
 
-  /// Verifica si un canal en vivo es apto para el perfil activo (allowlist).
+  /// Verifica si un canal en vivo es apto para el perfil activo (allowlist en Niños,
+  /// bloqueo de canales explícitos/NSFW en Juvenil).
   bool isChannelAllowed(Channel channel) {
-    if (!isKidsMode) return true;
+    final tier = activePolicy.maturity;
+    if (tier == ParentalMaturityTier.adult && !isKidsMode) return true;
     if (channel.nsfw) return false;
     final combined = '${channel.group} ${channel.name}';
-    if (_hardAdultRe.hasMatch(combined) || _matureThemesRe.hasMatch(combined)) {
-      return false;
-    }
+    if (_hardAdultRe.hasMatch(combined)) return false;
+    if (tier == ParentalMaturityTier.teen && !isKidsMode) return true;
+    if (_matureThemesRe.hasMatch(combined)) return false;
     return _kidsSafeChannelRe.hasMatch(combined);
   }
 
@@ -538,6 +1149,10 @@ class ProfileService extends ChangeNotifier {
     _profiles = List<UserProfile>.from(_defaultProfiles);
     _activeId = 'main';
     _pinHash = '';
+    _lockedDeviceProfileId = null;
+    _usageByProfileDay.clear();
+    _failedPinAttempts = 0;
+    _pinLockedUntil = null;
     _loaded = false;
     _loadFuture = null;
     _hardAdultByKey.clear();

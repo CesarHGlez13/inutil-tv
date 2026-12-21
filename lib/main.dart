@@ -11,6 +11,7 @@ import 'screens/arcade_screen.dart';
 import 'screens/downloads_screen.dart';
 import 'screens/home_tab.dart';
 import 'screens/movies_screen.dart';
+import 'screens/parental_control_screen.dart';
 import 'screens/player_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/series_screen.dart';
@@ -49,6 +50,7 @@ import 'widgets/liquid_glass_nav_bar.dart';
 import 'widgets/inutil_onboarding_tour.dart';
 import 'widgets/inutil_support_popup.dart';
 import 'widgets/inutil_update_gate.dart';
+import 'widgets/parental_lock_overlay.dart';
 import 'widgets/private_vault_gate.dart';
 import 'widgets/profile_switcher_sheet.dart';
 import 'widgets/tv_focusable.dart';
@@ -254,11 +256,41 @@ class _MainScaffoldState extends State<MainScaffold> {
   ];
 
   Timer? _promoPopupTimer;
+  Timer? _parentalUsageTimer;
+  bool _wasBedtimeLocked = false;
   int _brandSecretTaps = 0;
   DateTime? _brandSecretLastTap;
 
+  static AppSection? _sectionForTab(int index) => switch (index) {
+        1 => AppSection.liveTv,
+        2 => AppSection.movies,
+        3 => AppSection.series,
+        4 => AppSection.anime,
+        _ => null,
+      };
+
+  List<int> _visibleTabIndices() {
+    final profiles = ProfileService.instance;
+    return [
+      for (var i = 0; i < _tabs.length; i++)
+        if (_sectionForTab(i) == null ||
+            profiles.isSectionAllowed(_sectionForTab(i)!))
+          i,
+    ];
+  }
+
+  void _onProfilePolicyChanged() {
+    if (!mounted) return;
+    final activeSec = _sectionForTab(_navIndex);
+    final blockedCurrent =
+        activeSec != null && !ProfileService.instance.isSectionAllowed(activeSec);
+    setState(() {
+      if (blockedCurrent) _navIndex = 0;
+    });
+  }
+
   void _onBrandLogoTap() {
-    if (ProfileService.instance.isKidsMode) return;
+    if (ProfileService.instance.isRestrictedProfile) return;
     final now = DateTime.now();
     if (_brandSecretLastTap == null ||
         now.difference(_brandSecretLastTap!) > const Duration(seconds: 2)) {
@@ -275,7 +307,7 @@ class _MainScaffoldState extends State<MainScaffold> {
   }
 
   void _onBrandLogoLongPress() {
-    if (ProfileService.instance.isKidsMode) return;
+    if (ProfileService.instance.isRestrictedProfile) return;
     _brandSecretTaps = 0;
     unawaited(PrivateVaultGate.open(context));
   }
@@ -283,6 +315,21 @@ class _MainScaffoldState extends State<MainScaffold> {
   @override
   void initState() {
     super.initState();
+    ProfileService.instance.addListener(_onProfilePolicyChanged);
+    _parentalUsageTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final isForeground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+      final profiles = ProfileService.instance;
+      if (isForeground && profiles.activePolicy.dailyLimitMinutes > 0) {
+        unawaited(profiles.recordForegroundSeconds(30));
+      }
+      final bedtimeNow = profiles.isBedtimeActive();
+      if (bedtimeNow != _wasBedtimeLocked) {
+        _wasBedtimeLocked = bedtimeNow;
+        if (mounted) setState(() {});
+      }
+    });
     AppSettingsService.instance.load();
     MyListService.instance.load();
     XuperService().initialize();
@@ -314,6 +361,8 @@ class _MainScaffoldState extends State<MainScaffold> {
 
   @override
   void dispose() {
+    ProfileService.instance.removeListener(_onProfilePolicyChanged);
+    _parentalUsageTimer?.cancel();
     _promoPopupTimer?.cancel();
     _liquidGlassMotionTimer?.cancel();
     _liquidGlassChromeMoving.dispose();
@@ -567,6 +616,10 @@ class _MainScaffoldState extends State<MainScaffold> {
 
   void _selectTab(int index) {
     final safe = index.clamp(0, _tabs.length - 1);
+    final section = _sectionForTab(safe);
+    if (section != null && !ProfileService.instance.isSectionAllowed(section)) {
+      return;
+    }
     if (safe == _navIndex) return;
     HapticFeedback.selectionClick();
     AppSettingsService.instance.immersiveLandscape.value = false;
@@ -580,19 +633,31 @@ class _MainScaffoldState extends State<MainScaffold> {
   }
 
   void _openSearch() {
+    if (!ProfileService.instance.isSectionAllowed(AppSection.search)) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const SearchScreen()),
     );
   }
 
   void _openDownloads() {
+    if (!ProfileService.instance.isSectionAllowed(AppSection.downloads)) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const DownloadsScreen()),
     );
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(
+  Future<void> _openSettings() async {
+    if (ProfileService.instance.requiresPinForSettings) {
+      final ok = await ParentalPinDialog.show(
+        context,
+        title: 'Ajustes protegidos',
+        subtitle: 'Ingresa el PIN parental de 4 dígitos para entrar a Ajustes.',
+        requireValidCurrentPin: true,
+      );
+      if (ok == null || !mounted) return;
+    }
+    if (!mounted) return;
+    await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const SettingsScreen()),
     );
   }
@@ -666,6 +731,8 @@ class _MainScaffoldState extends State<MainScaffold> {
             ],
           );
 
+          final parentalLocked = ProfileService.instance.isUsageLockedNow();
+
           if (isTv) {
             return PopScope(
               canPop: _navIndex == 0 && _tvRailFocused && !isImmersive,
@@ -680,19 +747,28 @@ class _MainScaffoldState extends State<MainScaffold> {
               },
               child: Scaffold(
                 backgroundColor: theme.scaffoldBackgroundColor,
-                body: SafeArea(
-                  child: Row(
-                    children: [
-                      if (!isImmersive) _buildTvSideRail(context),
-                      Expanded(
-                        child: Focus(
-                          focusNode: _tvContentContainerNode,
-                          canRequestFocus: false,
-                          child: tabsStack,
-                        ),
+                body: Stack(
+                  children: [
+                    SafeArea(
+                      child: Row(
+                        children: [
+                          if (!isImmersive) _buildTvSideRail(context),
+                          Expanded(
+                            child: Focus(
+                              focusNode: _tvContentContainerNode,
+                              canRequestFocus: false,
+                              child: tabsStack,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    if (parentalLocked)
+                      ParentalTimeLockOverlay(
+                        onOpenParentalSettings: () =>
+                            ParentalControlScreen.open(context),
+                      ),
+                  ],
                 ),
               ),
             );
@@ -712,19 +788,26 @@ class _MainScaffoldState extends State<MainScaffold> {
             child: Scaffold(
               backgroundColor: theme.scaffoldBackgroundColor,
               extendBody: true,
-              appBar: isImmersive ? null : _buildEditorialHeader(context),
+              appBar: isImmersive || parentalLocked
+                  ? null
+                  : _buildEditorialHeader(context),
               body: Stack(
                 children: [
                   NotificationListener<ScrollNotification>(
                     onNotification: _handleMobileScroll,
                     child: tabsStack,
                   ),
-                  if (!isImmersive)
+                  if (!isImmersive && !parentalLocked)
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
                       child: _buildFloatingLiquidNav(context),
+                    ),
+                  if (parentalLocked)
+                    ParentalTimeLockOverlay(
+                      onOpenParentalSettings: () =>
+                          ParentalControlScreen.open(context),
                     ),
                 ],
               ),
@@ -871,26 +954,28 @@ class _MainScaffoldState extends State<MainScaffold> {
                 ),
 
                 // Acceso rápido a Búsqueda
-                _tvRailItem(
-                  context,
-                  label: 'Buscar',
-                  glyph: InutilGlyph.search,
-                  selected: false,
-                  expanded: showLabels,
-                  accent: accent,
-                  headingColor: headingColor,
-                  subColor: subColor,
-                  onTap: _openSearch,
-                ),
-                const SizedBox(height: 2),
+                if (ProfileService.instance.isSectionAllowed(AppSection.search)) ...[
+                  _tvRailItem(
+                    context,
+                    label: 'Buscar',
+                    glyph: InutilGlyph.search,
+                    selected: false,
+                    expanded: showLabels,
+                    accent: accent,
+                    headingColor: headingColor,
+                    subColor: subColor,
+                    onTap: _openSearch,
+                  ),
+                  const SizedBox(height: 2),
+                ],
 
-                // Secciones principales (todas visibles en 1080p sin scroll oculto)
+                // Secciones principales (respeta bloqueos del Control Parental)
                 Expanded(
                   child: SingleChildScrollView(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        for (var i = 0; i < _tabs.length; i++) ...[
+                        for (final i in _visibleTabIndices()) ...[
                           _tvRailItem(
                             context,
                             label: _tabs[i].label,
@@ -911,21 +996,23 @@ class _MainScaffoldState extends State<MainScaffold> {
                           ),
                           const SizedBox(height: 2),
                         ],
-                        _tvRailItem(
-                          context,
-                          label: 'Arcade',
-                          glyph: InutilGlyph.sparkles,
-                          selected: false,
-                          expanded: showLabels,
-                          accent: accent,
-                          headingColor: headingColor,
-                          subColor: subColor,
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const ArcadeScreen(),
+                        if (ProfileService.instance
+                            .isSectionAllowed(AppSection.arcade))
+                          _tvRailItem(
+                            context,
+                            label: 'Arcade',
+                            glyph: InutilGlyph.sparkles,
+                            selected: false,
+                            expanded: showLabels,
+                            accent: accent,
+                            headingColor: headingColor,
+                            subColor: subColor,
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const ArcadeScreen(),
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -933,58 +1020,62 @@ class _MainScaffoldState extends State<MainScaffold> {
 
                 Divider(color: AppColors.dividerFor(context), height: 10),
 
-                // Descargas (en TV Box solo se muestra si ya existen descargas previas)
-                ListenableBuilder(
-                  listenable: OfflineVaultService.instance,
-                  builder: (context, _) {
-                    final vault = OfflineVaultService.instance;
-                    if (vault.items.isEmpty) {
-                      return const SizedBox.shrink();
-                    }
-                    final count = vault.activeCount > 0
-                        ? vault.activeCount
-                        : vault.completedCount;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: _tvRailItem(
-                        context,
-                        label: count > 0 ? 'Descargas ($count)' : 'Descargas',
-                        glyph: InutilGlyph.download,
-                        selected: false,
-                        expanded: showLabels,
-                        accent: accent,
-                        headingColor: headingColor,
-                        subColor: subColor,
-                        onTap: _openDownloads,
-                      ),
-                    );
-                  },
-                ),
+                // Descargas (en TV Box solo se muestra si está permitido y existen descargas)
+                if (ProfileService.instance
+                    .isSectionAllowed(AppSection.downloads))
+                  ListenableBuilder(
+                    listenable: OfflineVaultService.instance,
+                    builder: (context, _) {
+                      final vault = OfflineVaultService.instance;
+                      if (vault.items.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      final count = vault.activeCount > 0
+                          ? vault.activeCount
+                          : vault.completedCount;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: _tvRailItem(
+                          context,
+                          label: count > 0 ? 'Descargas ($count)' : 'Descargas',
+                          glyph: InutilGlyph.download,
+                          selected: false,
+                          expanded: showLabels,
+                          accent: accent,
+                          headingColor: headingColor,
+                          subColor: subColor,
+                          onTap: _openDownloads,
+                        ),
+                      );
+                    },
+                  ),
 
-                // Salas de Cine (Watch Party — unirse por código o ver sala activa)
-                ListenableBuilder(
-                  listenable: WatchPartyService.instance,
-                  builder: (context, _) {
-                    final party = WatchPartyService.instance;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: _tvRailItem(
-                        context,
-                        label: party.isInRoom
-                            ? 'Sala ${party.room!.code}'
-                            : 'Sala de Cine',
-                        glyph: InutilGlyph.movies,
-                        iconData: Icons.groups_rounded,
-                        selected: party.isInRoom,
-                        expanded: showLabels,
-                        accent: accent,
-                        headingColor: headingColor,
-                        subColor: subColor,
-                        onTap: () => WatchPartySheet.show(context),
-                      ),
-                    );
-                  },
-                ),
+                // Salas de Cine (Watch Party — solo si está permitido en el perfil)
+                if (ProfileService.instance
+                    .isSectionAllowed(AppSection.watchParty))
+                  ListenableBuilder(
+                    listenable: WatchPartyService.instance,
+                    builder: (context, _) {
+                      final party = WatchPartyService.instance;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: _tvRailItem(
+                          context,
+                          label: party.isInRoom
+                              ? 'Sala ${party.room!.code}'
+                              : 'Sala de Cine',
+                          glyph: InutilGlyph.movies,
+                          iconData: Icons.groups_rounded,
+                          selected: party.isInRoom,
+                          expanded: showLabels,
+                          accent: accent,
+                          headingColor: headingColor,
+                          subColor: subColor,
+                          onTap: () => WatchPartySheet.show(context),
+                        ),
+                      );
+                    },
+                  ),
 
                 // Perfiles y Modo Niños (PIN parental)
                 ListenableBuilder(
@@ -1228,101 +1319,107 @@ class _MainScaffoldState extends State<MainScaffold> {
                   );
                 },
               ),
-              const SizedBox(width: 5),
-              ListenableBuilder(
-                listenable: OfflineVaultService.instance,
-                builder: (context, _) {
-                  final vault = OfflineVaultService.instance;
-                  final badgeCount = vault.activeCount > 0
-                      ? vault.activeCount
-                      : vault.completedCount;
-                  final isActive = vault.activeCount > 0;
-                  return Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      _headerActionButton(
-                        context,
-                        tooltip: 'Descargas sin conexión',
-                        onTap: _openDownloads,
-                        child: InutilIcon(
-                          InutilGlyph.download,
-                          size: 18,
-                          color: isActive
-                              ? AppColors.accentFor(context)
-                              : headingColor,
+              if (ProfileService.instance
+                  .isSectionAllowed(AppSection.downloads)) ...[
+                const SizedBox(width: 5),
+                ListenableBuilder(
+                  listenable: OfflineVaultService.instance,
+                  builder: (context, _) {
+                    final vault = OfflineVaultService.instance;
+                    final badgeCount = vault.activeCount > 0
+                        ? vault.activeCount
+                        : vault.completedCount;
+                    final isActive = vault.activeCount > 0;
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        _headerActionButton(
+                          context,
+                          tooltip: 'Descargas sin conexión',
+                          onTap: _openDownloads,
+                          child: InutilIcon(
+                            InutilGlyph.download,
+                            size: 18,
+                            color: isActive
+                                ? AppColors.accentFor(context)
+                                : headingColor,
+                          ),
                         ),
-                      ),
-                      if (badgeCount > 0)
-                        Positioned(
-                          top: -2,
-                          right: -2,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4.5,
-                              vertical: 1.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isActive
-                                  ? AppColors.accentFor(context)
-                                  : const Color(0xFF18C75A),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              badgeCount > 99 ? '99+' : '$badgeCount',
-                              style: TextStyle(
+                        if (badgeCount > 0)
+                          Positioned(
+                            top: -2,
+                            right: -2,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4.5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
                                 color: isActive
-                                    ? AppColors.onAccentFor(context)
-                                    : Colors.black,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
+                                    ? AppColors.accentFor(context)
+                                    : const Color(0xFF18C75A),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                badgeCount > 99 ? '99+' : '$badgeCount',
+                                style: TextStyle(
+                                  color: isActive
+                                      ? AppColors.onAccentFor(context)
+                                      : Colors.black,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(width: 5),
-              ListenableBuilder(
-                listenable: WatchPartyService.instance,
-                builder: (context, _) {
-                  final party = WatchPartyService.instance;
-                  final active = party.isInRoom;
-                  return Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      _headerActionButton(
-                        context,
-                        tooltip: active
-                            ? 'Sala ${party.room!.code} (${party.memberCount})'
-                            : 'Salas de Cine',
-                        onTap: () => WatchPartySheet.show(context),
-                        child: Icon(
-                          Icons.groups_rounded,
-                          size: 19,
-                          color: active
-                              ? AppColors.accentFor(context)
-                              : headingColor,
-                        ),
-                      ),
-                      if (active)
-                        Positioned(
-                          top: -1,
-                          right: -1,
-                          child: Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF18C75A),
-                              shape: BoxShape.circle,
-                            ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+              if (ProfileService.instance
+                  .isSectionAllowed(AppSection.watchParty)) ...[
+                const SizedBox(width: 5),
+                ListenableBuilder(
+                  listenable: WatchPartyService.instance,
+                  builder: (context, _) {
+                    final party = WatchPartyService.instance;
+                    final active = party.isInRoom;
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        _headerActionButton(
+                          context,
+                          tooltip: active
+                              ? 'Sala ${party.room!.code} (${party.memberCount})'
+                              : 'Salas de Cine',
+                          onTap: () => WatchPartySheet.show(context),
+                          child: Icon(
+                            Icons.groups_rounded,
+                            size: 19,
+                            color: active
+                                ? AppColors.accentFor(context)
+                                : headingColor,
                           ),
                         ),
-                    ],
-                  );
-                },
-              ),
+                        if (active)
+                          Positioned(
+                            top: -1,
+                            right: -1,
+                            child: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFF18C75A),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ],
               const SizedBox(width: 5),
               ListenableBuilder(
                 listenable: ProfileService.instance,
@@ -1462,9 +1559,13 @@ class _MainScaffoldState extends State<MainScaffold> {
         ? Colors.white.withValues(alpha: transparent ? 0.12 : 0.09)
         : Colors.black.withValues(alpha: 0.08);
 
+    final visibleTabs = _visibleTabIndices();
+    final selectedOrdinal = visibleTabs.indexOf(_navIndex).clamp(0, visibleTabs.length - 1);
+    final allowSearch = ProfileService.instance.isSectionAllowed(AppSection.search);
+
     final expandedNavItems = Row(
       children: [
-        for (var i = 0; i < _tabs.length; i++)
+        for (final i in visibleTabs)
           Expanded(
             child: _navItem(
               context,
@@ -1521,12 +1622,14 @@ class _MainScaffoldState extends State<MainScaffold> {
             )
           : LiquidGlassNavSelectionLayer(
               key: const ValueKey('bottom-navigation-liquid-expanded'),
-              selectedOrdinal: _navIndex,
-              itemCount: _tabs.length,
+              selectedOrdinal: selectedOrdinal,
+              itemCount: visibleTabs.length,
               useGlassMaterial: useGlassMaterial,
               onOrdinalSelected: (ordinal) {
                 if (_liquidCollapsed) setState(() => _liquidCollapsed = false);
-                _selectTab(ordinal);
+                if (ordinal >= 0 && ordinal < visibleTabs.length) {
+                  _selectTab(visibleTabs[ordinal]);
+                }
               },
               child: expandedNavItems,
             ),
@@ -1667,79 +1770,81 @@ class _MainScaffoldState extends State<MainScaffold> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       SizedBox(
-                        width: mainWidth,
+                        width: allowSearch ? mainWidth : constraints.maxWidth,
                         child: mainSurface,
                       ),
-                      const Spacer(),
-                      const SizedBox(width: 8),
-                      SizedBox.square(
-                        dimension: liquidHeight,
-                        child: Tooltip(
-                          message: 'Buscar',
-                          child: useGlassMaterial
-                              ? ValueListenableBuilder<bool>(
-                                  valueListenable: _liquidGlassChromeMoving,
-                                  child: DecoratedBox(
+                      if (allowSearch) ...[
+                        const Spacer(),
+                        const SizedBox(width: 8),
+                        SizedBox.square(
+                          dimension: liquidHeight,
+                          child: Tooltip(
+                            message: 'Buscar',
+                            child: useGlassMaterial
+                                ? ValueListenableBuilder<bool>(
+                                    valueListenable: _liquidGlassChromeMoving,
+                                    child: DecoratedBox(
+                                      key: const ValueKey(
+                                        'bottom-navigation-search-surface',
+                                      ),
+                                      decoration: const BoxDecoration(
+                                        color: Colors.transparent,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: searchOrbContent,
+                                    ),
+                                    builder: (context, moving, inner) =>
+                                        LiquidGlassSurface(
+                                      key: const ValueKey(
+                                        'bottom-navigation-search-glass',
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        liquidHeight / 2,
+                                      ),
+                                      blurSigma:
+                                          LiquidGlassSurface.chromeBlurSigmaFor(
+                                        chromeBrightness,
+                                      ),
+                                      intensity:
+                                          LiquidGlassSurface.chromeIntensityFor(
+                                        chromeBrightness,
+                                      ),
+                                      materialOpacity:
+                                          LiquidGlassSurface.chromeOpacityFor(
+                                        chromeBrightness,
+                                      ),
+                                      backdropGroupKey:
+                                          _liquidGlassChromeBackdropKey,
+                                      backdropMotion: moving,
+                                      child: inner!,
+                                    ),
+                                  )
+                                : DecoratedBox(
                                     key: const ValueKey(
                                       'bottom-navigation-search-surface',
                                     ),
-                                    decoration: const BoxDecoration(
-                                      color: Colors.transparent,
+                                    decoration: BoxDecoration(
+                                      color: neutralDockFill,
                                       shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: neutralDockBorder,
+                                        width: 0.9,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(
+                                            alpha: isDark ? 0.45 : 0.12,
+                                          ),
+                                          blurRadius: 16,
+                                          offset: const Offset(0, 6),
+                                        ),
+                                      ],
                                     ),
                                     child: searchOrbContent,
                                   ),
-                                  builder: (context, moving, inner) =>
-                                      LiquidGlassSurface(
-                                    key: const ValueKey(
-                                      'bottom-navigation-search-glass',
-                                    ),
-                                    borderRadius: BorderRadius.circular(
-                                      liquidHeight / 2,
-                                    ),
-                                    blurSigma:
-                                        LiquidGlassSurface.chromeBlurSigmaFor(
-                                      chromeBrightness,
-                                    ),
-                                    intensity:
-                                        LiquidGlassSurface.chromeIntensityFor(
-                                      chromeBrightness,
-                                    ),
-                                    materialOpacity:
-                                        LiquidGlassSurface.chromeOpacityFor(
-                                      chromeBrightness,
-                                    ),
-                                    backdropGroupKey:
-                                        _liquidGlassChromeBackdropKey,
-                                    backdropMotion: moving,
-                                    child: inner!,
-                                  ),
-                                )
-                              : DecoratedBox(
-                                  key: const ValueKey(
-                                    'bottom-navigation-search-surface',
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: neutralDockFill,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: neutralDockBorder,
-                                      width: 0.9,
-                                    ),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withValues(
-                                          alpha: isDark ? 0.45 : 0.12,
-                                        ),
-                                        blurRadius: 16,
-                                        offset: const Offset(0, 6),
-                                      ),
-                                    ],
-                                  ),
-                                  child: searchOrbContent,
-                                ),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   );
                 },
