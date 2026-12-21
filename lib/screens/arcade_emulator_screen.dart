@@ -167,6 +167,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                 setState(() => _ready = true);
               }
             },
+            onWebResourceError: (err) {
+              debugPrint(
+                '[ArcadeWebView] resource error (${err.errorCode}): '
+                '${err.description} · url=${err.url}',
+              );
+            },
           ),
         );
 

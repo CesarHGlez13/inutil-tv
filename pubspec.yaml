@@ -43,3 +43,8 @@ flutter:
     - assets/ai_series_curated.json
     - assets/ai_microdramas.json
     - assets/ai_huangguo.json
+    - assets/emulatorjs/
+    - assets/emulatorjs/localization/
+    - assets/emulatorjs/compression/
+    - assets/emulatorjs/cores/
+    - assets/emulatorjs/cores/reports/

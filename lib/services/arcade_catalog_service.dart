@@ -208,7 +208,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       id: 'gbc',
       shortName: 'GBC',
       fullName: 'Game Boy Color',
-      ejsCore: 'gbc',
+      // EmulatorJS 4.2.3 mapea 'gb' → núcleo 'gambatte' (soporta GB y GBC).
+      // Usar 'gbc' provocaría 404 en cores/gbc-wasm.data al iniciar offline.
+      ejsCore: 'gb',
       archiveId: 'game-boy-and-game-boy-color-complete-collection',
       libretroRepo: 'Nintendo_-_Game_Boy_Color',
       extensions: ['.gbc', '.zip'],

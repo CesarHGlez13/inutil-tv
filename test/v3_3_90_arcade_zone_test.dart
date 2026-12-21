@@ -103,14 +103,40 @@ void main() {
           accentHexCss: '#38bdf8',
         );
 
-        // 1) /play devuelve HTML de EmulatorJS con puente táctil nativo y gamepad web oculto
+        // 1) /play devuelve HTML 100% offline (cero dependencias de cdn.emulatorjs.org)
         final playRes = await http.get(playUri);
         expect(playRes.statusCode, 200);
-        expect(playRes.body, contains('cdn.emulatorjs.org/stable/data/loader.js'));
+        expect(playRes.body, contains('/ejs/loader.js'));
+        expect(playRes.body, contains("window.EJS_pathtodata = 'http://127.0.0.1:"));
+        expect(playRes.body, isNot(contains('cdn.emulatorjs.org')));
+        expect(playRes.body, contains('EJS_disableDatabases = true'));
         expect(playRes.body, contains("EJS_core = 'snes'"));
         expect(playRes.body, contains('window.inutixBatch'));
         expect(playRes.body, contains('.ejs_virtualGamepad_parent'));
         expect(playRes.body, contains('gamepadconnected'));
+
+        // 1b) /ejs/ sirve assets locales reales (GET + HEAD), rechaza traversal y devuelve 404 limpio
+        server.assetLoaderOverride = (assetKey) async {
+          final f = File(assetKey);
+          return await f.exists() ? await f.readAsBytes() : null;
+        };
+        final loaderRes = await http.get(playUri.replace(path: '/ejs/loader.js'));
+        expect(loaderRes.statusCode, 200);
+        expect(loaderRes.headers['content-type'], contains('javascript'));
+        expect(loaderRes.bodyBytes.length, greaterThan(1000));
+
+        final headRes = await http.head(
+            playUri.replace(path: '/ejs/cores/snes9x-wasm.data'));
+        expect(headRes.statusCode, 200);
+        expect(headRes.bodyBytes, isEmpty);
+
+        final missingRes = await http.get(
+            playUri.replace(path: '/ejs/cores/nonexistent.data'));
+        expect(missingRes.statusCode, 404);
+
+        final traversalRes = await http.get(
+            playUri.replace(path: '/ejs/..%2Fpubspec.yaml'));
+        expect(traversalRes.statusCode, anyOf(403, 404));
 
         // 2) /rom devuelve los bytes exactos y soporta Range
         final romUri = playUri.replace(
@@ -134,6 +160,45 @@ void main() {
         await server.stop();
       } finally {
         await tmpDir.delete(recursive: true);
+      }
+    });
+
+    test('todas las 7 consolas tienen núcleo WASM, reporte JSON y base EmulatorJS empaquetados offline',
+        () {
+      const coreFileByEjsCore = {
+        'snes': 'snes9x',
+        'gba': 'mgba',
+        'n64': 'mupen64plus_next',
+        'nes': 'fceumm',
+        'segaMD': 'genesis_plus_gx',
+        'gb': 'gambatte',
+      };
+
+      for (final baseFile in [
+        'assets/emulatorjs/loader.js',
+        'assets/emulatorjs/emulator.min.js',
+        'assets/emulatorjs/emulator.min.css',
+        'assets/emulatorjs/version.json',
+        'assets/emulatorjs/localization/es-ES.json',
+        'assets/emulatorjs/compression/extractzip.js',
+        'assets/emulatorjs/compression/extract7z.js',
+      ]) {
+        expect(File(baseFile).existsSync(), isTrue, reason: 'Falta $baseFile');
+        expect(File(baseFile).lengthSync(), greaterThan(0),
+            reason: 'Vacío: $baseFile');
+      }
+
+      for (final console in ArcadeCatalogService.consoles) {
+        final coreName = coreFileByEjsCore[console.ejsCore];
+        expect(coreName, isNotNull,
+            reason: 'Consola ${console.id} usa ejsCore desconocido: ${console.ejsCore}');
+        final wasmData = File('assets/emulatorjs/cores/$coreName-wasm.data');
+        final report = File('assets/emulatorjs/cores/reports/$coreName.json');
+        expect(wasmData.existsSync(), isTrue,
+            reason: 'Falta núcleo ${wasmData.path} para ${console.id}');
+        expect(wasmData.lengthSync(), greaterThan(100000));
+        expect(report.existsSync(), isTrue,
+            reason: 'Falta reporte ${report.path} para ${console.id}');
       }
     });
   });

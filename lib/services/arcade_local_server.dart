@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'arcade_catalog_service.dart';
 
 /// Servidor HTTP local (`127.0.0.1`) que sirve:
@@ -51,7 +52,7 @@ class ArcadeLocalServer {
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
     res.headers.set('Access-Control-Allow-Origin', '*');
-    res.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.headers.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
     res.headers.set('Access-Control-Allow-Headers', '*');
 
     if (req.method == 'OPTIONS') {
@@ -104,6 +105,13 @@ class ArcadeLocalServer {
         return;
       }
 
+      // Asset local de EmulatorJS (100% offline): sirve desde el bundle
+      // Flutter (`rootBundle`) para no depender de cdn.emulatorjs.org.
+      if (path.startsWith('/ejs/')) {
+        await _serveEmulatorJsAsset(req, res, path);
+        return;
+      }
+
       res.statusCode = HttpStatus.notFound;
       await res.close();
     } catch (e) {
@@ -113,6 +121,69 @@ class ArcadeLocalServer {
         await res.close();
       } catch (_) {}
     }
+  }
+
+  static const Map<String, String> _ejsMimeTypes = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.data': 'application/octet-stream',
+    '.wasm': 'application/wasm',
+  };
+
+  /// Permite inyectar un lector de assets alternativo en pruebas unitarias
+  /// (por defecto lee desde `rootBundle` empaquetado en el APK).
+  @visibleForTesting
+  Future<Uint8List?> Function(String assetKey)? assetLoaderOverride;
+
+  Future<void> _serveEmulatorJsAsset(
+    HttpRequest req,
+    HttpResponse res,
+    String path,
+  ) async {
+    final rel = path.substring('/ejs/'.length);
+    if (rel.isEmpty ||
+        rel.contains('..') ||
+        rel.startsWith('/') ||
+        rel.contains('\\')) {
+      res.statusCode = HttpStatus.forbidden;
+      await res.close();
+      return;
+    }
+
+    final assetKey = 'assets/emulatorjs/$rel';
+    Uint8List? bytes;
+    try {
+      if (assetLoaderOverride != null) {
+        bytes = await assetLoaderOverride!(assetKey);
+      } else {
+        final byteData = await rootBundle.load(assetKey);
+        bytes = byteData.buffer
+            .asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
+      }
+    } catch (_) {
+      bytes = null;
+    }
+
+    if (bytes == null) {
+      debugPrint('[ArcadeServer] asset no encontrado: $assetKey');
+      res.statusCode = HttpStatus.notFound;
+      await res.close();
+      return;
+    }
+
+    final ext = rel.contains('.') ? rel.substring(rel.lastIndexOf('.')) : '';
+    res.statusCode = HttpStatus.ok;
+    res.headers
+      ..contentType = ContentType.parse(
+        _ejsMimeTypes[ext] ?? 'application/octet-stream',
+      )
+      ..contentLength = bytes.length
+      ..set('cache-control', 'public, max-age=604800');
+    if (req.method != 'HEAD') {
+      res.add(bytes);
+    }
+    await res.close();
   }
 
   Future<void> _serveRomFile(HttpRequest req, HttpResponse res) async {
@@ -226,16 +297,53 @@ class ArcadeLocalServer {
   <div id="game"></div>
 
   <script>
+    (function() {
+      var localBase = 'http://127.0.0.1:$_port/ejs/';
+      function remapExternalUrl(url) {
+        if (typeof url !== 'string') return url;
+        if (url.indexOf('http://127.0.0.1:$_port/') === 0) return url;
+        if (url.indexOf('version.json') !== -1) return localBase + 'version.json';
+        var idx = url.indexOf('/data/');
+        if (idx !== -1) return localBase + url.substring(idx + 6);
+        return null;
+      }
+      var origFetch = window.fetch;
+      if (origFetch) {
+        window.fetch = function(input, init) {
+          var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          if (url && url.indexOf('http') === 0 && url.indexOf('http://127.0.0.1:$_port/') !== 0) {
+            var mapped = remapExternalUrl(url);
+            if (mapped) return origFetch.call(window, mapped, init);
+            return Promise.resolve(new Response('{}', {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }));
+          }
+          return origFetch.call(window, input, init);
+        };
+      }
+      var origOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        var args = Array.prototype.slice.call(arguments);
+        if (typeof url === 'string' && url.indexOf('http') === 0 && url.indexOf('http://127.0.0.1:$_port/') !== 0) {
+          var mapped = remapExternalUrl(url);
+          if (mapped) args[1] = mapped;
+        }
+        return origOpen.apply(this, args);
+      };
+    })();
+
+    window.EJS_pathtodata = 'http://127.0.0.1:$_port/ejs/';
     window.EJS_player = '#game';
     window.EJS_core = '${_console.ejsCore}';
     window.EJS_gameName = '$safeTitle';
     window.EJS_gameUrl = '$romUrl';
-    window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
     window.EJS_language = 'es-ES';
     window.EJS_color = '$_accentHexCss';
     window.EJS_backgroundColor = '#070709';
     window.EJS_startOnLoaded = true;
-    window.EJS_disableDatabases = false;
+    window.EJS_disableDatabases = true;
+    window.EJS_netplayServer = '';
     window.EJS_AdUrl = '';
     window.EJS_VirtualGamepadSettings = [];
     window.EJS_Buttons = {
@@ -357,7 +465,7 @@ class ArcadeLocalServer {
 
     setTimeout(hideSplash, 8000);
   </script>
-  <script src="https://cdn.emulatorjs.org/stable/data/loader.js"></script>
+  <script src="http://127.0.0.1:$_port/ejs/loader.js"></script>
 </body>
 </html>
 ''';
