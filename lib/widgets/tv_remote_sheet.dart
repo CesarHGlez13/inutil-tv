@@ -713,8 +713,9 @@ class _TvRemoteSheetState extends State<TvRemoteSheet>
                 onChangeEnd: (v) {
                   final posSec = v.toInt();
                   TvRemoteService.instance.sendSeekAbsolute(posSec);
-                  Future.delayed(const Duration(seconds: 2),
-                      () => setState(() => _scrubValue = null));
+                  Future.delayed(const Duration(seconds: 2), () {
+                    if (mounted) setState(() => _scrubValue = null);
+                  });
                 },
               ),
             ),

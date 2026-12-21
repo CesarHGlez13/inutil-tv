@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'arcade_catalog_service.dart';
+import 'error_telemetry_service.dart';
 
 /// Servidor HTTP local (`127.0.0.1`) que sirve:
 /// - `/play`: contenedor HTML5 fullscreen con EmulatorJS (WASM bajo demanda),
@@ -151,22 +152,46 @@ class ArcadeLocalServer {
       return;
     }
 
-    final assetKey = 'assets/emulatorjs/$rel';
-    Uint8List? bytes;
-    try {
-      if (assetLoaderOverride != null) {
-        bytes = await assetLoaderOverride!(assetKey);
+    final primaryKey = 'assets/emulatorjs/$rel';
+    final candidates = <String>[primaryKey];
+    // Respaldo inteligente entre variantes legacy (WebGL1/default 2D) y WebGL2:
+    // EmulatorJS 4.2.3 solicita `*-legacy-wasm.data` por defecto en 2D y
+    // `*-wasm.data` en WebGL2 (p. ej. N64 o si el usuario activa WebGL2).
+    if (rel.startsWith('cores/') && rel.endsWith('-wasm.data')) {
+      if (rel.endsWith('-legacy-wasm.data')) {
+        candidates.add(
+          'assets/emulatorjs/${rel.replaceFirst('-legacy-wasm.data', '-wasm.data')}',
+        );
       } else {
-        final byteData = await rootBundle.load(assetKey);
-        bytes = byteData.buffer
-            .asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
+        candidates.add(
+          'assets/emulatorjs/${rel.replaceFirst('-wasm.data', '-legacy-wasm.data')}',
+        );
       }
-    } catch (_) {
-      bytes = null;
+    }
+
+    Uint8List? bytes;
+    for (final key in candidates) {
+      try {
+        if (assetLoaderOverride != null) {
+          bytes = await assetLoaderOverride!(key);
+        } else {
+          final byteData = await rootBundle.load(key);
+          bytes = byteData.buffer
+              .asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
+        }
+        if (bytes != null) break;
+      } catch (_) {
+        bytes = null;
+      }
     }
 
     if (bytes == null) {
-      debugPrint('[ArcadeServer] asset no encontrado: $assetKey');
+      debugPrint('[ArcadeServer] asset no encontrado: $primaryKey');
+      ErrorTelemetryService.instance.recordNonFatal(
+        'arcade_server',
+        '404 asset not found: $primaryKey',
+        context: _console.id,
+      );
       res.statusCode = HttpStatus.notFound;
       await res.close();
       return;
@@ -253,11 +278,14 @@ class ArcadeLocalServer {
       width: 100vw;
       height: 100vh;
     }
-    /* Ocultamos el gamepad virtual rígido de EmulatorJS para usar el
-       controlador nativo Pro multi-touch de Flutter sin superposiciones. */
+    /* Ocultamos el gamepad virtual y la barra/engranaje web de EmulatorJS para
+       usar el controlador nativo Pro multi-touch y el HUD de Flutter sin
+       superposiciones. */
     .ejs_virtualGamepad_parent,
     .ejs_virtualGamepad_open,
-    .ejs_menu_bar_hidden {
+    .ejs_menu_bar,
+    .ejs_menu_bar_hidden,
+    .ejs_menu_button {
       display: none !important;
       pointer-events: none !important;
       opacity: 0 !important;

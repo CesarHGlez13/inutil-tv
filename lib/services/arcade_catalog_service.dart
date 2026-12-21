@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'profile_service.dart';
 
 /// Consola retro soportada por Inutix Arcade (EmulatorJS + Archive.org).
 class ArcadeConsole {
@@ -1132,11 +1133,27 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   /// Devuelve juegos relacionados (primero misma saga/franquicia, luego misma
   /// consola y género) para el carrusel «Títulos similares» de la ficha Arcade.
+  static final RegExp _kidsBlockedGamePattern = RegExp(
+    r'\b(mortal\s*kombat|doom|resident\s*evil|conker|grand\s*theft\s*auto|gta|'
+    r'duke\s*nukem|splatterhouse|silent\s*hill|killer\s*instinct|castlevania|'
+    r'carmageddon|postal|manhunt|strip|sexy|hentai|adult|erotic|playboy|'
+    r'casino|poker|blackjack|roulette|slots|mahjong\s*strip|xxx|18\+)\b',
+    caseSensitive: false,
+  );
+
+  /// Filtra títulos violentos (+17/M), de apuestas o adultos del catálogo
+  /// masivo de Archive.org cuando el Perfil Niños está activo.
+  static bool isAllowedForKids(ArcadeGame game) {
+    final text = '${game.title} ${game.fileName} ${game.genre}';
+    return !_kidsBlockedGamePattern.hasMatch(text);
+  }
+
   List<ArcadeGame> findSimilarGames(ArcadeGame game, {int limit = 10}) {
+    final isKids = ProfileService.instance.isKidsMode;
     final pool = <ArcadeGame>[
       ...featuredClassics,
       ...cachedGamesForConsole(game.consoleId),
-    ];
+    ].where((g) => !isKids || isAllowedForKids(g));
     final stopWords = <String>{
       'the',
       'super',

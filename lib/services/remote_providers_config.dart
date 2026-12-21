@@ -36,7 +36,7 @@ class RemoteProvidersConfig {
   ];
 
   static const List<String> defaultPelisflixMirrors = [
-    'https://pelisflix1.gold',
+    'https://pelisflix1.golf',
     'https://pelisflix1.guru',
     'https://pelisflix.bio',
   ];

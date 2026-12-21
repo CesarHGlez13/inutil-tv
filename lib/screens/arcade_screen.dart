@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
+import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
@@ -197,16 +198,19 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   List<ArcadeGame> _railGamesForConsoles(List<String> consoleIds,
       {int limit = 12}) {
+    final isKids = ProfileService.instance.isKidsMode;
     final seen = <String>{};
     final out = <ArcadeGame>[];
     for (final g in ArcadeCatalogService.featuredClassics) {
       if (!consoleIds.contains(g.consoleId)) continue;
+      if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
       final key = '${g.consoleId}|${g.title.toLowerCase()}';
       if (seen.add(key)) out.add(g);
       if (out.length >= limit) return out;
     }
     for (final cid in consoleIds) {
       for (final g in _service.cachedGamesForConsole(cid)) {
+        if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
         final key = '${g.consoleId}|${g.title.toLowerCase()}';
         if (seen.add(key)) out.add(g);
         if (out.length >= limit) return out;
@@ -216,6 +220,10 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 
   bool _matchesConsoleAndQuery(ArcadeGame g) {
+    if (ProfileService.instance.isKidsMode &&
+        !ArcadeCatalogService.isAllowedForKids(g)) {
+      return false;
+    }
     if (_selectedConsole != 'all' && g.consoleId != _selectedConsole) {
       return false;
     }

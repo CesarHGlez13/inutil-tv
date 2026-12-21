@@ -82,7 +82,9 @@ void main() {
         'gb': 'gambatte',
       };
       final coreName = coreMap[console.ejsCore]!;
-      expect(File('assets/emulatorjs/cores/$coreName-wasm.data').existsSync(),
+      expect(
+          File('assets/emulatorjs/cores/$coreName-legacy-wasm.data')
+              .existsSync(),
           isTrue);
 
       final dispatched = <List<List<int>>>[];

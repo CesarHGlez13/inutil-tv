@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/artwork_cache_service.dart';
 import '../services/offline_vault_service.dart';
+import '../services/profile_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
@@ -150,12 +151,23 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final subColor = AppColors.contentSubtitleFor(context);
 
     return ListenableBuilder(
-      listenable: _vault,
+      listenable: Listenable.merge([_vault, ProfileService.instance]),
       builder: (context, _) {
-        final activeItems = _vault.activeOrQueuedItems;
-        final groupedSeries = _vault.groupedCompletedSeries();
-        final completedMovies =
-            _vault.completedItems.where((i) => !i.isSeries).toList();
+        final profiles = ProfileService.instance;
+        final isKids = profiles.isKidsMode;
+        bool allowed(OfflineDownloadItem i) =>
+            !isKids || profiles.isVodAllowed(i.toVodItem());
+
+        final activeItems = _vault.activeOrQueuedItems.where(allowed).toList();
+        final rawGroupedSeries = _vault.groupedCompletedSeries();
+        final groupedSeries = <String, List<OfflineDownloadItem>>{};
+        for (final entry in rawGroupedSeries.entries) {
+          final filtered = entry.value.where(allowed).toList();
+          if (filtered.isNotEmpty) groupedSeries[entry.key] = filtered;
+        }
+        final completedMovies = _vault.completedItems
+            .where((i) => !i.isSeries && allowed(i))
+            .toList();
         final hasAnything = activeItems.isNotEmpty ||
             groupedSeries.isNotEmpty ||
             completedMovies.isNotEmpty;
@@ -169,7 +181,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               style: appTabTitleStyle(context).copyWith(fontSize: 21),
             ),
             actions: [
-              if (_vault.items.isNotEmpty)
+              if (!isKids && _vault.items.isNotEmpty)
                 IconButton(
                   tooltip: 'Eliminar descargas',
                   onPressed: _confirmClearAll,

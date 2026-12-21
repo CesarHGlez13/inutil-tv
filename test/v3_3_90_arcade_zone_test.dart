@@ -126,9 +126,14 @@ void main() {
         expect(loaderRes.bodyBytes.length, greaterThan(1000));
 
         final headRes = await http.head(
-            playUri.replace(path: '/ejs/cores/snes9x-wasm.data'));
+            playUri.replace(path: '/ejs/cores/snes9x-legacy-wasm.data'));
         expect(headRes.statusCode, 200);
         expect(headRes.bodyBytes, isEmpty);
+
+        // Respaldo inteligente WebGL2 -> legacy si EmulatorJS pide snes9x-wasm.data
+        final fallbackRes = await http.head(
+            playUri.replace(path: '/ejs/cores/snes9x-wasm.data'));
+        expect(fallbackRes.statusCode, 200);
 
         final missingRes = await http.get(
             playUri.replace(path: '/ejs/cores/nonexistent.data'));
@@ -192,14 +197,56 @@ void main() {
         final coreName = coreFileByEjsCore[console.ejsCore];
         expect(coreName, isNotNull,
             reason: 'Consola ${console.id} usa ejsCore desconocido: ${console.ejsCore}');
-        final wasmData = File('assets/emulatorjs/cores/$coreName-wasm.data');
+        final legacyWasm =
+            File('assets/emulatorjs/cores/$coreName-legacy-wasm.data');
         final report = File('assets/emulatorjs/cores/reports/$coreName.json');
-        expect(wasmData.existsSync(), isTrue,
-            reason: 'Falta núcleo ${wasmData.path} para ${console.id}');
-        expect(wasmData.lengthSync(), greaterThan(100000));
+        expect(legacyWasm.existsSync(), isTrue,
+            reason: 'Falta núcleo legacy ${legacyWasm.path} para ${console.id}');
+        expect(legacyWasm.lengthSync(), greaterThan(100000));
         expect(report.existsSync(), isTrue,
             reason: 'Falta reporte ${report.path} para ${console.id}');
       }
+
+      // N64 (defaultWebGL2: true) también incluye variante WebGL2 dedicada
+      final n64Webgl2 =
+          File('assets/emulatorjs/cores/mupen64plus_next-wasm.data');
+      expect(n64Webgl2.existsSync(), isTrue);
+      expect(n64Webgl2.lengthSync(), greaterThan(100000));
+    });
+
+    test('isAllowedForKids filtra juegos +17/adultos y conserva clásicos familiares',
+        () {
+      const mario = ArcadeGame(
+        id: 'smw',
+        title: 'Super Mario World',
+        consoleId: 'snes',
+        fileName: 'Super Mario World (USA).zip',
+        archiveId: 'No-Intro_Super_Nintendo_SNES',
+        sizeBytes: 345000,
+        boxartUrl: '',
+      );
+      const mk = ArcadeGame(
+        id: 'mk2',
+        title: 'Mortal Kombat II',
+        consoleId: 'snes',
+        fileName: 'Mortal Kombat II (USA).zip',
+        archiveId: 'No-Intro_Super_Nintendo_SNES',
+        sizeBytes: 1500000,
+        boxartUrl: '',
+      );
+      const doom = ArcadeGame(
+        id: 'doom',
+        title: 'Doom',
+        consoleId: 'snes',
+        fileName: 'Doom (USA).zip',
+        archiveId: 'No-Intro_Super_Nintendo_SNES',
+        sizeBytes: 1200000,
+        boxartUrl: '',
+      );
+
+      expect(ArcadeCatalogService.isAllowedForKids(mario), isTrue);
+      expect(ArcadeCatalogService.isAllowedForKids(mk), isFalse);
+      expect(ArcadeCatalogService.isAllowedForKids(doom), isFalse);
     });
   });
 }
