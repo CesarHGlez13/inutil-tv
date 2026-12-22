@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.91';
+  static const String appVersion = '3.3.92';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,11 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Inutix Arcade renovado con 11 consolas y +22,000 juegos: ahora incluye PSP, Maquinitas (Neo Geo y Capcom) y Nintendo DS junto a PS1, N64, SNES, GBA, NES, Sega Genesis y Game Boy, con carátulas HD y juego 100% sin internet',
+    'Más de 1,300 juegos en Español con filtro dedicado: nueva pestaña Español y etiqueta ESP en Arcade; ahora los juegos multi-idioma y clásicos destacados inician automáticamente en español',
+    'Personalización total de controles y pantalla: mueve los botones libremente donde quieras en pantalla, elige diseños rápidos (Estándar, Compacto, Dedos grandes o Modo Zurdo), ajusta tamaño, opacidad, zona muerta, vibración, botón TURBO de disparo rápido, combo A+B, relación de pantalla y 3 ranuras de guardado',
+    'Multijugador en línea mucho más fluido y sin congelamientos: partidas a 60 FPS constantes incluso combinando Wi-Fi y datos móviles, reconexión automática al cambiar de red o salir de la app y vista horizontal optimizada',
+    'Fluidez superior en todos los equipos y Android TV: 60 FPS en celulares Snapdragon y MediaTek (gama baja, media y alta), TV Box y Android TV, con soporte para hasta 4 mandos Bluetooth o USB simultáneos y control remoto de TV',
     'Nuevo Inutix Arcade con PlayStation 1 (PS1) y +20,000 juegos 100% offline: juega clásicos de PlayStation 1, SNES, N64, GBA, NES, Sega Genesis, Game Boy Color y Game Boy con carátulas HD, descarga en un toque sin internet, control DualShock táctil Pro (L1/L2/R1/R2 y △○×□), mando Bluetooth/USB y guardado de partidas al instante',
     'Control Parental Pro para toda la familia: elige la clasificación de edad por perfil, bloquea secciones específicas (TV en Vivo, Búsqueda, Descargas o Arcade), fija límite de tiempo diario y horario de descanso, bloquea el perfil infantil al iniciar y protege todo con PIN reforzado',
     'Buscador Inteligente, pestaña Reparto y filmografía completa: busca directamente por actor o director y, al tocar cualquier integrante del reparto, descubre todas sus películas y series con carga infinita, filtro por género y traducción automática entre títulos en español e inglés',

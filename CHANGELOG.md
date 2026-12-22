@@ -1,5 +1,12 @@
 # Changelog — Inutix TV
 
+## 3.3.92 — 2026-12-21
+- **Inutix Arcade renovado con 11 consolas y +22,000 juegos:** ahora incluye PSP, Maquinitas (Neo Geo y Capcom) y Nintendo DS junto a PS1, N64, SNES, GBA, NES, Sega Genesis y Game Boy, con carátulas HD y juego 100% sin internet.
+- **Más de 1,300 juegos en Español con filtro dedicado:** nueva pestaña Español y etiqueta ESP en el catálogo de Arcade; ahora los juegos multi-idioma y clásicos destacados inician automáticamente en español.
+- **Personalización total de controles y pantalla:** mueve los botones libremente donde quieras en pantalla, elige diseños rápidos (Estándar, Compacto, Dedos grandes o Modo Zurdo), ajusta tamaño independiente del D-Pad y botones, transparencia, zona muerta, vibración graduada, botón TURBO de disparo rápido, botón combo A+B, relación de pantalla y 3 ranuras de guardado por juego.
+- **Multijugador en línea mucho más fluido y sin congelamientos:** partidas a 60 FPS constantes incluso combinando Wi-Fi y datos móviles, reconexión automática si cambias de red o sales momentáneamente de la app, y vista horizontal optimizada.
+- **Fluidez superior en todos los equipos y Android TV:** arranque instantáneo a 60 FPS en celulares Snapdragon y MediaTek (gama baja, media y alta), TV Box y Android TV, con soporte nativo para hasta 4 mandos Bluetooth o USB simultáneos y control remoto de TV.
+
 ## 3.3.91 — 2026-12-21
 - **Multijugador Arcade unificado (1–4 jugadores, En Línea + Wi-Fi Local):** botón único `👥` en el header de Arcade; al crear sala genera código de 6 letras en línea (o pasa solo a Wi-Fi Local si no hay internet); al unirse ofrece escáner QR nativo, código de sala y salas locales detectadas al instante.
 - **+38,161 carátulas HD oficiales Libretro en Arcade:** índice local de 8 consolas (SNES, PS1, GBA, N64, NES, Genesis, GBC, GB) con resolución inteligente de región/acentos y respaldo automático a Title Screen / miniatura oficial.
