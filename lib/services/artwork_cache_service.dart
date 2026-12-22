@@ -55,7 +55,7 @@ class ArtworkCacheService {
   static const int _maxDiskBytes = 100 * 1024 * 1024; // 100 MiB
   static const int _maxDiskFiles = 1200;
   static const int _maxSingleImageBytes = 8 * 1024 * 1024; // 8 MiB guard
-  static const Duration _negativeTtl = Duration(seconds: 90);
+  static const Duration _negativeTtl = Duration(seconds: 25);
   static const Duration _pruneCooldown = Duration(minutes: 2);
 
   @visibleForTesting
@@ -87,10 +87,10 @@ class ArtworkCacheService {
     final existing = _httpClient;
     if (existing != null) return existing;
     final maxConns = NetworkConfigService.instance.isCellular
-        ? 2
-        : (TvModeService.instance.isTv ? 3 : 4);
+        ? 3
+        : (TvModeService.instance.isTv ? 6 : 8);
     final c = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
+      ..connectionTimeout = const Duration(seconds: 8)
       ..idleTimeout = const Duration(seconds: 15)
       ..maxConnectionsPerHost = maxConns
       ..autoUncompress = true;

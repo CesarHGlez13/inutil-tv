@@ -71,14 +71,23 @@ class ArcadeBoxartCanvas extends StatelessWidget {
   Widget _buildArtwork(BuildContext context) {
     final fallback = _buildTypographicFallback();
     final idx = ArcadeBoxartIndex.instance;
-    final boxartUrl = idx.resolveBoxartUrl(game);
-    final backdropUrl = idx.resolveBackdropUrl(game);
-    final titleUrl = idx.resolveTitleScreenUrl(game);
+    // Espera ~20 ms a que el índice local comprimido cargue antes de disparar
+    // peticiones de red con nombres sin resolver que generarían 404 innecesarios.
+    if (!idx.isLoaded) {
+      return fallback;
+    }
+    final boxartUrl = idx.resolveVerifiedBoxartUrl(game);
+    final backdropUrl = boxartUrl.isNotEmpty
+        ? boxartUrl.replaceFirst('/Named_Boxarts/', '/Named_Snaps/')
+        : '';
+    final titleUrl = boxartUrl.isNotEmpty
+        ? boxartUrl.replaceFirst('/Named_Boxarts/', '/Named_Titles/')
+        : '';
     final archiveThumb = ArcadeBoxartIndex.archiveFallbackThumbUrl(game);
 
     if (boxartUrl.isEmpty) {
       return _buildFallbackChain(
-        titleUrl,
+        '',
         archiveThumb,
         fallback,
         BoxFit.cover,

@@ -344,8 +344,11 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   /// Limpia un nombre No-Intro/GoodTools para mostrarlo impecable en la UI.
   static String cleanDisplayTitle(String rawFileName) {
-    var s = rawFileName.replaceAll(
-      RegExp(r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin)$',
+    final baseName =
+        rawFileName.contains('/') ? rawFileName.split('/').last : rawFileName;
+    var s = baseName.replaceAll(
+      RegExp(
+          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|iso|cso|pbp|cue|img)$',
           caseSensitive: false),
       '',
     );
@@ -1492,9 +1495,10 @@ class ArcadeCatalogService extends ChangeNotifier {
     notifyListeners();
 
     try {
+      await ArcadeBoxartIndex.instance.ensureLoaded();
       final console = consoleById(consoleId);
       final cacheFile =
-          File(p.join(_baseDir!.path, 'index', '${console.id}.json'));
+          File(p.join(_baseDir!.path, 'index', '${console.id}_v2.json'));
 
       // 1) Índice en disco (válido 7 días -> carga en <30ms)
       if (!forceRefresh && await cacheFile.exists()) {
@@ -1584,19 +1588,55 @@ class ArcadeCatalogService extends ChangeNotifier {
       caseSensitive: false,
     );
 
+    const arcadeBiosZips = <String>{
+      'neogeo.zip',
+      'qsound.zip',
+      'pgm.zip',
+      'skns.zip',
+      'ym2608.zip',
+      'cpzn1.zip',
+      'cpzn2.zip',
+      'decocass.zip',
+      'isgsm.zip',
+      'megaplay.zip',
+      'megatech.zip',
+      'nss.zip',
+      'playch10.zip',
+      'stvbios.zip',
+      'taitofx1.zip',
+      'tps.zip',
+    };
+    final maxAllowedBytes =
+        console.id == 'psp' ? 2048 * 1024 * 1024 : 256 * 1024 * 1024;
+
     final bestByTitle = <String, (int, ArcadeGame)>{};
     for (final raw in files) {
       if (raw is! Map) continue;
       final name = (raw['name'] ?? '').toString().trim();
-      if (name.isEmpty || name.contains('/')) continue;
+      if (name.isEmpty) continue;
+      final isArcade = console.id == 'arcade';
+      if (name.contains('/') && !isArcade) continue;
       final lower = name.toLowerCase();
       if (!console.extensions.any((ext) => lower.endsWith(ext))) continue;
       if (badRe.hasMatch(name)) continue;
 
-      final size = int.tryParse((raw['size'] ?? '0').toString()) ?? 0;
-      if (size < 4096 || size > 128 * 1024 * 1024) continue;
+      final baseLower = name.contains('/') ? lower.split('/').last : lower;
+      if (isArcade && arcadeBiosZips.contains(baseLower)) continue;
 
-      final cleanTitle = cleanDisplayTitle(name);
+      final size = int.tryParse((raw['size'] ?? '0').toString()) ?? 0;
+      if (size < 4096 || size > maxAllowedBytes) continue;
+
+      String? arcadeExactBoxart;
+      String cleanTitle;
+      if (isArcade) {
+        arcadeExactBoxart =
+            ArcadeBoxartIndex.instance.resolveArcadeRomExact(name);
+        cleanTitle =
+            ArcadeBoxartIndex.instance.resolveArcadeDisplayTitle(name) ??
+                cleanDisplayTitle(name);
+      } else {
+        cleanTitle = cleanDisplayTitle(name);
+      }
       if (cleanTitle.length < 2) continue;
 
       // Prioridad regional: World/USA > Europe > Spain > otros > Japan
@@ -1633,7 +1673,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           sizeBytes: size,
           genre: inferredGenre,
           region: extractRegion(name),
-          boxartUrl: buildLibretroBoxartUrl(console.libretroRepo, name),
+          boxartUrl: buildLibretroBoxartUrl(
+            console.libretroRepo,
+            arcadeExactBoxart ?? name,
+          ),
           maxPlayers: inferredPlayers,
           multiplayerNote: inferMultiplayerNote(
             console.id,

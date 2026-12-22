@@ -95,6 +95,40 @@ void main() {
           contains('Mortal Kombat II'),
         );
 
+        // Maquinitas Arcade: nombres cortos FBNeo/MAME -> carátula y título oficiales
+        expect(
+          idx.resolveExactName(
+            'arcade',
+            fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps1/dino.zip',
+          ),
+          contains('Cadillacs and Dinosaurs'),
+        );
+        expect(
+          idx.resolveArcadeDisplayTitle(
+            'fbneo_1_0_0_3_Parent/Parent games/cps1/captcomm.zip',
+          ),
+          'Captain Commando',
+        );
+
+        // Nintendo DS: extensión .nds limpiada y carátula exacta
+        expect(
+          idx.resolveExactName(
+            'nds',
+            fileName: 'Mario vs. Donkey Kong 2 - March of the Minis (USA).nds',
+          ),
+          isNotNull,
+        );
+
+        // PS1: subtítulo largo y prefijo corto
+        expect(
+          idx.resolveExactName(
+            'ps1',
+            fileName: 'playstationdisc.chd',
+            title: 'Pac-Man World',
+          ),
+          contains('Pac-Man World'),
+        );
+
         // Fallback de miniatura Archive.org para PS1
         final ps1Fallback = ArcadeBoxartIndex.archiveFallbackThumbUrl(
           const ArcadeGame(

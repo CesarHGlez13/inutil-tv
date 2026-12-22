@@ -131,7 +131,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _selectedConsole = consoleId;
-      if (consoleId == 'all' && _selectedGenre == 'Multijugador') {
+      if (_selectedGenre == 'Multijugador') {
         _selectedGenre = 'Todos';
       }
       _visibleLimit = 60;
@@ -155,7 +155,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       _selectedGenre = 'Multijugador';
       _visibleLimit = 60;
     });
-    for (final cid in const ['n64', 'ps1', 'snes', 'md', 'nes']) {
+    for (final cid in const ['arcade', 'n64', 'ps1', 'snes', 'md', 'nes']) {
       unawaited(_service.loadConsoleCatalog(cid));
     }
     if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {

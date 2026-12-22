@@ -27,6 +27,7 @@ class ArcadeBoxartIndex extends ChangeNotifier {
   final Map<String, Set<String>> _exact = {};
   final Map<String, Map<String, String>> _byNorm = {};
   final Map<String, Map<String, String>> _byLoose = {};
+  final Map<String, String> _arcadeRoms = {};
 
   bool get isLoaded => _loaded;
 
@@ -74,9 +75,22 @@ class ArcadeBoxartIndex extends ChangeNotifier {
     _exact.clear();
     _byNorm.clear();
     _byLoose.clear();
+    _arcadeRoms.clear();
+
+    final rawArcadeRoms = rawMap['_arcade_roms'];
+    if (rawArcadeRoms is Map) {
+      for (final e in rawArcadeRoms.entries) {
+        final k = e.key.toString().toLowerCase().trim();
+        final v = e.value?.toString().trim() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) {
+          _arcadeRoms[k] = v;
+        }
+      }
+    }
 
     for (final entry in rawMap.entries) {
       final cid = entry.key;
+      if (cid.startsWith('_')) continue;
       final list = entry.value;
       if (list is! List) continue;
 
@@ -112,6 +126,30 @@ class ArcadeBoxartIndex extends ChangeNotifier {
     }
   }
 
+  /// Devuelve el nombre exacto de carátula Libretro para una ROM corta de
+  /// Maquinitas Arcade (`kof98.zip`, `fbneo.../dino.zip` -> `Cadillacs and Dinosaurs...`).
+  String? resolveArcadeRomExact(String rawFileName) {
+    if (!_loaded || rawFileName.isEmpty) return null;
+    final base = rawFileName.contains('/')
+        ? rawFileName.split('/').last
+        : rawFileName;
+    final short = _stripRomExt(base).toLowerCase().trim();
+    if (short.isEmpty) return null;
+    return _arcadeRoms[short];
+  }
+
+  /// Devuelve el título legible de una ROM corta de Maquinitas Arcade si existe
+  /// en el índice oficial FBNeo.
+  String? resolveArcadeDisplayTitle(String rawFileName) {
+    final exact = resolveArcadeRomExact(rawFileName);
+    if (exact == null || exact.isEmpty) return null;
+    return exact
+        .replaceAll(RegExp(r'\s*\([^)]*\)'), '')
+        .replaceAll('_', ':')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   /// Devuelve el nombre exacto de archivo PNG (sin `.png`) en `Named_Boxarts`
   /// para el juego indicado, o `null` si no existe coincidencia en el índice.
   String? resolveExactName(
@@ -125,6 +163,12 @@ class ArcadeBoxartIndex extends ChangeNotifier {
     final normMap = _byNorm[consoleId];
     final looseMap = _byLoose[consoleId];
     if (exactSet == null || normMap == null || looseMap == null) return null;
+
+    // 0. Para Maquinitas Arcade (FBNeo/MAME), resuelve por nombre corto de ROM (`kof98`, `dino`, etc.)
+    if (consoleId == 'arcade' && fileName != null && fileName.isNotEmpty) {
+      final byRom = resolveArcadeRomExact(fileName);
+      if (byRom != null && exactSet.contains(byRom)) return byRom;
+    }
 
     // 1. Si la URL existente ya apunta a un PNG real en el repo, úsalo en O(1)
     if (existingBoxartUrl != null &&
@@ -151,7 +195,9 @@ class ArcadeBoxartIndex extends ChangeNotifier {
     if (fileName != null &&
         fileName.isNotEmpty &&
         fileName.toLowerCase() != 'playstationdisc.chd') {
-      final base = _stripRomExt(fileName);
+      final rawBase =
+          fileName.contains('/') ? fileName.split('/').last : fileName;
+      final base = _stripRomExt(rawBase);
       if (exactSet.contains(base)) return base;
       final nk = normalizeStrict(base);
       if (normMap.containsKey(nk)) return normMap[nk];
@@ -165,6 +211,29 @@ class ArcadeBoxartIndex extends ChangeNotifier {
       if (normMap.containsKey(nk)) return normMap[nk];
       final lk = normalizeLoose(title);
       if (looseMap.containsKey(lk)) return looseMap[lk];
+
+      // 4. Fallback sin subtítulo final (ej. "Marvel vs. Capcom - Clash of the Super Heroes - EX Edition")
+      final dashIdx = title.lastIndexOf(' - ');
+      if (dashIdx > 6) {
+        final head = title.substring(0, dashIdx).trim();
+        final hnk = normalizeStrict(head);
+        if (normMap.containsKey(hnk)) return normMap[hnk];
+        final hlk = normalizeLoose(head);
+        if (looseMap.containsKey(hlk)) return looseMap[hlk];
+      }
+
+      // 5. Fallback por prefijo más corto cuando el título es suficientemente específico
+      if (lk.length >= 8) {
+        String? bestMatch;
+        int bestLen = 1 << 30;
+        for (final e in looseMap.entries) {
+          if (e.key.startsWith(lk) && e.key.length < bestLen) {
+            bestLen = e.key.length;
+            bestMatch = e.value;
+          }
+        }
+        if (bestMatch != null) return bestMatch;
+      }
     }
 
     return null;
@@ -179,6 +248,22 @@ class ArcadeBoxartIndex extends ChangeNotifier {
       title: game.title,
     );
     if (exact == null) return game.boxartUrl;
+    final repo = ArcadeCatalogService.consoleById(game.consoleId).libretroRepo;
+    return 'https://raw.githubusercontent.com/libretro-thumbnails/'
+        '$repo/master/Named_Boxarts/${Uri.encodeComponent(exact)}.png';
+  }
+
+  /// Igual que [resolveBoxartUrl], pero cuando el índice local ya cargó y el
+  /// juego no existe en Libretro devuelve `''` para evitar peticiones 404 inútiles.
+  String resolveVerifiedBoxartUrl(ArcadeGame game) {
+    if (!_loaded) return '';
+    final exact = resolveExactName(
+      game.consoleId,
+      existingBoxartUrl: game.boxartUrl,
+      fileName: game.fileName,
+      title: game.title,
+    );
+    if (exact == null) return '';
     final repo = ArcadeCatalogService.consoleById(game.consoleId).libretroRepo;
     return 'https://raw.githubusercontent.com/libretro-thumbnails/'
         '$repo/master/Named_Boxarts/${Uri.encodeComponent(exact)}.png';
@@ -210,7 +295,7 @@ class ArcadeBoxartIndex extends ChangeNotifier {
 
   static String _stripRomExt(String raw) => raw.replaceAll(
         RegExp(
-          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso)$',
+          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|nds|cso|cue|img)$',
           caseSensitive: false,
         ),
         '',
