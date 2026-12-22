@@ -24,6 +24,7 @@
     <application
         android:label="Inutix TV"
         android:usesCleartextTraffic="true"
+        android:allowNativeHeapPointerTagging="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"

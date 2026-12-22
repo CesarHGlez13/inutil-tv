@@ -488,9 +488,12 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         TvFocusable(
                           borderRadius: BorderRadius.circular(18),
                           onTap: () => setState(() {
-                            _selectedGenre = _selectedGenre == 'Descargados'
-                                ? 'Todos'
-                                : 'Descargados';
+                            if (_selectedGenre == 'Descargados') {
+                              _selectedGenre = 'Todos';
+                            } else {
+                              _selectedConsole = 'all';
+                              _selectedGenre = 'Descargados';
+                            }
                           }),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
