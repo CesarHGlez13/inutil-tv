@@ -114,8 +114,13 @@ void RollbackEngine::start(int localSlot,
         lastConfirmedMask_[p] = 0;
         lastRemoteRecvMs_[p] = now;
         lastRemoteTs_[p] = 0;
+        remoteReportedLag_[p] = 0;
+        remoteHasLag_[p] = false;
         slotStalled_[p] = false;
     }
+    lastRelativeAdvantage_ = 0;
+    lastSentLocalMask_ = 0;
+    lastRelaySentFrame_ = -100;
     for (int i = 0; i < kInputHistorySize; ++i) {
         history_[i] = FrameInputs{};
     }
@@ -197,12 +202,76 @@ bool RollbackEngine::bindUdpSocket(int localPort, const std::string& peerHost, i
     if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0) {
         udpBoundPort_ = ntohs(addr.sin_port);
     }
-    udpFd_ = fd;
-    peerHost_ = peerHost;
-    peerPort_ = peerPort;
-    udpDirect_ = false;
-    lastUdpRecvMs_ = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        udpFd_ = fd;
+        peerHost_ = peerHost;
+        peerPort_ = peerPort;
+        peerLocalHost_.clear();
+        peerLocalPort_ = 0;
+        learnedPeerHost_.clear();
+        learnedPeerPort_ = 0;
+        discoveredPubHost_.clear();
+        discoveredPubPort_ = 0;
+        udpDirect_ = false;
+        lastUdpRecvMs_ = 0;
+        lastStunProbeMs_ = 0;
+        lastPunchMs_ = 0;
+    }
+    sendStunProbes();
     return true;
+}
+
+void RollbackEngine::setUdpPeers(const std::string& publicHost, int publicPort,
+                                 const std::string& localHost, int localPort) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!publicHost.empty() && publicPort > 0) {
+        peerHost_ = publicHost;
+        peerPort_ = publicPort;
+    }
+    if (!localHost.empty() && localPort > 0) {
+        peerLocalHost_ = localHost;
+        peerLocalPort_ = localPort;
+    }
+    lastPunchMs_ = 0; // disparar UDP hole-punching de inmediato
+}
+
+std::string RollbackEngine::discoveredPublicEndpoint() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (discoveredPubHost_.empty() || discoveredPubPort_ <= 0) return "";
+    return discoveredPubHost_ + ":" + std::to_string(discoveredPubPort_);
+}
+
+void RollbackEngine::sendStunProbes() {
+    int fd = -1;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        fd = udpFd_;
+        lastStunProbeMs_ = nowMs();
+    }
+    if (fd < 0) return;
+
+    // Paquete RFC 5389 STUN Binding Request (20 bytes exactos)
+    static const uint8_t kStunReq[20] = {
+        0x00, 0x01, // Binding Request
+        0x00, 0x00, // Message Length = 0
+        0x21, 0x12, 0xA4, 0x42, // Magic Cookie
+        0x49, 0x58, 0x47, 0x47, 0x50, 0x4F, 0x32, 0x30, 0x32, 0x36, 0x00, 0x01
+    };
+    struct StunServer { const char* ip; uint16_t port; };
+    static const StunServer kServers[] = {
+        {"74.125.250.129", 19302}, // stun.l.google.com
+        {"162.159.207.0",   3478}, // stun.cloudflare.com
+    };
+    for (const auto& srv : kServers) {
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(srv.port);
+        if (::inet_pton(AF_INET, srv.ip, &dst.sin_addr) == 1) {
+            ::sendto(fd, kStunReq, sizeof(kStunReq), 0,
+                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+        }
+    }
 }
 
 void RollbackEngine::closeUdpSocket() {
@@ -212,23 +281,126 @@ void RollbackEngine::closeUdpSocket() {
     }
     udpBoundPort_ = 0;
     udpDirect_ = false;
+    discoveredPubHost_.clear();
+    discoveredPubPort_ = 0;
+    learnedPeerHost_.clear();
+    learnedPeerPort_ = 0;
+}
+
+static bool parseStunMappedAddress(const uint8_t* buf, size_t len,
+                                   std::string& outIp, int& outPort) {
+    // RFC 5389 Binding Success Response = 0x0101 + magic cookie 0x2112A442
+    if (!buf || len < 28) return false;
+    if (buf[0] != 0x01 || buf[1] != 0x01) return false;
+    if (buf[4] != 0x21 || buf[5] != 0x12 || buf[6] != 0xA4 || buf[7] != 0x42) return false;
+
+    size_t pos = 20;
+    while (pos + 4 <= len) {
+        uint16_t attrType = (static_cast<uint16_t>(buf[pos]) << 8) | buf[pos + 1];
+        uint16_t attrLen  = (static_cast<uint16_t>(buf[pos + 2]) << 8) | buf[pos + 3];
+        pos += 4;
+        if (pos + attrLen > len) break;
+
+        if ((attrType == 0x0020 || attrType == 0x0001) && attrLen >= 8 && buf[pos + 1] == 0x01) {
+            uint16_t port = (static_cast<uint16_t>(buf[pos + 2]) << 8) | buf[pos + 3];
+            uint8_t ipBytes[4] = {buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]};
+            if (attrType == 0x0020) { // XOR-MAPPED-ADDRESS
+                port ^= 0x2112;
+                ipBytes[0] ^= 0x21;
+                ipBytes[1] ^= 0x12;
+                ipBytes[2] ^= 0xA4;
+                ipBytes[3] ^= 0x42;
+            }
+            char ipStr[INET_ADDRSTRLEN]{};
+            if (::inet_ntop(AF_INET, ipBytes, ipStr, sizeof(ipStr))) {
+                outIp = ipStr;
+                outPort = static_cast<int>(port);
+                return outPort > 0;
+            }
+        }
+        pos += (attrLen + 3) & ~size_t(3);
+    }
+    return false;
 }
 
 void RollbackEngine::pollUdp() {
     if (udpFd_ < 0) return;
-    uint8_t buf[128];
+
+    // Reenviar sonda STUN cada 2.5 s mientras no tengamos IP pública descubierta
+    uint32_t now = nowMs();
+    bool needStun = false;
+    bool needPunch = false;
+    std::string pHost, lHost;
+    int pPort = 0, lPort = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (discoveredPubHost_.empty() && (now - lastStunProbeMs_ > 2500)) {
+            needStun = true;
+        }
+        if (!udpDirect_ && (now - lastPunchMs_ > 120) &&
+            ((!peerHost_.empty() && peerPort_ > 0) || (!peerLocalHost_.empty() && peerLocalPort_ > 0))) {
+            needPunch = true;
+            lastPunchMs_ = now;
+            pHost = peerHost_;
+            pPort = peerPort_;
+            lHost = peerLocalHost_;
+            lPort = peerLocalPort_;
+        }
+    }
+    if (needStun) sendStunProbes();
+    if (needPunch) {
+        RollbackPacket ping{};
+        ping.magic = kPacketMagic;
+        ping.type = kTypePing;
+        ping.slot = static_cast<uint8_t>(localSlot_);
+        ping.timestampMs = now;
+        auto sendTo = [&](const std::string& h, int p) {
+            if (h.empty() || p <= 0) return;
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(static_cast<uint16_t>(p));
+            if (::inet_pton(AF_INET, h.c_str(), &dst.sin_addr) == 1) {
+                ::sendto(udpFd_, &ping, sizeof(ping), 0,
+                         reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+            }
+        };
+        sendTo(pHost, pPort);
+        sendTo(lHost, lPort);
+    }
+
+    uint8_t buf[256];
     sockaddr_in from{};
     socklen_t fromLen = sizeof(from);
     for (int i = 0; i < 32; ++i) {
+        fromLen = sizeof(from);
         ssize_t n = ::recvfrom(udpFd_, buf, sizeof(buf), 0,
                                reinterpret_cast<sockaddr*>(&from), &fromLen);
         if (n <= 0) break;
+
+        // 1. Verificar si es respuesta STUN RFC 5389 (descubre IP:puerto público tras NAT 4G)
+        std::string stunIp;
+        int stunPort = 0;
+        if (parseStunMappedAddress(buf, static_cast<size_t>(n), stunIp, stunPort)) {
+            std::lock_guard<std::mutex> lk(mu_);
+            discoveredPubHost_ = stunIp;
+            discoveredPubPort_ = stunPort;
+            continue;
+        }
+
+        // 2. Paquete GGPO directo del rival -> aprender IP:puerto real y activar UDP Directo!
         if (static_cast<size_t>(n) == sizeof(RollbackPacket) ||
             static_cast<size_t>(n) == sizeof(RollbackPacketV1)) {
+            char fromIp[INET_ADDRSTRLEN]{};
+            ::inet_ntop(AF_INET, &from.sin_addr, fromIp, sizeof(fromIp));
+            int fromPort = ntohs(from.sin_port);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 udpDirect_ = true;
                 lastUdpRecvMs_ = nowMs();
+                if (fromPort > 0 && fromIp[0] != '\0') {
+                    learnedPeerHost_ = fromIp;
+                    learnedPeerPort_ = fromPort;
+                }
             }
             ingestRemotePacket(buf, static_cast<size_t>(n));
         }
@@ -279,17 +451,21 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
     }
 
     if (pkt.type == kTypePing) {
-        // Responder pong rápido si tenemos UDP directo
-        if (udpFd_ >= 0 && !peerHost_.empty() && peerPort_ > 0) {
-            RollbackPacket pong = pkt;
-            pong.type = kTypePong;
-            pong.slot = static_cast<uint8_t>(localSlot_);
-            sockaddr_in dst{};
-            dst.sin_family = AF_INET;
-            dst.sin_port = htons(static_cast<uint16_t>(peerPort_));
-            if (::inet_pton(AF_INET, peerHost_.c_str(), &dst.sin_addr) == 1) {
-                ::sendto(udpFd_, &pong, sizeof(pong), 0,
-                         reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+        // Responder pong rápido por UDP directo (a dirección aprendida o configurada)
+        if (udpFd_ >= 0) {
+            const std::string& dstH = !learnedPeerHost_.empty() ? learnedPeerHost_ : peerHost_;
+            int dstP = learnedPeerPort_ > 0 ? learnedPeerPort_ : peerPort_;
+            if (!dstH.empty() && dstP > 0) {
+                RollbackPacket pong = pkt;
+                pong.type = kTypePong;
+                pong.slot = static_cast<uint8_t>(localSlot_);
+                sockaddr_in dst{};
+                dst.sin_family = AF_INET;
+                dst.sin_port = htons(static_cast<uint16_t>(dstP));
+                if (::inet_pton(AF_INET, dstH.c_str(), &dst.sin_addr) == 1) {
+                    ::sendto(udpFd_, &pong, sizeof(pong), 0,
+                             reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                }
             }
         }
         return;
@@ -313,6 +489,10 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
     if (pkt.timestampMs != 0) {
         lastRemoteTs_[slot] = pkt.timestampMs;
     }
+    if (hasEcho && (pkt.flags & 2) != 0) {
+        remoteReportedLag_[slot] = static_cast<int32_t>(pkt.localAdvantage);
+        remoteHasLag_[slot] = true;
+    }
 
     // Medir RTT + Jitter reales usando eco de nuestro propio reloj steady_clock
     // (funciona tanto en UDP directo como a través de WSS Relay en datos móviles 4G/5G).
@@ -325,11 +505,11 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
         }
     }
 
-    // Si el rival solicita resync explícito, o regresó tras una desconexión/segundo plano
-    // con brecha superior a la ventana de rollback, disparar resync automático inmediato.
+    // Solo disparar resync automático ante brecha real grande (>maxRollback+16) o retorno
+    // tras corte/segundo plano, con enfriamiento de 5 s para NO saturar datos móviles 4G.
     const int32_t frameGap = std::abs(pkt.frame - currentFrame_);
-    if (((pkt.flags & 1) != 0 || wasStalled || frameGap > (maxRollback_ + 4)) &&
-        (now - lastResyncReqMs_ > 1500)) {
+    if (((pkt.flags & 1) != 0 || wasStalled || frameGap > (maxRollback_ + 16)) &&
+        (now - lastResyncReqMs_ > 5000)) {
         needsResync_ = true;
         lastResyncReqMs_ = now;
     }
@@ -478,9 +658,12 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
     }
     pkt.ackFrame = (lastLocalChecksumFrame_ >= 60) ? lastLocalChecksumFrame_ : minRemote;
     pkt.checksum = lastLocalChecksum_;
-    pkt.flags = needsResync_ ? 1 : 0;
+    pkt.flags = (needsResync_ ? 1 : 0) | 2; // bit1 = localAdvantage válido (GGPO timesync)
     pkt.timestampMs = nowMs();
     pkt.echoTimestampMs = echoTs;
+    int32_t myLag = std::clamp<int32_t>(currentFrame_ - minRemote, -60, 60);
+    pkt.localAdvantage = static_cast<int8_t>(myLag);
+    pkt.reserved = 0;
 
     uint8_t count = 0;
     for (int i = 0; i < kPacketRedundancy; ++i) {
@@ -493,25 +676,42 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
     pkt.inputCount = std::max<uint8_t>(1, count);
 
     bool sentUdp = false;
-    if (udpFd_ >= 0 && !peerHost_.empty() && peerPort_ > 0) {
-        sockaddr_in dst{};
-        dst.sin_family = AF_INET;
-        dst.sin_port = htons(static_cast<uint16_t>(peerPort_));
-        if (::inet_pton(AF_INET, peerHost_.c_str(), &dst.sin_addr) == 1) {
-            ssize_t w = ::sendto(udpFd_, &pkt, sizeof(pkt), 0,
-                                 reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
-            sentUdp = (w == static_cast<ssize_t>(sizeof(pkt)));
+    if (udpFd_ >= 0) {
+        auto trySendUdp = [&](const std::string& h, int p) -> bool {
+            if (h.empty() || p <= 0) return false;
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(static_cast<uint16_t>(p));
+            if (::inet_pton(AF_INET, h.c_str(), &dst.sin_addr) == 1) {
+                ssize_t w = ::sendto(udpFd_, &pkt, sizeof(pkt), 0,
+                                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                return w == static_cast<ssize_t>(sizeof(pkt));
+            }
+            return false;
+        };
+        if (!learnedPeerHost_.empty() && learnedPeerPort_ > 0) {
+            sentUdp = trySendUdp(learnedPeerHost_, learnedPeerPort_);
+        } else {
+            if (trySendUdp(peerHost_, peerPort_)) sentUdp = true;
+            if (trySendUdp(peerLocalHost_, peerLocalPort_)) sentUdp = true;
         }
     }
 
-    // Si UDP directo está confirmado activo (<2s), ahorramos el hop de WSS;
-    // de lo contrario enviamos por WSS Relay (~2.2 KB/s) para funcionar tras CGNAT 4G.
+    // Si UDP directo está confirmado activo (<2.5s), CERO tráfico TCP Relay (0 HOL blocking!).
+    // Si estamos en respaldo TCP Relay con datos móviles (>90 ms), enviamos al instante cuando
+    // cambia cualquier botón y a 30 Hz (cada 2 frames) en reposo: -50% carga TCP sin latencia extra.
     uint32_t now = nowMs();
     if (udpDirect_ && (now - lastUdpRecvMs_ > 2500)) {
         udpDirect_ = false;
     }
     if (!sentUdp || !udpDirect_) {
-        if (relaySendFn) {
+        const uint16_t curMask = pkt.inputs[0];
+        const bool inputChanged = (curMask != lastSentLocalMask_);
+        const bool throttleTcp = (pingMs_ >= 90) && !inputChanged &&
+                                 ((newestFrame - lastRelaySentFrame_) < 2);
+        if (!throttleTcp && relaySendFn) {
+            lastSentLocalMask_ = curMask;
+            lastRelaySentFrame_ = newestFrame;
             relaySendFn(reinterpret_cast<const uint8_t*>(&pkt), sizeof(pkt));
         }
     }
@@ -541,12 +741,13 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             lastAutoDelayMs_ = now;
             int32_t oneWayBudget = (pingMs_ / 2) + jitterMs_;
             int targetDelay = 1;
-            if (oneWayBudget > 148) targetDelay = 5;
+            if (oneWayBudget > 185) targetDelay = 6;
+            else if (oneWayBudget > 142) targetDelay = 5;
             else if (oneWayBudget > 102) targetDelay = 4;
             else if (oneWayBudget > 62) targetDelay = 3;
             else if (oneWayBudget > 28) targetDelay = 2;
             if (targetDelay > inputDelay_) {
-                inputDelay_ = std::min(5, inputDelay_ + 1);
+                inputDelay_ = std::min(6, inputDelay_ + 1);
             } else if (targetDelay < inputDelay_) {
                 inputDelay_ = std::max(1, inputDelay_ - 1);
             }
@@ -559,13 +760,14 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
 
         // 3. Evaluar salud de rivales: NUNCA congelar si un rival cambia Wi-Fi <-> Datos o sale de la app
         int32_t minRemote = currentFrame_;
+        int32_t peerLagRef = 0;
+        bool hasPeerLag = false;
         bool anyActiveRemote = false;
         bool anyStalled = false;
         for (int p = 0; p < playerCount_; ++p) {
             if (p == localSlot_) continue;
             uint32_t silentMs = now - lastRemoteRecvMs_[p];
             if (silentMs > kPeerNeutralMs) {
-                // Evita que un personaje siga corriendo hacia el abismo si el rival pierde red
                 lastConfirmedMask_[p] = 0;
             }
             if (silentMs > kPeerStallMs) {
@@ -574,7 +776,11 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
                 continue;
             }
             if (remoteNewestFrame_[p] >= 0) {
-                minRemote = std::min(minRemote, remoteNewestFrame_[p]);
+                if (!anyActiveRemote || remoteNewestFrame_[p] < minRemote) {
+                    minRemote = remoteNewestFrame_[p];
+                    peerLagRef = remoteReportedLag_[p];
+                    hasPeerLag = remoteHasLag_[p];
+                }
                 anyActiveRemote = true;
             }
         }
@@ -584,26 +790,35 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
         rollbackFrom = findEarliestMispredictionLocked();
         targetFrame = currentFrame_;
 
-        // 5. Control de ventaja de frames (GGPO pacing) CON protección anti-congelamiento
+        // 5. GGPO Time-Sync REAL (ventaja RELATIVA entre relojes):
+        //    relAdv = (myLag - peerLag) / 2 cancela completamente el RTT simétrico (incluso 300 ms!),
+        //    de modo que AMBOS dispositivos corren a 60.0 FPS bloqueados sin audio cortado ni tirones.
         if (anyActiveRemote) {
-            int32_t advantage = currentFrame_ - minRemote;
-            if (advantage > maxRollback_) {
-                if (lockTicks_ < kMaxConsecutiveLockTicks) {
-                    lockTicks_++;
-                    return 6;
+            int32_t myLag = currentFrame_ - minRemote;
+            int32_t relAdv = hasPeerLag
+                ? ((myLag - peerLagRef) / 2)
+                : std::max<int32_t>(0, myLag - ((pingMs_ / 33) + 2));
+            lastRelativeAdvantage_ = relAdv;
+
+            if (relAdv > maxRollback_) {
+                // Solo ceder 1 micro-espera cada 3 frames si NUESTRO reloj real se adelantó demasiado
+                if (lockTicks_ == 0) {
+                    lockTicks_ = 3;
+                    return 4;
                 }
-                // Límite de micro-espera superado (~108 ms): seguimos avanzando fluidamente
-                // en lugar de congelar ambos dispositivos; al volver el rival habrá resync.
-                lockTicks_ = 0;
-                pacingDelayMs = 3;
+                lockTicks_--;
+                pacingDelayMs = 2;
             } else {
                 lockTicks_ = 0;
-                if (advantage >= 2) {
-                    pacingDelayMs = std::min(3, advantage - 1);
+                if (relAdv >= 4) {
+                    pacingDelayMs = 2;
+                } else if (relAdv >= 2) {
+                    pacingDelayMs = 1;
                 }
             }
         } else {
             lockTicks_ = 0;
+            lastRelativeAdvantage_ = 0;
         }
     }
 
@@ -709,7 +924,7 @@ RollbackStats RollbackEngine::getStats() const {
             minRemote = std::min(minRemote, remoteNewestFrame_[p]);
         }
     }
-    s.frameAdvantage = currentFrame_ - minRemote;
+    s.frameAdvantage = lastRelativeAdvantage_;
     s.pingMs = pingMs_;
     s.jitterMs = jitterMs_;
     s.rollbackCount = rollbackCount_;

@@ -70,6 +70,8 @@ object InutixRetroNative {
     external fun nativeRebindSurface(surface: Surface)
     external fun nativeNotifyPeerSilent(slot: Int)
     external fun nativeRequestResync()
+    external fun nativeSetUdpPeers(pubHost: String?, pubPort: Int, localHost: String?, localPort: Int)
+    external fun nativeGetPublicUdpEndpoint(): String
 }
 
 class InutixRetroPlugin(
@@ -418,6 +420,24 @@ class InutixRetroPlugin(
                     InutixRetroNative.nativeRequestResync()
                 }
                 result.success(true)
+            }
+            "setUdpPeers" -> {
+                val pubHost = call.argument<String>("pubHost") ?: ""
+                val pubPort = call.argument<Int>("pubPort") ?: 0
+                val localHost = call.argument<String>("localHost") ?: ""
+                val localPort = call.argument<Int>("localPort") ?: 0
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetUdpPeers(pubHost, pubPort, localHost, localPort)
+                }
+                result.success(true)
+            }
+            "getPublicUdpEndpoint" -> {
+                val ep = if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeGetPublicUdpEndpoint()
+                } else {
+                    ""
+                }
+                result.success(ep)
             }
             "rebindSurface" -> {
                 if (!InutixRetroNative.ensureLoaded()) {

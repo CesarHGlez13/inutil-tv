@@ -72,6 +72,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   StreamSubscription<Uint8List>? _rbOutboundSub;
   StreamSubscription<Uint8List>? _rbPacketSub;
   StreamSubscription<({int frame, int delay, Uint8List data})>? _rbStateSub;
+  StreamSubscription<Map<String, dynamic>>? _rbIceSub;
+  int _localUdpPort = 0;
+  String _lastSentUdpCandidate = '';
   bool _resyncInFlight = false;
   bool _recoveringSurface = false;
   bool _lifecyclePaused = false;
@@ -99,8 +102,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool get _isRollbackGuest => widget.rollbackClient != null;
   int get _maxRollbackForConsole =>
       (widget.game.consoleId == 'psp' || widget.game.consoleId == 'n64')
-          ? 10
-          : 14;
+          ? 12
+          : 18;
 
   @override
   void initState() {
@@ -560,8 +563,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         } else if (m.peerStalled) {
           _perfBadgeNotifier.value = 'Sincronizando… · ${m.fps} FPS';
         } else {
-          _perfBadgeNotifier.value =
-              ping > 0 ? '$ping ms · ${m.fps} FPS' : 'En línea · ${m.fps} FPS';
+          final prefix = m.udpDirect ? '⚡ ' : '';
+          _perfBadgeNotifier.value = ping > 0
+              ? '$prefix$ping ms · ${m.fps} FPS'
+              : 'En línea · ${m.fps} FPS';
         }
         if (m.needsResync &&
             !_isRollbackGuest &&
@@ -613,7 +618,72 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _rbPacketSub = null;
     _rbStateSub?.cancel();
     _rbStateSub = null;
+    _rbIceSub?.cancel();
+    _rbIceSub = null;
+    _localUdpPort = 0;
+    _lastSentUdpCandidate = '';
     _rollbackActive = false;
+  }
+
+  /// Intercambia endpoint UDP público (STUN RFC 5389) + IP LAN a través del canal
+  /// `rtc_ice` existente en `api.inutix.com` para NAT hole-punching P2P directo.
+  void _scheduleUdpEndpointBroadcast({int? targetSlot}) {
+    if (!_isNativeActive || _localUdpPort <= 0) return;
+    Future<void> emitOnce() async {
+      if (!mounted || !_isNativeActive || !_rollbackActive || _localUdpPort <= 0) {
+        return;
+      }
+      final pub = await _nativeRetro.getPublicUdpEndpoint();
+      final lanIp = await ArcadeMultiplayerHost.resolveLocalLanIp();
+      final lanEp = (lanIp.isNotEmpty && lanIp != '127.0.0.1')
+          ? '$lanIp:$_localUdpPort'
+          : '';
+      final cand = 'inutix-udp:$pub|$lanEp';
+      if (cand == 'inutix-udp:|' || cand == _lastSentUdpCandidate) return;
+      _lastSentUdpCandidate = cand;
+      final sig = {'t': 'rtc_ice', 'candidate': cand};
+      if (_isRollbackGuest) {
+        widget.rollbackClient?.sendRtcSignal(sig);
+      } else if (_mpHost.isRunning) {
+        if (targetSlot != null) {
+          _mpHost.sendRtcSignal(targetSlot, sig);
+        } else {
+          for (final p in _mpHost.connectedPlayers) {
+            if (!p.isSpectator) _mpHost.sendRtcSignal(p.slot, sig);
+          }
+        }
+      }
+    }
+
+    unawaited(emitOnce());
+    for (final ms in const [250, 750, 1800]) {
+      Future.delayed(Duration(milliseconds: ms), () => unawaited(emitOnce()));
+    }
+  }
+
+  void _handleUdpIceCandidate(String candidate) {
+    if (!candidate.startsWith('inutix-udp:') || !_isNativeActive) return;
+    final body = candidate.substring('inutix-udp:'.length);
+    final parts = body.split('|');
+    (String, int) parseEp(String ep) {
+      final idx = ep.lastIndexOf(':');
+      if (idx <= 0) return ('', 0);
+      final h = ep.substring(0, idx).trim();
+      final p = int.tryParse(ep.substring(idx + 1).trim()) ?? 0;
+      return (h, p);
+    }
+
+    final (pubH, pubP) = parts.isNotEmpty ? parseEp(parts[0]) : ('', 0);
+    final (locH, locP) = parts.length > 1 ? parseEp(parts[1]) : ('', 0);
+    if ((pubH.isNotEmpty && pubP > 0) || (locH.isNotEmpty && locP > 0)) {
+      debugPrint('[ArcadeP2P] Peer UDP endpoints: pub=$pubH:$pubP loc=$locH:$locP');
+      unawaited(_nativeRetro.setUdpPeers(
+        pubHost: pubH,
+        pubPort: pubP,
+        localHost: locH,
+        localPort: locP,
+      ));
+    }
   }
 
   void _attachGuestRollbackSession() {
@@ -621,28 +691,43 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     if (c == null || !_isNativeActive) return;
     _rbPacketSub?.cancel();
     _rbStateSub?.cancel();
+    _rbIceSub?.cancel();
     _rbPacketSub = c.rollbackPackets.listen((pkt) {
       unawaited(_nativeRetro.feedRollbackPacket(pkt));
+    });
+    _rbIceSub = c.rtcSignals.listen((sig) {
+      if (sig['t'] == 'rtc_ice') {
+        final cand = (sig['candidate'] ?? '').toString();
+        if (cand.startsWith('inutix-udp:')) {
+          _handleUdpIceCandidate(cand);
+        }
+      }
     });
     _rbStateSub = c.rollbackStates.listen((snap) async {
       await _nativeRetro.applyCompressedState(snap.data, snap.frame);
       if (!_rollbackActive) {
-        await _nativeRetro.startRollback(
+        final boundPort = await _nativeRetro.startRollback(
           localSlot: c.playerSlot,
           playerCount: 2,
           inputDelay: _rollbackDelay < 0 ? -1 : snap.delay,
           maxRollback: _maxRollbackForConsole,
           initialFrame: snap.frame,
         );
+        _localUdpPort = boundPort;
         _rollbackActive = true;
         _startRollbackPacketPump();
+        _scheduleUdpEndpointBroadcast();
         c.reportTransport(ArcadeNetTransport.ggpoRollback);
         if (mounted) {
           _showToast('¡Conectado a la partida!');
           setState(() {});
         }
-      } else if (mounted) {
-        _showToast('Partida sincronizada');
+      } else {
+        _lastSentUdpCandidate = '';
+        _scheduleUdpEndpointBroadcast();
+        if (mounted) {
+          _showToast('Partida sincronizada');
+        }
       }
     });
     c.sendRollbackReady();
@@ -655,6 +740,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       // Si el invitado reconectó tras cambiar Wi-Fi <-> Datos o volver de segundo plano,
       // NO reiniciamos el contador de frames del anfitrión: enviamos snapshot en vivo.
       await _triggerManualResync(silent: true, targetSlot: slot);
+      _lastSentUdpCandidate = '';
+      _scheduleUdpEndpointBroadcast(targetSlot: slot);
       if (mounted) {
         _showToast('Jugador ${slot + 1} reconectado');
         setState(() {});
@@ -664,13 +751,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     final snap = await _nativeRetro.captureCompressedState();
     if (snap == null || snap.isEmpty) return;
     final total = _mpHost.totalPlayers.clamp(2, 4);
-    await _nativeRetro.startRollback(
+    final boundPort = await _nativeRetro.startRollback(
       localSlot: 0,
       playerCount: total,
       inputDelay: _rollbackDelay,
       maxRollback: _maxRollbackForConsole,
       initialFrame: 0,
     );
+    _localUdpPort = boundPort;
     _rollbackActive = true;
     _startRollbackPacketPump();
     _mpHost.sendRollbackState(
@@ -679,6 +767,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       delay: _rollbackDelay < 0 ? 2 : _rollbackDelay,
       targetSlot: slot,
     );
+    _scheduleUdpEndpointBroadcast(targetSlot: slot);
     if (mounted) {
       _showToast('Jugador ${slot + 1} se unió a la partida');
       setState(() {});
@@ -823,9 +912,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   }
 
   void _handleHostRtcSignal(int slot, Map<String, dynamic> sig) {
+    final t = sig['t'];
+    if (t == 'rtc_ice') {
+      final candStr = (sig['candidate'] ?? '').toString();
+      if (candStr.startsWith('inutix-udp:')) {
+        _handleUdpIceCandidate(candStr);
+        // Responder también con nuestro propio endpoint STUN/LAN
+        _lastSentUdpCandidate = '';
+        _scheduleUdpEndpointBroadcast(targetSlot: slot);
+        return;
+      }
+    }
     final ctrl = _controller;
     if (ctrl == null) return;
-    final t = sig['t'];
     if (t == 'rtc_answer') {
       final sdp = (sig['sdp'] ?? '').toString();
       if (sdp.isNotEmpty) {

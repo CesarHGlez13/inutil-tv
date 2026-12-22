@@ -399,6 +399,35 @@ class ArcadeNativeRetroService {
     } catch (_) {}
   }
 
+  /// Configura los endpoints UDP público (STUN) y local (LAN) del rival para
+  /// NAT hole-punching P2P directo sin TCP head-of-line blocking en 4G/5G.
+  Future<void> setUdpPeers({
+    String pubHost = '',
+    int pubPort = 0,
+    String localHost = '',
+    int localPort = 0,
+  }) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setUdpPeers', {
+        'pubHost': pubHost,
+        'pubPort': pubPort,
+        'localHost': localHost,
+        'localPort': localPort,
+      });
+    } catch (_) {}
+  }
+
+  /// Devuelve `"ip:puerto"` público descubierto vía STUN RFC 5389 sobre `udpFd_`.
+  Future<String> getPublicUdpEndpoint() async {
+    if (!_isAndroid) return '';
+    try {
+      return (await _ch.invokeMethod<String>('getPublicUdpEndpoint')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// Recrea el `SurfaceTexture` y lo reenlaza al hilo GL sin reiniciar el juego.
   Future<int?> rebindSurface() async {
     if (!_isAndroid) return null;

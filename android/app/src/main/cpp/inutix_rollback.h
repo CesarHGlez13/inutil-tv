@@ -40,15 +40,17 @@ struct RollbackPacket {
     int32_t  ackFrame;    // último frame confirmado recibido del peer
     uint32_t checksum;    // CRC32 del estado en (frame - frame%60) o 0
     uint8_t  inputCount;  // 1..12
-    uint8_t  flags;       // bit0 = resync_req
+    uint8_t  flags;       // bit0 = resync_req, bit1 = hasAdvantage
     uint16_t inputs[kPacketRedundancy]; // inputs[0]=frame, inputs[1]=frame-1, ...
     uint32_t timestampMs;     // reloj local del emisor (ms)
     uint32_t echoTimestampMs; // último timestampMs recibido del rival (RTT real)
+    int8_t   localAdvantage;  // myLag = currentFrame - remoteNewestFrame (GGPO timesync real)
+    uint8_t  reserved;
 };
 #pragma pack(pop)
 
 static_assert(sizeof(RollbackPacketV1) == 38, "Legacy RollbackPacketV1 must remain 38 bytes");
-static_assert(sizeof(RollbackPacket) == 50, "RollbackPacket must stay compact (50 bytes)");
+static_assert(sizeof(RollbackPacket) == 52, "RollbackPacket must stay compact (52 bytes)");
 
 struct RollbackStats {
     int32_t currentFrame = 0;
@@ -101,8 +103,12 @@ public:
     int localSlot() const { return localSlot_; }
     int32_t currentFrame() const { return currentFrame_; }
 
-    /// Configura transporte UDP directo nativo (opcional, para LAN / P2P).
+    /// Configura transporte UDP directo nativo + STUN RFC 5389 (NAT hole-punching).
     bool bindUdpSocket(int localPort, const std::string& peerHost, int peerPort);
+    void setUdpPeers(const std::string& publicHost, int publicPort,
+                     const std::string& localHost, int localPort);
+    void sendStunProbes();
+    std::string discoveredPublicEndpoint() const;
     void closeUdpSocket();
     int udpBoundPort() const { return udpBoundPort_; }
 
@@ -170,6 +176,8 @@ private:
     uint16_t lastConfirmedMask_[kMaxPlayers] = {0, 0, 0, 0};
     uint32_t lastRemoteRecvMs_[kMaxPlayers] = {0, 0, 0, 0};
     uint32_t lastRemoteTs_[kMaxPlayers] = {0, 0, 0, 0};
+    int32_t remoteReportedLag_[kMaxPlayers] = {0, 0, 0, 0};
+    bool remoteHasLag_[kMaxPlayers] = {false, false, false, false};
     bool slotStalled_[kMaxPlayers] = {false, false, false, false};
     int32_t remoteChecksumFrame_ = -1;
     uint32_t remoteChecksum_ = 0;
@@ -182,6 +190,9 @@ private:
     int32_t maxRollbackDepth_ = 0;
     int32_t desyncCount_ = 0;
     int32_t lockTicks_ = 0;
+    int32_t lastRelativeAdvantage_ = 0;
+    uint16_t lastSentLocalMask_ = 0;
+    int32_t lastRelaySentFrame_ = -100;
     bool needsResync_ = false;
     bool peerStalled_ = false;
     uint32_t lastPingSentMs_ = 0;
@@ -192,13 +203,21 @@ private:
     FrameInputs history_[kInputHistorySize];
     StateSlot stateRing_[kStateRingSize];
 
-    // Socket UDP no bloqueante nativo (opcional para LAN / P2P)
+    // Socket UDP no bloqueante nativo + STUN RFC 5389 NAT hole-punching (P2P directo sin TCP HOL)
     int udpFd_ = -1;
     int udpBoundPort_ = 0;
     bool udpDirect_ = false;
     uint32_t lastUdpRecvMs_ = 0;
+    uint32_t lastStunProbeMs_ = 0;
+    uint32_t lastPunchMs_ = 0;
+    std::string discoveredPubHost_;
+    int discoveredPubPort_ = 0;
     std::string peerHost_;
     int peerPort_ = 0;
+    std::string peerLocalHost_;
+    int peerLocalPort_ = 0;
+    std::string learnedPeerHost_;
+    int learnedPeerPort_ = 0;
 };
 
 } // namespace inutix

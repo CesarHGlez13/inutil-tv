@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -136,6 +137,9 @@ struct EngineState {
     std::atomic<bool> pendingResumeCheck{false};
 
     std::mutex snapshotMu;
+    std::condition_variable snapshotCv;
+    std::atomic<bool> wantSnapshot{false};
+    uint64_t snapshotSeq = 0;
     std::vector<uint8_t> latestStateRaw;
     int32_t latestStateFrame = 0;
 
@@ -566,17 +570,33 @@ void emulationLoop() {
                 localMask, saveFn, loadFn, stepFn, relaySendFn);
 
             int32_t cf = gEngine.rollback.currentFrame();
-            if (cf % 30 == 0) {
+            if (gEngine.wantSnapshot.exchange(false, std::memory_order_acq_rel) || (cf % 120 == 0)) {
                 std::vector<uint8_t> snap;
                 if (serializeCoreInto(snap)) {
-                    std::lock_guard<std::mutex> lk(gEngine.snapshotMu);
-                    gEngine.latestStateRaw.swap(snap);
-                    gEngine.latestStateFrame = cf;
+                    {
+                        std::lock_guard<std::mutex> lk(gEngine.snapshotMu);
+                        gEngine.latestStateRaw.swap(snap);
+                        gEngine.latestStateFrame = cf;
+                        gEngine.snapshotSeq++;
+                    }
+                    gEngine.snapshotCv.notify_all();
                 }
             }
         } else {
             gEngine.inRollbackFrame.store(false, std::memory_order_relaxed);
             gEngine.core.run();
+            if (gEngine.wantSnapshot.exchange(false, std::memory_order_acq_rel)) {
+                std::vector<uint8_t> snap;
+                if (serializeCoreInto(snap)) {
+                    {
+                        std::lock_guard<std::mutex> lk(gEngine.snapshotMu);
+                        gEngine.latestStateRaw.swap(snap);
+                        gEngine.latestStateFrame = 0;
+                        gEngine.snapshotSeq++;
+                    }
+                    gEngine.snapshotCv.notify_all();
+                }
+            }
         }
 
         framesInSec++;
@@ -715,6 +735,29 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeNotifyPeerSilent(
 JNIEXPORT void JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeRequestResync(JNIEnv*, jobject) {
     gEngine.rollback.requestResync();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetUdpPeers(
+    JNIEnv* env,
+    jobject,
+    jstring pubHostJ,
+    jint pubPort,
+    jstring localHostJ,
+    jint localPort) {
+    const char* pubC = pubHostJ ? env->GetStringUTFChars(pubHostJ, nullptr) : nullptr;
+    const char* locC = localHostJ ? env->GetStringUTFChars(localHostJ, nullptr) : nullptr;
+    std::string pubH = pubC ? pubC : "";
+    std::string locH = locC ? locC : "";
+    if (pubC) env->ReleaseStringUTFChars(pubHostJ, pubC);
+    if (locC) env->ReleaseStringUTFChars(localHostJ, locC);
+    gEngine.rollback.setUdpPeers(pubH, pubPort, locH, localPort);
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeGetPublicUdpEndpoint(JNIEnv* env, jobject) {
+    std::string ep = gEngine.rollback.discoveredPublicEndpoint();
+    return env->NewStringUTF(ep.c_str());
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1031,11 +1074,23 @@ JNIEXPORT jbyteArray JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeCaptureCompressedState(JNIEnv* env, jobject) {
     if (!gEngine.running.load()) return nullptr;
     std::vector<uint8_t> raw;
-    bool wasPaused = gEngine.paused.exchange(true);
-    std::this_thread::sleep_for(std::chrono::milliseconds(18));
-    bool ok = serializeCoreInto(raw);
-    gEngine.paused.store(wasPaused);
-    if (!ok || raw.empty()) return nullptr;
+    // Solicitar snapshot fresco al hilo de emulación sin pausar ni cortar el audio (0 ms stutter)
+    if (!gEngine.paused.load(std::memory_order_relaxed)) {
+        std::unique_lock<std::mutex> lk(gEngine.snapshotMu);
+        uint64_t prevSeq = gEngine.snapshotSeq;
+        gEngine.wantSnapshot.store(true, std::memory_order_release);
+        gEngine.snapshotCv.wait_for(lk, std::chrono::milliseconds(60), [&] {
+            return gEngine.snapshotSeq != prevSeq || !gEngine.running.load();
+        });
+        raw = gEngine.latestStateRaw;
+    }
+    if (raw.empty()) {
+        bool wasPaused = gEngine.paused.exchange(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(18));
+        bool ok = serializeCoreInto(raw);
+        gEngine.paused.store(wasPaused);
+        if (!ok || raw.empty()) return nullptr;
+    }
 
     std::vector<uint8_t> compressed;
     if (!inutix::RollbackEngine::compressState(raw.data(), raw.size(), compressed)) {
