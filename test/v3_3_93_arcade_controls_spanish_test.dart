@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tubotv/services/arcade_catalog_service.dart';
+import 'package:tubotv/services/arcade_native_retro_service.dart';
+import 'package:tubotv/widgets/arcade_controls_studio_sheet.dart';
 import 'package:tubotv/widgets/arcade_touch_gamepad.dart';
 
 void main() {
@@ -163,6 +165,150 @@ void main() {
       expect(find.text('Botones'), findsOneWidget);
       expect(find.text('Gatillos L'), findsOneWidget);
       expect(find.text('Gatillos R'), findsOneWidget);
+    });
+
+    test('ArcadeControlConfig serializa y restaura nuevos campos Pro (remaps, escalas, ocultos, Neo Geo, hwKeyMap)', () {
+      const cfg = ArcadeControlConfig(
+        buttonSpacing: 1.25,
+        showBothDpadAndStick: true,
+        arcadeLayout: 'neogeo',
+        turboTargetIndex: 9,
+        macroIndices: [0, 8, 9],
+        fastForwardSpeed: 3.0,
+        autoSaveOnExit: true,
+        touchButtonRemap: {'A': 0, 'B': 8},
+        elementScales: {'dpad': 1.25, 'face': 0.9},
+        hiddenElements: {'l'},
+        hwKeyMap: {96: 8, 97: 0},
+        hwKeyLabels: {96: 'A (Mando)', 97: 'B (Mando)'},
+        stickOffset: Offset(24, -16),
+      );
+
+      final restored = ArcadeControlConfig.decode(cfg.encode());
+      expect(restored.buttonSpacing, closeTo(1.25, 0.001));
+      expect(restored.showBothDpadAndStick, isTrue);
+      expect(restored.arcadeLayout, 'neogeo');
+      expect(restored.turboTargetIndex, 9);
+      expect(restored.macroIndices, [0, 8, 9]);
+      expect(restored.fastForwardSpeed, closeTo(3.0, 0.01));
+      expect(restored.autoSaveOnExit, isTrue);
+      expect(restored.touchButtonRemap, {'A': 0, 'B': 8});
+      expect(restored.elementScales['dpad'], closeTo(1.25, 0.001));
+      expect(restored.hiddenElements.contains('l'), isTrue);
+      expect(restored.hwKeyMap, {96: 8, 97: 0});
+      expect(restored.hwKeyLabels[96], 'A (Mando)');
+      expect(restored.stickOffset, const Offset(24, -16));
+      expect(restored.hasCustomOffsets, isTrue);
+      expect(restored.resetOffsets().stickOffset, Offset.zero);
+      expect(restored.resetOffsets().elementScales, isEmpty);
+      expect(restored.resetOffsets().hiddenElements, isEmpty);
+    });
+
+    testWidgets('Maquinitas muestra A/B/C/D + FICHA en Neo Geo y LP/MP/HP + FICHA en Capcom 6', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 840,
+              height: 410,
+              child: ArcadeTouchGamepad(
+                consoleId: 'arcade',
+                accent: const Color(0xFFE50914),
+                landscape: true,
+                useAnalogStick: false,
+                controlScale: 1.0,
+                opacity: 0.85,
+                hapticsEnabled: false,
+                config: const ArcadeControlConfig(arcadeLayout: 'neogeo'),
+                onInputBatch: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('FICHA'), findsOneWidget);
+      expect(find.text('A'), findsOneWidget);
+      expect(find.text('B'), findsOneWidget);
+      expect(find.text('C'), findsOneWidget);
+      expect(find.text('D'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 840,
+              height: 410,
+              child: ArcadeTouchGamepad(
+                consoleId: 'arcade',
+                accent: const Color(0xFFE50914),
+                landscape: true,
+                useAnalogStick: false,
+                controlScale: 1.0,
+                opacity: 0.85,
+                hapticsEnabled: false,
+                config: const ArcadeControlConfig(arcadeLayout: 'capcom6'),
+                onInputBatch: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('FICHA'), findsOneWidget);
+      expect(find.text('LP'), findsOneWidget);
+      expect(find.text('MP'), findsOneWidget);
+      expect(find.text('HP'), findsOneWidget);
+      expect(find.text('LK'), findsOneWidget);
+      expect(find.text('MK'), findsOneWidget);
+      expect(find.text('HK'), findsOneWidget);
+    });
+
+    testWidgets('ArcadeControlsStudioSheet renderiza las 3 pestañas y 5 ranuras sin desbordar', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(840, 420));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ArcadeControlsStudioSheet(
+              consoleId: 'arcade',
+              consoleShortName: 'Maquinitas',
+              gameTitle: 'Metal Slug',
+              saveBasePath: '/tmp/inutix_test_mslug',
+              landscape: true,
+              isNativeActive: true,
+              initialConfig: const ArcadeControlConfig(arcadeLayout: 'neogeo'),
+              initialScope: ArcadeControlProfileScope.console,
+              useAnalogStick: false,
+              crtFilter: false,
+              activeSaveSlot: 1,
+              nativeRetro: ArcadeNativeRetroService(),
+              onConfigChanged: (_) {},
+              onScopeChanged: (_) {},
+              onUseAnalogChanged: (_) {},
+              onCrtChanged: (_) {},
+              onSaveSlotSelected: (_) {},
+              onSaveToSlot: (_) async {},
+              onLoadFromSlot: (_) async {},
+              onOpenVisualEditor: () {},
+              onResetAll: () {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Centro de Controles Pro'), findsOneWidget);
+      expect(find.text('Diseño'), findsOneWidget);
+      expect(find.text('Botones / Remap'), findsOneWidget);
+      expect(find.text('Video y Guardado'), findsOneWidget);
+
+      await tester.tap(find.text('Botones / Remap'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Remapear'), findsWidgets);
+
+      await tester.tap(find.text('Video y Guardado'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ranura 1'), findsWidgets);
+      expect(find.textContaining('Ranura 5'), findsWidgets);
     });
   });
 }

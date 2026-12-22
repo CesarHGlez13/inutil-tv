@@ -17,7 +17,7 @@ CORES=(
   mgba
   gambatte
   pcsx_rearmed
-  fbalpha2012
+  fbneo
   melonds
   parallel_n64
   ppsspp

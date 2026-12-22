@@ -78,6 +78,7 @@ object InutixRetroNative {
     external fun nativeSetUdpPeers(pubHost: String?, pubPort: Int, localHost: String?, localPort: Int)
     external fun nativeGetPublicUdpEndpoint(): String
     external fun nativeSetUdpRelay(host: String?, port: Int, token: Long)
+    external fun nativeSetFastForwardSpeed(multiplier: Float)
 }
 
 class InutixRetroPlugin(
@@ -97,7 +98,7 @@ class InutixRetroPlugin(
             "gbc" to "libretro_gambatte.so",
             "gb" to "libretro_gambatte.so",
             "ps1" to "libretro_pcsx_rearmed.so",
-            "arcade" to "libretro_fbalpha2012.so",
+            "arcade" to "libretro_fbneo.so",
             "nds" to "libretro_melonds.so",
             "n64" to "libretro_parallel_n64.so",
             "psp" to "libretro_ppsspp.so",
@@ -150,6 +151,9 @@ class InutixRetroPlugin(
     private val hwTriggerMasks = IntArray(4)
     private val deviceToSlot = linkedMapOf<Int, Int>()
     private var announcedGamepadConnected: Boolean = false
+    private val customHwKeyMap = mutableMapOf<Int, Int>() // Android keyCode -> Libretro bit (0..15)
+    @Volatile
+    private var pendingKeyCaptureResult: MethodChannel.Result? = null
 
     private fun pushMergedMask(slot: Int) {
         if (slot !in 0..3) return
@@ -188,6 +192,8 @@ class InutixRetroPlugin(
     }
 
     private fun keyCodeToRetroBit(keyCode: Int, isGamepad: Boolean): Int? {
+        // Prioridad 1: remapeo personalizado por el usuario para mandos Bluetooth/USB
+        customHwKeyMap[keyCode]?.let { return it }
         // Libretro bits: 0=B, 1=Y, 2=SELECT, 3=START, 4=UP, 5=DOWN, 6=LEFT, 7=RIGHT,
         // 8=A, 9=X, 10=L, 11=R, 12=L2, 13=R2, 14=L3, 15=R3
         val bitA = if (swapAB) 0 else 8
@@ -199,8 +205,8 @@ class InutixRetroPlugin(
             KeyEvent.KEYCODE_DPAD_DOWN -> 5
             KeyEvent.KEYCODE_DPAD_LEFT -> 6
             KeyEvent.KEYCODE_DPAD_RIGHT -> 7
-            KeyEvent.KEYCODE_BUTTON_A -> bitB // Xbox A (abajo) = B en SNES/NES/GBA por defecto
-            KeyEvent.KEYCODE_BUTTON_B -> bitA // Xbox B (derecha) = A en SNES/NES/GBA por defecto
+            KeyEvent.KEYCODE_BUTTON_A -> bitB
+            KeyEvent.KEYCODE_BUTTON_B -> bitA
             KeyEvent.KEYCODE_BUTTON_X -> bitY
             KeyEvent.KEYCODE_BUTTON_Y -> bitX
             KeyEvent.KEYCODE_BUTTON_L1 -> 10
@@ -211,7 +217,6 @@ class InutixRetroPlugin(
             KeyEvent.KEYCODE_BUTTON_THUMBR -> 15
             KeyEvent.KEYCODE_BUTTON_SELECT -> 2
             KeyEvent.KEYCODE_BUTTON_START -> 3
-            // Control remoto Android TV (cuando no es gamepad dedicado)
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (!isGamepad) 8 else null
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> 3
             else -> null
@@ -219,6 +224,32 @@ class InutixRetroPlugin(
     }
 
     fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+        val captureRes = pendingKeyCaptureResult
+        if (captureRes != null) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val kc = event.keyCode
+                if (kc != KeyEvent.KEYCODE_VOLUME_UP &&
+                    kc != KeyEvent.KEYCODE_VOLUME_DOWN &&
+                    kc != KeyEvent.KEYCODE_POWER
+                ) {
+                    pendingKeyCaptureResult = null
+                    mainHandler.post {
+                        try {
+                            captureRes.success(
+                                mapOf(
+                                    "keyCode" to kc,
+                                    "label" to KeyEvent.keyCodeToString(kc)
+                                        .removePrefix("KEYCODE_")
+                                        .removePrefix("BUTTON_"),
+                                ),
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                    return true
+                }
+            }
+            return true
+        }
         if (!sessionActive || !captureHardwareInput) return false
         val keyCode = event.keyCode
         // No robar volumen ni encendido ni Back del sistema
@@ -431,6 +462,22 @@ class InutixRetroPlugin(
                 val sysDir = File(context.filesDir, "retro_system").apply { mkdirs() }
                 val saveDir = File(context.filesDir, "retro_saves").apply { mkdirs() }
                 val preparedRom = prepareRomPath(consoleId, romPath)
+                // En Maquinitas (FBNeo), asegurar que los BIOS (neogeo.zip, qsound.zip, pgm.zip)
+                // existan tanto junto a la ROM como dentro de systemDir/fbneo/
+                if (lastConsoleId == "arcade") {
+                    val romDir = File(preparedRom).parentFile
+                    val fbneoSys = File(sysDir, "fbneo").apply { mkdirs() }
+                    val biosNames = listOf("neogeo.zip", "qsound.zip", "pgm.zip", "skns.zip", "ym2608.zip")
+                    for (b in biosNames) {
+                        val srcBios = romDir?.let { File(it, b) }
+                        if (srcBios != null && srcBios.exists() && srcBios.length() > 1024) {
+                            val dstBios = File(fbneoSys, b)
+                            if (!dstBios.exists() || dstBios.length() != srcBios.length()) {
+                                runCatching { srcBios.copyTo(dstBios, overwrite = true) }
+                            }
+                        }
+                    }
+                }
 
                 val started = InutixRetroNative.nativeStart(
                     coreFile.absolutePath,
@@ -500,6 +547,40 @@ class InutixRetroPlugin(
                         hwTriggerMasks.fill(0)
                         for (s in 0..3) pushMergedMask(s)
                     }
+                }
+                result.success(true)
+            }
+            "setHardwareKeyMap" -> {
+                val raw = call.argument<Map<*, *>>("map")
+                customHwKeyMap.clear()
+                if (raw != null) {
+                    for ((k, v) in raw) {
+                        val kc = (k as? Number)?.toInt() ?: k.toString().toIntOrNull()
+                        val bit = (v as? Number)?.toInt() ?: v.toString().toIntOrNull()
+                        if (kc != null && bit != null && bit in 0..15) {
+                            customHwKeyMap[kc] = bit
+                        }
+                    }
+                }
+                result.success(true)
+            }
+            "captureNextHardwareKey" -> {
+                pendingKeyCaptureResult?.let { prev ->
+                    runCatching { prev.success(null) }
+                }
+                pendingKeyCaptureResult = result
+            }
+            "cancelHardwareKeyCapture" -> {
+                pendingKeyCaptureResult?.let { prev ->
+                    runCatching { prev.success(null) }
+                }
+                pendingKeyCaptureResult = null
+                result.success(true)
+            }
+            "setFastForwardSpeed" -> {
+                val mult = (call.argument<Number>("multiplier")?.toFloat()) ?: 2.0f
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetFastForwardSpeed(mult)
                 }
                 result.success(true)
             }

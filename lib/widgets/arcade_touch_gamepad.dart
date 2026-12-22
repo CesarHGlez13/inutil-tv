@@ -9,16 +9,33 @@ import 'package:flutter/services.dart';
 class ArcadeControlConfig {
   final double padScale; // 0.75..1.35 (D-Pad / Stick)
   final double faceScale; // 0.75..1.35 (Botones de acción A/B/X/Y)
+  final double buttonSpacing; // 0.78..1.30 (Separación entre botones de acción)
   final double opacity; // 0.18..1.0
   final double deadzone; // 0.08..0.35
   final int hapticLevel; // 0 = Apagada, 1 = Suave, 2 = Fuerte
   final bool leftHanded; // Invierte D-Pad a la derecha y botones a la izquierda
+  final bool showBothDpadAndStick; // Mostrar D-Pad y Stick simultáneos (ideal N64/PS1/PSP)
+  final String arcadeLayout; // 'capcom6' (6 botones) | 'neogeo' (A/B/C/D)
   final bool showTurboButton; // Botón dedicado de disparo rápido (15 Hz)
-  final bool showMacroAB; // Botón combo A+B de 1 dedo
+  final int turboTargetIndex; // Índice Libretro al que dispara TURBO (default 8 = A)
+  final bool showMacroAB; // Botón combo/macro personalizable de 1 dedo
+  final List<int> macroIndices; // Índices Libretro del combo (default [8, 0] = A+B)
   final bool swapAB; // Invierte A↔B y X↔Y (estilo Xbox/PS vs Nintendo)
   final String aspectMode; // 'original' | 'wide' | 'stretch'
+  final double fastForwardSpeed; // 1.5 | 2.0 | 3.0
+  final bool autoSaveOnExit; // Guarda automáticamente en la ranura activa al salir
+  // Remapeo táctil (etiqueta/clave de botón -> índice Libretro 0..15)
+  final Map<String, int> touchButtonRemap;
+  // Escala individual por grupo en el editor visual ('dpad','stick','face','l','r','sys')
+  final Map<String, double> elementScales;
+  // Elementos ocultos en pantalla ('l','r','sys','ff')
+  final Set<String> hiddenElements;
+  // Remapeo personalizado de mandos físicos Bluetooth/USB (Android keyCode -> bit 0..15)
+  final Map<int, int> hwKeyMap;
+  final Map<int, String> hwKeyLabels;
   // Offsets arrastrables en modo horizontal (px relativos a su ancla)
   final Offset dpadOffset;
+  final Offset stickOffset;
   final Offset faceOffset;
   final Offset leftShoulderOffset;
   final Offset rightShoulderOffset;
@@ -27,15 +44,28 @@ class ArcadeControlConfig {
   const ArcadeControlConfig({
     this.padScale = 1.0,
     this.faceScale = 1.0,
+    this.buttonSpacing = 1.0,
     this.opacity = 0.72,
     this.deadzone = 0.16,
     this.hapticLevel = 1,
     this.leftHanded = false,
+    this.showBothDpadAndStick = false,
+    this.arcadeLayout = 'capcom6',
     this.showTurboButton = false,
+    this.turboTargetIndex = 8,
     this.showMacroAB = false,
+    this.macroIndices = const [8, 0],
     this.swapAB = false,
     this.aspectMode = 'original',
+    this.fastForwardSpeed = 2.0,
+    this.autoSaveOnExit = false,
+    this.touchButtonRemap = const {},
+    this.elementScales = const {},
+    this.hiddenElements = const {},
+    this.hwKeyMap = const {},
+    this.hwKeyLabels = const {},
     this.dpadOffset = Offset.zero,
+    this.stickOffset = Offset.zero,
     this.faceOffset = Offset.zero,
     this.leftShoulderOffset = Offset.zero,
     this.rightShoulderOffset = Offset.zero,
@@ -62,25 +92,61 @@ class ArcadeControlConfig {
 
   bool get hapticsEnabled => hapticLevel > 0;
 
+  double scaleForElement(String id) =>
+      (elementScales[id] ?? 1.0).clamp(0.65, 1.45);
+
+  bool isElementHidden(String id) => hiddenElements.contains(id);
+
+  String get macroLabel {
+    if (macroIndices.isEmpty) return 'COMBO';
+    const names = {
+      0: 'B',
+      1: 'Y',
+      8: 'A',
+      9: 'X',
+      10: 'L',
+      11: 'R',
+      12: 'L2',
+      13: 'R2',
+    };
+    return macroIndices.map((i) => names[i] ?? '$i').join('+');
+  }
+
   bool get hasCustomOffsets =>
       dpadOffset != Offset.zero ||
+      stickOffset != Offset.zero ||
       faceOffset != Offset.zero ||
       leftShoulderOffset != Offset.zero ||
       rightShoulderOffset != Offset.zero ||
-      systemBarOffset != Offset.zero;
+      systemBarOffset != Offset.zero ||
+      elementScales.isNotEmpty ||
+      hiddenElements.isNotEmpty;
 
   ArcadeControlConfig copyWith({
     double? padScale,
     double? faceScale,
+    double? buttonSpacing,
     double? opacity,
     double? deadzone,
     int? hapticLevel,
     bool? leftHanded,
+    bool? showBothDpadAndStick,
+    String? arcadeLayout,
     bool? showTurboButton,
+    int? turboTargetIndex,
     bool? showMacroAB,
+    List<int>? macroIndices,
     bool? swapAB,
     String? aspectMode,
+    double? fastForwardSpeed,
+    bool? autoSaveOnExit,
+    Map<String, int>? touchButtonRemap,
+    Map<String, double>? elementScales,
+    Set<String>? hiddenElements,
+    Map<int, int>? hwKeyMap,
+    Map<int, String>? hwKeyLabels,
     Offset? dpadOffset,
+    Offset? stickOffset,
     Offset? faceOffset,
     Offset? leftShoulderOffset,
     Offset? rightShoulderOffset,
@@ -89,15 +155,28 @@ class ArcadeControlConfig {
     return ArcadeControlConfig(
       padScale: (padScale ?? this.padScale).clamp(0.75, 1.35),
       faceScale: (faceScale ?? this.faceScale).clamp(0.75, 1.35),
+      buttonSpacing: (buttonSpacing ?? this.buttonSpacing).clamp(0.78, 1.30),
       opacity: (opacity ?? this.opacity).clamp(0.18, 1.0),
       deadzone: (deadzone ?? this.deadzone).clamp(0.08, 0.35),
       hapticLevel: (hapticLevel ?? this.hapticLevel).clamp(0, 2),
       leftHanded: leftHanded ?? this.leftHanded,
+      showBothDpadAndStick: showBothDpadAndStick ?? this.showBothDpadAndStick,
+      arcadeLayout: arcadeLayout ?? this.arcadeLayout,
       showTurboButton: showTurboButton ?? this.showTurboButton,
+      turboTargetIndex: (turboTargetIndex ?? this.turboTargetIndex).clamp(0, 15),
       showMacroAB: showMacroAB ?? this.showMacroAB,
+      macroIndices: macroIndices ?? this.macroIndices,
       swapAB: swapAB ?? this.swapAB,
       aspectMode: aspectMode ?? this.aspectMode,
+      fastForwardSpeed: (fastForwardSpeed ?? this.fastForwardSpeed).clamp(1.25, 3.5),
+      autoSaveOnExit: autoSaveOnExit ?? this.autoSaveOnExit,
+      touchButtonRemap: touchButtonRemap ?? this.touchButtonRemap,
+      elementScales: elementScales ?? this.elementScales,
+      hiddenElements: hiddenElements ?? this.hiddenElements,
+      hwKeyMap: hwKeyMap ?? this.hwKeyMap,
+      hwKeyLabels: hwKeyLabels ?? this.hwKeyLabels,
       dpadOffset: dpadOffset ?? this.dpadOffset,
+      stickOffset: stickOffset ?? this.stickOffset,
       faceOffset: faceOffset ?? this.faceOffset,
       leftShoulderOffset: leftShoulderOffset ?? this.leftShoulderOffset,
       rightShoulderOffset: rightShoulderOffset ?? this.rightShoulderOffset,
@@ -107,25 +186,42 @@ class ArcadeControlConfig {
 
   ArcadeControlConfig resetOffsets() => copyWith(
         dpadOffset: Offset.zero,
+        stickOffset: Offset.zero,
         faceOffset: Offset.zero,
         leftShoulderOffset: Offset.zero,
         rightShoulderOffset: Offset.zero,
         systemBarOffset: Offset.zero,
+        elementScales: const {},
+        hiddenElements: const {},
       );
 
   Map<String, dynamic> toJson() => {
         'padScale': padScale,
         'faceScale': faceScale,
+        'buttonSpacing': buttonSpacing,
         'opacity': opacity,
         'deadzone': deadzone,
         'hapticLevel': hapticLevel,
         'leftHanded': leftHanded,
+        'showBothDpadAndStick': showBothDpadAndStick,
+        'arcadeLayout': arcadeLayout,
         'showTurboButton': showTurboButton,
+        'turboTargetIndex': turboTargetIndex,
         'showMacroAB': showMacroAB,
+        'macroIndices': macroIndices,
         'swapAB': swapAB,
         'aspectMode': aspectMode,
+        'fastForwardSpeed': fastForwardSpeed,
+        'autoSaveOnExit': autoSaveOnExit,
+        'touchButtonRemap': touchButtonRemap,
+        'elementScales': elementScales,
+        'hiddenElements': hiddenElements.toList(),
+        'hwKeyMap': {for (final e in hwKeyMap.entries) '${e.key}': e.value},
+        'hwKeyLabels': {for (final e in hwKeyLabels.entries) '${e.key}': e.value},
         'dpadDx': dpadOffset.dx,
         'dpadDy': dpadOffset.dy,
+        'stickDx': stickOffset.dx,
+        'stickDy': stickOffset.dy,
         'faceDx': faceOffset.dx,
         'faceDy': faceOffset.dy,
         'lsDx': leftShoulderOffset.dx,
@@ -144,18 +240,75 @@ class ArcadeControlConfig {
       final m = jsonDecode(raw);
       if (m is! Map) return const ArcadeControlConfig();
       double d(String k, double fb) => (m[k] as num?)?.toDouble() ?? fb;
+      final remap = <String, int>{};
+      if (m['touchButtonRemap'] is Map) {
+        for (final e in (m['touchButtonRemap'] as Map).entries) {
+          final v = (e.value as num?)?.toInt();
+          if (v != null && v >= 0 && v < 16) remap[e.key.toString()] = v;
+        }
+      }
+      final scales = <String, double>{};
+      if (m['elementScales'] is Map) {
+        for (final e in (m['elementScales'] as Map).entries) {
+          final v = (e.value as num?)?.toDouble();
+          if (v != null) scales[e.key.toString()] = v.clamp(0.65, 1.45);
+        }
+      }
+      final hidden = <String>{};
+      if (m['hiddenElements'] is List) {
+        for (final x in (m['hiddenElements'] as List)) {
+          hidden.add(x.toString());
+        }
+      }
+      final hwMap = <int, int>{};
+      if (m['hwKeyMap'] is Map) {
+        for (final e in (m['hwKeyMap'] as Map).entries) {
+          final kc = int.tryParse(e.key.toString());
+          final bit = (e.value as num?)?.toInt();
+          if (kc != null && bit != null && bit >= 0 && bit < 16) {
+            hwMap[kc] = bit;
+          }
+        }
+      }
+      final hwLbl = <int, String>{};
+      if (m['hwKeyLabels'] is Map) {
+        for (final e in (m['hwKeyLabels'] as Map).entries) {
+          final kc = int.tryParse(e.key.toString());
+          if (kc != null) hwLbl[kc] = e.value.toString();
+        }
+      }
+      final macro = <int>[];
+      if (m['macroIndices'] is List) {
+        for (final x in (m['macroIndices'] as List)) {
+          final v = (x as num?)?.toInt();
+          if (v != null && v >= 0 && v < 16) macro.add(v);
+        }
+      }
       return ArcadeControlConfig(
         padScale: d('padScale', 1.0).clamp(0.75, 1.35),
         faceScale: d('faceScale', 1.0).clamp(0.75, 1.35),
+        buttonSpacing: d('buttonSpacing', 1.0).clamp(0.78, 1.30),
         opacity: d('opacity', 0.72).clamp(0.18, 1.0),
         deadzone: d('deadzone', 0.16).clamp(0.08, 0.35),
         hapticLevel: ((m['hapticLevel'] as num?)?.toInt() ?? 1).clamp(0, 2),
         leftHanded: m['leftHanded'] == true,
+        showBothDpadAndStick: m['showBothDpadAndStick'] == true,
+        arcadeLayout: (m['arcadeLayout'] ?? 'capcom6').toString(),
         showTurboButton: m['showTurboButton'] == true,
+        turboTargetIndex: ((m['turboTargetIndex'] as num?)?.toInt() ?? 8).clamp(0, 15),
         showMacroAB: m['showMacroAB'] == true,
+        macroIndices: macro.isEmpty ? const [8, 0] : macro,
         swapAB: m['swapAB'] == true,
         aspectMode: (m['aspectMode'] ?? 'original').toString(),
+        fastForwardSpeed: d('fastForwardSpeed', 2.0).clamp(1.25, 3.5),
+        autoSaveOnExit: m['autoSaveOnExit'] == true,
+        touchButtonRemap: remap,
+        elementScales: scales,
+        hiddenElements: hidden,
+        hwKeyMap: hwMap,
+        hwKeyLabels: hwLbl,
         dpadOffset: Offset(d('dpadDx', 0), d('dpadDy', 0)),
+        stickOffset: Offset(d('stickDx', 0), d('stickDy', 0)),
         faceOffset: Offset(d('faceDx', 0), d('faceDy', 0)),
         leftShoulderOffset: Offset(d('lsDx', 0), d('lsDy', 0)),
         rightShoulderOffset: Offset(d('rsDx', 0), d('rsDy', 0)),
@@ -210,6 +363,8 @@ class ArcadeTouchGamepad extends StatefulWidget {
   final bool hapticsEnabled;
   final ArcadeControlConfig? config;
   final bool editMode;
+  final String? selectedEditElement;
+  final ValueChanged<String>? onSelectEditElement;
   final void Function(ArcadeControlConfig updated)? onEditConfigChanged;
   final void Function(List<List<int>> batchPairs) onInputBatch;
 
@@ -225,11 +380,16 @@ class ArcadeTouchGamepad extends StatefulWidget {
     required this.onInputBatch,
     this.config,
     this.editMode = false,
+    this.selectedEditElement,
+    this.onSelectEditElement,
     this.onEditConfigChanged,
   });
 
-  /// Índices oficiales de EmulatorJS `simulateInput(0, index, value)` por consola.
-  static List<ArcadeFaceButtonDef> faceButtonsFor(String consoleId) {
+  /// Índices oficiales de Libretro / EmulatorJS por consola.
+  static List<ArcadeFaceButtonDef> faceButtonsFor(
+    String consoleId, {
+    String arcadeLayout = 'capcom6',
+  }) {
     switch (consoleId) {
       case 'snes':
         return const [
@@ -410,45 +570,78 @@ class ArcadeTouchGamepad extends StatefulWidget {
           ),
         ];
       case 'arcade':
-        // Layout 6 botones clásico de maquinitas (Neo Geo A/B/C/D + Capcom 6 botones)
+        if (arcadeLayout == 'neogeo') {
+          // Layout clásico Neo Geo 4 botones en arco (KOF, Metal Slug, Samurai Shodown)
+          return const [
+            ArcadeFaceButtonDef(
+              label: 'A',
+              inputIndex: 0,
+              normPos: Offset(0.14, 0.72),
+              sizeFactor: 0.90,
+              tint: Color(0xFFF87171),
+            ),
+            ArcadeFaceButtonDef(
+              label: 'B',
+              inputIndex: 8,
+              normPos: Offset(0.37, 0.57),
+              sizeFactor: 0.90,
+              tint: Color(0xFFFBBF24),
+            ),
+            ArcadeFaceButtonDef(
+              label: 'C',
+              inputIndex: 1,
+              normPos: Offset(0.60, 0.43),
+              sizeFactor: 0.90,
+              tint: Color(0xFF34D399),
+            ),
+            ArcadeFaceButtonDef(
+              label: 'D',
+              inputIndex: 9,
+              normPos: Offset(0.82, 0.29),
+              sizeFactor: 0.90,
+              tint: Color(0xFF60A5FA),
+            ),
+          ];
+        }
+        // Layout 6 botones Capcom / FBNeo (Street Fighter, Marvel vs. Capcom, KOF)
         return const [
           ArcadeFaceButtonDef(
-            label: 'Y',
+            label: 'LP',
             inputIndex: 1,
             normPos: Offset(0.16, 0.24),
             sizeFactor: 0.88,
             tint: Color(0xFF60A5FA),
           ),
           ArcadeFaceButtonDef(
-            label: 'X',
+            label: 'MP',
             inputIndex: 9,
             normPos: Offset(0.50, 0.18),
             sizeFactor: 0.88,
             tint: Color(0xFF34D399),
           ),
           ArcadeFaceButtonDef(
-            label: 'L',
+            label: 'HP',
             inputIndex: 10,
             normPos: Offset(0.84, 0.24),
             sizeFactor: 0.88,
             tint: Color(0xFFA78BFA),
           ),
           ArcadeFaceButtonDef(
-            label: 'B',
+            label: 'LK',
             inputIndex: 0,
             normPos: Offset(0.16, 0.68),
             sizeFactor: 0.96,
             tint: Color(0xFFFBBF24),
           ),
           ArcadeFaceButtonDef(
-            label: 'A',
+            label: 'MK',
             inputIndex: 8,
             normPos: Offset(0.50, 0.62),
             sizeFactor: 0.96,
             tint: Color(0xFFF87171),
           ),
           ArcadeFaceButtonDef(
-            label: 'R',
+            label: 'HK',
             inputIndex: 11,
             normPos: Offset(0.84, 0.68),
             sizeFactor: 0.92,
@@ -547,14 +740,14 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     if (widget.editMode || _autofireHeld == down) return;
     _autofireHeld = down;
     _autofireTimer?.cancel();
-    final primaryBtn = _cfg.swapAB ? 0 : 8; // A (o B si invertido)
+    final primaryBtn = _cfg.turboTargetIndex;
     if (down) {
       _haptic(strong: true);
       _autofirePulse = true;
       widget.onInputBatch([
         [primaryBtn, 1],
       ]);
-      // 15 Hz disparo rápido (33 ms encendido / 33 ms apagado)
+      // 15 Hz disparo rápido (34 ms encendido / 34 ms apagado)
       _autofireTimer = Timer.periodic(const Duration(milliseconds: 34), (_) {
         if (!mounted || !_autofireHeld) return;
         _autofirePulse = !_autofirePulse;
@@ -575,9 +768,9 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     if (widget.editMode || _macroABHeld == down) return;
     _macroABHeld = down;
     if (down) _haptic(strong: true);
+    final targets = _cfg.macroIndices.isEmpty ? const [8, 0] : _cfg.macroIndices;
     widget.onInputBatch([
-      [8, down ? 1 : 0],
-      [0, down ? 1 : 0],
+      for (final idx in targets) [idx, down ? 1 : 0],
     ]);
     if (mounted) setState(() {});
   }
@@ -586,30 +779,56 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     if (widget.editMode) return;
     _haptic(strong: true);
     setState(() => _fastForwardActive = !_fastForwardActive);
-    // EmulatorJS / Libretro index 27 = Fast Forward 2x
+    // EmulatorJS / Libretro index 27 = Fast Forward
     widget.onInputBatch([
       [27, _fastForwardActive ? 1 : 0],
     ]);
   }
 
+  int _resolveShoulderIndex(String key, int defaultIdx) {
+    return _cfg.touchButtonRemap[key] ?? defaultIdx;
+  }
+
+  String _selectLabel() {
+    if (widget.consoleId == 'arcade') return 'FICHA';
+    if (widget.consoleId == 'md') return 'MODE';
+    return 'SELECT';
+  }
+
+  String _fastForwardLabel() {
+    final s = _cfg.fastForwardSpeed;
+    if ((s - s.roundToDouble()).abs() < 0.05) return '${s.round()}×';
+    return '${s.toStringAsFixed(1)}×';
+  }
+
   List<ArcadeFaceButtonDef> _resolvedFaceButtons() {
-    final base = ArcadeTouchGamepad.faceButtonsFor(widget.consoleId);
-    if (!_cfg.swapAB) return base;
+    final base = ArcadeTouchGamepad.faceButtonsFor(
+      widget.consoleId,
+      arcadeLayout: _cfg.arcadeLayout,
+    );
+    final spacing = _cfg.buttonSpacing.clamp(0.78, 1.30);
     return base.map((b) {
-      int swapped = b.inputIndex;
-      if (b.inputIndex == 8) {
-        swapped = 0;
-      } else if (b.inputIndex == 0) {
-        swapped = 8;
-      } else if (b.inputIndex == 9) {
-        swapped = 1;
-      } else if (b.inputIndex == 1) {
-        swapped = 9;
+      // 1. Remapeo táctil explícito por etiqueta (prioridad máxima)
+      int idx = _cfg.touchButtonRemap[b.label] ?? b.inputIndex;
+      // 2. Intercambio rápido A↔B / X↔Y si no fue remapeado manualmente
+      if (!_cfg.touchButtonRemap.containsKey(b.label) && _cfg.swapAB) {
+        if (idx == 8) {
+          idx = 0;
+        } else if (idx == 0) {
+          idx = 8;
+        } else if (idx == 9) {
+          idx = 1;
+        } else if (idx == 1) {
+          idx = 9;
+        }
       }
+      // 3. Separación (spacing) desde el centro (0.5, 0.5)
+      final nx = (0.5 + (b.normPos.dx - 0.5) * spacing).clamp(0.08, 0.92);
+      final ny = (0.5 + (b.normPos.dy - 0.5) * spacing).clamp(0.08, 0.92);
       return ArcadeFaceButtonDef(
         label: b.label,
-        inputIndex: swapped,
-        normPos: b.normPos,
+        inputIndex: idx,
+        normPos: Offset(nx, ny),
         sizeFactor: b.sizeFactor,
         tint: b.tint,
         pressValue: b.pressValue,
@@ -626,8 +845,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     final cb = widget.onEditConfigChanged;
     if (cb == null) return;
     final cur = getter(_cfg);
-    final maxX = (bounds.maxWidth * 0.42).clamp(60.0, 320.0);
-    final maxY = (bounds.maxHeight * 0.42).clamp(40.0, 220.0);
+    final maxX = (bounds.maxWidth * 0.44).clamp(60.0, 360.0);
+    final maxY = (bounds.maxHeight * 0.44).clamp(40.0, 240.0);
     final next = Offset(
       (cur.dx + delta.dx).clamp(-maxX, maxX),
       (cur.dy + delta.dy).clamp(-maxY, maxY),
@@ -636,66 +855,86 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
   }
 
   Widget _wrapEditable({
+    required String elementId,
     required Widget child,
     required String tag,
     required Offset offset,
     required void Function(Offset delta) onDrag,
   }) {
-    final translated = Transform.translate(
+    final hidden = _cfg.isElementHidden(elementId);
+    if (hidden && !widget.editMode) return const SizedBox.shrink();
+    final isSelected = widget.editMode && widget.selectedEditElement == elementId;
+    final elScale = _cfg.scaleForElement(elementId);
+    final scaledChild = elScale == 1.0
+        ? child
+        : Transform.scale(scale: elScale, child: child);
+
+    return Transform.translate(
       offset: offset,
       child: widget.editMode
           ? GestureDetector(
               behavior: HitTestBehavior.opaque,
+              onTap: () => widget.onSelectEditElement?.call(elementId),
+              onPanStart: (_) => widget.onSelectEditElement?.call(elementId),
               onPanUpdate: (d) => onDrag(d.delta),
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: widget.accent.withValues(alpha: 0.92),
-                    width: 1.6,
+              child: Opacity(
+                opacity: hidden ? 0.35 : 1.0,
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: isSelected
+                          ? const Color(0xFF38BDF8)
+                          : widget.accent.withValues(alpha: 0.72),
+                      width: isSelected ? 2.4 : 1.4,
+                    ),
+                    color: (isSelected ? const Color(0xFF38BDF8) : widget.accent)
+                        .withValues(alpha: isSelected ? 0.22 : 0.10),
                   ),
-                  color: widget.accent.withValues(alpha: 0.14),
-                ),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    IgnorePointer(child: child),
-                    Positioned(
-                      top: -12,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: widget.accent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            tag,
-                            style: TextStyle(
-                              color: widget.accent.computeLuminance() > 0.55
-                                  ? Colors.black
-                                  : Colors.white,
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.3,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      IgnorePointer(child: scaledChild),
+                      Positioned(
+                        top: -12,
+                        left: 0,
+                        right: 0,
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? const Color(0xFF38BDF8)
+                                  : widget.accent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              hidden ? '$tag (oculto)' : tag,
+                              style: TextStyle(
+                                color: isSelected
+                                    ? Colors.black
+                                    : (widget.accent.computeLuminance() > 0.55
+                                        ? Colors.black
+                                        : Colors.white),
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.3,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             )
-          : child,
+          : scaledChild,
     );
-    return translated;
   }
 
   @override
@@ -771,7 +1010,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
   }
 
   /// Layout Horizontal: controles ergonómicamente situados en los bordes
-  /// izquierdo y derecho, con soporte para Modo Zurdo y Editor Arrastrable.
+  /// izquierdo y derecho, con soporte para Modo Zurdo, D-Pad+Stick simultáneos
+  /// y Editor Visual Arrastrable + Redimensionable por elemento.
   Widget _buildLandscapeLayout({
     required BoxConstraints constraints,
     required double padSize,
@@ -785,6 +1025,10 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     final cfg = _cfg;
     final avgScale = ((cfg.padScale + cfg.faceScale) / 2).clamp(0.8, 1.3);
     final leftHanded = cfg.leftHanded;
+    final l1Idx = _resolveShoulderIndex('L1', 10);
+    final l2Idx = _resolveShoulderIndex(hasZ ? 'Z' : 'L2', 12);
+    final r1Idx = _resolveShoulderIndex('R1', 11);
+    final r2Idx = _resolveShoulderIndex('R2', 13);
 
     final leftTriggers = Column(
       crossAxisAlignment:
@@ -792,28 +1036,28 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       children: [
         _ShoulderTrigger(
           label: hasDualLR ? 'L1' : 'L',
-          pressed: _pressedButtons.contains(10),
+          pressed: _pressedButtons.contains(l1Idx),
           accent: widget.accent,
           width: 82 * avgScale,
-          onChanged: (d) => _setSimpleButton(10, d),
+          onChanged: (d) => _setSimpleButton(l1Idx, d),
         ),
         if (hasDualLR) ...[
           const SizedBox(height: 8),
           _ShoulderTrigger(
             label: 'L2',
-            pressed: _pressedButtons.contains(12),
+            pressed: _pressedButtons.contains(l2Idx),
             accent: const Color(0xFF38BDF8),
             width: 82 * avgScale,
-            onChanged: (d) => _setSimpleButton(12, d),
+            onChanged: (d) => _setSimpleButton(l2Idx, d),
           ),
         ] else if (hasZ) ...[
           const SizedBox(height: 8),
           _ShoulderTrigger(
             label: 'Z',
-            pressed: _pressedButtons.contains(12),
+            pressed: _pressedButtons.contains(l2Idx),
             accent: const Color(0xFF60A5FA),
             width: 82 * avgScale,
-            onChanged: (d) => _setSimpleButton(12, d),
+            onChanged: (d) => _setSimpleButton(l2Idx, d),
           ),
         ],
       ],
@@ -825,33 +1069,46 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       children: [
         _ShoulderTrigger(
           label: hasDualLR ? 'R1' : 'R',
-          pressed: _pressedButtons.contains(11),
+          pressed: _pressedButtons.contains(r1Idx),
           accent: widget.accent,
           width: 82 * avgScale,
-          onChanged: (d) => _setSimpleButton(11, d),
+          onChanged: (d) => _setSimpleButton(r1Idx, d),
         ),
         if (hasDualLR) ...[
           const SizedBox(height: 8),
           _ShoulderTrigger(
             label: 'R2',
-            pressed: _pressedButtons.contains(13),
+            pressed: _pressedButtons.contains(r2Idx),
             accent: const Color(0xFF38BDF8),
             width: 82 * avgScale,
-            onChanged: (d) => _setSimpleButton(13, d),
+            onChanged: (d) => _setSimpleButton(r2Idx, d),
           ),
         ],
       ],
     );
 
+    final bool dualPad = cfg.showBothDpadAndStick;
     final dpadWidget = _DirectionalPadPro(
-      size: padSize,
+      size: dualPad ? (padSize * 0.78).clamp(96.0, 160.0) : padSize,
       consoleId: widget.consoleId,
-      useAnalog: widget.useAnalogStick,
+      useAnalog: dualPad ? false : widget.useAnalogStick,
       accent: widget.accent,
       hapticsEnabled: cfg.hapticsEnabled,
       deadzone: cfg.deadzone,
       onBatch: widget.onInputBatch,
     );
+
+    final stickWidget = dualPad
+        ? _DirectionalPadPro(
+            size: (padSize * 0.78).clamp(96.0, 160.0),
+            consoleId: widget.consoleId,
+            useAnalog: true,
+            accent: const Color(0xFF38BDF8),
+            hapticsEnabled: cfg.hapticsEnabled,
+            deadzone: cfg.deadzone,
+            onBatch: widget.onInputBatch,
+          )
+        : null;
 
     final faceWidget = _FaceButtonsCluster(
       size: faceSize,
@@ -866,7 +1123,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       children: [
         if (hasSelect) ...[
           _SystemPillButton(
-            label: widget.consoleId == 'md' ? 'MODE' : 'SELECT',
+            label: _selectLabel(),
             pressed: _pressedButtons.contains(2),
             accent: widget.accent,
             onChanged: (d) => _setSimpleButton(2, d),
@@ -879,14 +1136,16 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           accent: widget.accent,
           onChanged: (d) => _setSimpleButton(3, d),
         ),
-        const SizedBox(width: 10),
-        _SystemPillButton(
-          label: '2×',
-          pressed: _fastForwardActive,
-          accent: widget.accent,
-          toggleMode: true,
-          onTapToggle: _toggleFastForward,
-        ),
+        if (!cfg.isElementHidden('ff')) ...[
+          const SizedBox(width: 10),
+          _SystemPillButton(
+            label: _fastForwardLabel(),
+            pressed: _fastForwardActive,
+            accent: widget.accent,
+            toggleMode: true,
+            onTapToggle: _toggleFastForward,
+          ),
+        ],
         if (cfg.showTurboButton) ...[
           const SizedBox(width: 10),
           _SystemPillButton(
@@ -899,7 +1158,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
         if (cfg.showMacroAB) ...[
           const SizedBox(width: 10),
           _SystemPillButton(
-            label: 'A+B',
+            label: cfg.macroLabel,
             pressed: _macroABHeld,
             accent: const Color(0xFF10B981),
             onChanged: _setMacroABHeld,
@@ -917,6 +1176,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
             left: leftHanded ? null : 4,
             right: leftHanded ? 4 : null,
             child: _wrapEditable(
+              elementId: 'l',
               tag: 'Gatillos L',
               offset: cfg.leftShoulderOffset,
               onDrag: (d) => _nudgeOffset(
@@ -934,6 +1194,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
             right: leftHanded ? null : 4,
             left: leftHanded ? 4 : null,
             child: _wrapEditable(
+              elementId: 'r',
               tag: 'Gatillos R',
               offset: cfg.rightShoulderOffset,
               onDrag: (d) => _nudgeOffset(
@@ -946,11 +1207,12 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
             ),
           ),
         Positioned(
-          bottom: 10,
+          bottom: dualPad ? 132 : 10,
           left: leftHanded ? null : 4,
           right: leftHanded ? 4 : null,
           child: _wrapEditable(
-            tag: widget.useAnalogStick ? 'Stick' : 'D-Pad',
+            elementId: 'dpad',
+            tag: (!dualPad && widget.useAnalogStick) ? 'Stick' : 'D-Pad',
             offset: cfg.dpadOffset,
             onDrag: (d) => _nudgeOffset(
               d,
@@ -961,11 +1223,30 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
             child: dpadWidget,
           ),
         ),
+        if (stickWidget != null)
+          Positioned(
+            bottom: 8,
+            left: leftHanded ? null : 36,
+            right: leftHanded ? 36 : null,
+            child: _wrapEditable(
+              elementId: 'stick',
+              tag: 'Stick',
+              offset: cfg.stickOffset,
+              onDrag: (d) => _nudgeOffset(
+                d,
+                (c) => c.stickOffset,
+                (c, o) => c.copyWith(stickOffset: o),
+                constraints,
+              ),
+              child: stickWidget,
+            ),
+          ),
         Positioned(
           bottom: 10,
           right: leftHanded ? null : 4,
           left: leftHanded ? 4 : null,
           child: _wrapEditable(
+            elementId: 'face',
             tag: 'Botones',
             offset: cfg.faceOffset,
             onDrag: (d) => _nudgeOffset(
@@ -983,6 +1264,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           right: 0,
           child: Center(
             child: _wrapEditable(
+              elementId: 'sys',
               tag: 'Barra',
               offset: cfg.systemBarOffset,
               onDrag: (d) => _nudgeOffset(
@@ -1110,7 +1392,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           children: [
             if (hasSelect)
               _SystemPillButton(
-                label: widget.consoleId == 'md' ? 'MODE' : 'SELECT',
+                label: _selectLabel(),
                 pressed: _pressedButtons.contains(2),
                 accent: widget.accent,
                 onChanged: (d) => _setSimpleButton(2, d),
@@ -1121,13 +1403,14 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
               accent: widget.accent,
               onChanged: (d) => _setSimpleButton(3, d),
             ),
-            _SystemPillButton(
-              label: '2×',
-              pressed: _fastForwardActive,
-              accent: widget.accent,
-              toggleMode: true,
-              onTapToggle: _toggleFastForward,
-            ),
+            if (!_cfg.isElementHidden('ff'))
+              _SystemPillButton(
+                label: _fastForwardLabel(),
+                pressed: _fastForwardActive,
+                accent: widget.accent,
+                toggleMode: true,
+                onTapToggle: _toggleFastForward,
+              ),
             if (_cfg.showTurboButton)
               _SystemPillButton(
                 label: 'TURBO',
@@ -1137,7 +1420,7 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
               ),
             if (_cfg.showMacroAB)
               _SystemPillButton(
-                label: 'A+B',
+                label: _cfg.macroLabel,
                 pressed: _macroABHeld,
                 accent: const Color(0xFF10B981),
                 onChanged: _setMacroABHeld,

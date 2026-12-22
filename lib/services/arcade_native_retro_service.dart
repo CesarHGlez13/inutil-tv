@@ -124,6 +124,7 @@ class ArcadeNativeRetroService {
   final List<int> _slotMasks = [0, 0, 0, 0];
   final List<List<int>> _slotAxes = List.generate(4, (_) => [0, 0, 0, 0]);
   final List<List<int>> _slotRawAxes = List.generate(4, (_) => [0, 0, 0, 0, 0, 0, 0, 0]);
+  String _activeConsoleId = 'snes';
 
   static bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -151,6 +152,7 @@ class ArcadeNativeRetroService {
       _slotMasks[i] = 0;
     }
     try {
+      _activeConsoleId = consoleId.toLowerCase();
       final res = await _ch.invokeMethod<Map<Object?, Object?>>('startSession', {
         'consoleId': consoleId.toLowerCase(),
         'romPath': romPath,
@@ -196,15 +198,21 @@ class ArcadeNativeRetroService {
           raw[ai] = val;
           analogDirty = true;
         }
-        // También refleja stick izquierdo en D-Pad para consolas 2D que no leen ANALOG
-        if (idx == 16) {
-          mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
-        } else if (idx == 17) {
-          mask = val >= 10000 ? (mask | (1 << 6)) : (mask & ~(1 << 6));
-        } else if (idx == 18) {
-          mask = val >= 10000 ? (mask | (1 << 5)) : (mask & ~(1 << 5));
-        } else if (idx == 19) {
-          mask = val >= 10000 ? (mask | (1 << 4)) : (mask & ~(1 << 4));
+        // Solo reflejar stick izquierdo en D-Pad para consolas 2D que no leen ANALOG.
+        // NUNCA en N64/PS1/PSP porque el D-Pad controla cámara/armas/ítems aparte!
+        final is3dAnalogConsole = _activeConsoleId == 'n64' ||
+            _activeConsoleId == 'ps1' ||
+            _activeConsoleId == 'psp';
+        if (!is3dAnalogConsole) {
+          if (idx == 16) {
+            mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
+          } else if (idx == 17) {
+            mask = val >= 10000 ? (mask | (1 << 6)) : (mask & ~(1 << 6));
+          } else if (idx == 18) {
+            mask = val >= 10000 ? (mask | (1 << 5)) : (mask & ~(1 << 5));
+          } else if (idx == 19) {
+            mask = val >= 10000 ? (mask | (1 << 4)) : (mask & ~(1 << 4));
+          }
         }
       }
     }
@@ -469,6 +477,51 @@ class ArcadeNativeRetroService {
     if (args.isEmpty) return;
     try {
       await _ch.invokeMethod<bool>('setGamepadConfig', args);
+    } catch (_) {}
+  }
+
+  /// Configura el multiplicador de velocidad rápida (`1.5×`, `2.0×`, `3.0×`).
+  Future<void> setFastForwardSpeed(double multiplier) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setFastForwardSpeed', {
+        'multiplier': multiplier.clamp(1.25, 3.5),
+      });
+    } catch (_) {}
+  }
+
+  /// Aplica un mapa personalizado de botones físicos (Android KeyEvent keyCode -> Libretro bit 0..15).
+  Future<void> setHardwareKeyMap(Map<int, int> keyCodeToBit) async {
+    if (!_isAndroid) return;
+    try {
+      final serialized = <String, int>{
+        for (final e in keyCodeToBit.entries) '${e.key}': e.value,
+      };
+      await _ch.invokeMethod<bool>('setHardwareKeyMap', {'map': serialized});
+    } catch (_) {}
+  }
+
+  /// Espera el siguiente botón pulsado en un mando físico Bluetooth/USB y devuelve
+  /// `{'keyCode': int, 'label': String}` o `null` si se canceló.
+  Future<Map<String, dynamic>?> captureNextHardwareKey() async {
+    if (!_isAndroid) return null;
+    try {
+      final res = await _ch
+          .invokeMethod<Map<Object?, Object?>>('captureNextHardwareKey');
+      if (res == null) return null;
+      return {
+        'keyCode': (res['keyCode'] as num?)?.toInt() ?? 0,
+        'label': (res['label'] ?? '').toString(),
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> cancelHardwareKeyCapture() async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('cancelHardwareKeyCapture');
     } catch (_) {}
   }
 

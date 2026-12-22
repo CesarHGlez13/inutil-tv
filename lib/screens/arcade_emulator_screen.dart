@@ -16,6 +16,7 @@ import '../services/error_telemetry_service.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/arcade_controls_studio_sheet.dart';
 import '../widgets/arcade_touch_gamepad.dart';
 import '../widgets/tv_focusable.dart';
 
@@ -94,8 +95,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   double _controlScale = 1.0;
   double _controlOpacity = 0.72;
   ArcadeControlConfig _ctrlCfg = const ArcadeControlConfig();
+  ArcadeControlProfileScope _controlScope = ArcadeControlProfileScope.console;
   bool _editingControls = false;
+  String? _selectedEditElement;
   int _saveSlot = 1;
+  String _saveBasePath = '';
   ArcadePerfMode _perfMode = ArcadePerfMode.auto;
   final ValueNotifier<String?> _toastNotifier = ValueNotifier<String?>(null);
   final ValueNotifier<String?> _perfBadgeNotifier = ValueNotifier<String?>(null);
@@ -131,6 +135,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         _notifiedHostReconnecting = false;
         if (mounted) _showToast('Conexión de sala restablecida');
         if (_rollbackActive) {
+          if (_mpHost.hasUdpRelay) {
+            unawaited(_nativeRetro.setUdpRelay(
+              host: _mpHost.udpRelayHost,
+              port: _mpHost.udpRelayPort,
+              token: _mpHost.udpToken,
+            ));
+          }
           unawaited(_triggerManualResync(silent: true));
         }
       },
@@ -178,6 +189,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         captureInput: capture,
       ),
     );
+    unawaited(_nativeRetro.setHardwareKeyMap(_ctrlCfg.hwKeyMap));
+    unawaited(_nativeRetro.setFastForwardSpeed(_ctrlCfg.fastForwardSpeed));
   }
 
   @override
@@ -271,6 +284,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     final c = widget.rollbackClient;
     if (!mounted || c == null || !_isNativeActive) return;
     if (_rollbackActive) {
+      if (c.hasUdpRelay) {
+        unawaited(_nativeRetro.setUdpRelay(
+          host: c.udpRelayHost,
+          port: c.udpRelayPort,
+          token: c.udpToken,
+        ));
+      }
       unawaited(_nativeRetro.requestResync());
       c.requestRollbackResync();
       // Respaldo compatible si el servidor en línea aún no reenvía `rb_resync_req`
@@ -338,24 +358,80 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     }
   }
 
+  String get _consoleCfgKey =>
+      'inutix_arcade_ctrl_cfg_console_${widget.game.consoleId}';
+  String get _gameCfgKey => 'inutix_arcade_ctrl_cfg_game_${widget.game.id}';
+
+  String _defaultArcadeLayoutForGame() {
+    final fn = widget.game.fileName.toLowerCase();
+    final t = widget.game.title.toLowerCase();
+    if (fn.contains('/neogeo/') ||
+        fn.contains('mslug') ||
+        fn.contains('kof') ||
+        fn.contains('samsho') ||
+        fn.contains('fatfury') ||
+        fn.contains('garou') ||
+        t.contains('king of fighters') ||
+        t.contains('metal slug') ||
+        t.contains('samurai shodown') ||
+        t.contains('fatal fury') ||
+        t.contains('garou') ||
+        t.contains('art of fighting') ||
+        t.contains('last blade') ||
+        t.contains('blazing star') ||
+        t.contains('shock troopers') ||
+        t.contains('sengoku') ||
+        t.contains('windjammers') ||
+        t.contains('super sidekicks') ||
+        t.contains('real bout')) {
+      return 'neogeo';
+    }
+    return 'capcom6';
+  }
+
   Future<void> _loadPadPrefs() async {
     try {
       final sp = await SharedPreferences.getInstance();
       if (!mounted) return;
-      final rawCfg = sp.getString(_kControlConfigKey);
+      final gameRaw = sp.getString(_gameCfgKey);
+      final consoleRaw = sp.getString(_consoleCfgKey);
+      final globalRaw = sp.getString(_kControlConfigKey);
+
+      ArcadeControlProfileScope detectedScope = ArcadeControlProfileScope.console;
+      String? pickedRaw;
+      if (gameRaw != null && gameRaw.isNotEmpty) {
+        pickedRaw = gameRaw;
+        detectedScope = ArcadeControlProfileScope.game;
+      } else if (consoleRaw != null && consoleRaw.isNotEmpty) {
+        pickedRaw = consoleRaw;
+        detectedScope = ArcadeControlProfileScope.console;
+      } else if (globalRaw != null && globalRaw.isNotEmpty) {
+        pickedRaw = globalRaw;
+        detectedScope = ArcadeControlProfileScope.global;
+      }
+
       final legacyScale = (sp.getDouble(_kScaleKey) ?? 1.0).clamp(0.75, 1.35);
       final legacyOpacity =
           (sp.getDouble(_kOpacityKey) ?? 0.72).clamp(0.18, 1.0);
       final legacyHaptics = sp.getBool(_kHapticsKey) ?? true;
-      final loaded = rawCfg != null && rawCfg.isNotEmpty
-          ? ArcadeControlConfig.decode(rawCfg)
+      var loaded = pickedRaw != null
+          ? ArcadeControlConfig.decode(pickedRaw)
           : ArcadeControlConfig(
               padScale: legacyScale,
               faceScale: legacyScale,
               opacity: legacyOpacity,
               hapticLevel: legacyHaptics ? 1 : 0,
+              arcadeLayout: _defaultArcadeLayoutForGame(),
             );
+      // En Maquinitas, auto-detectar Neo Geo (4 botones A/B/C/D) vs Capcom (6 botones)
+      // salvo que exista un perfil personalizado específico para este juego.
+      if (widget.game.consoleId == 'arcade' &&
+          detectedScope != ArcadeControlProfileScope.game) {
+        loaded = loaded.copyWith(arcadeLayout: _defaultArcadeLayoutForGame());
+      }
+
       setState(() {
+        _controlScope = detectedScope;
         _ctrlCfg = loaded;
         _controlScale = loaded.padScale;
         _controlOpacity = loaded.opacity;
@@ -372,7 +448,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   Future<void> _savePadPrefs() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      await sp.setString(_kControlConfigKey, _ctrlCfg.encode());
+      final encoded = _ctrlCfg.encode();
+      switch (_controlScope) {
+        case ArcadeControlProfileScope.game:
+          await sp.setString(_gameCfgKey, encoded);
+          break;
+        case ArcadeControlProfileScope.console:
+          await sp.setString(_consoleCfgKey, encoded);
+          break;
+        case ArcadeControlProfileScope.global:
+          await sp.setString(_kControlConfigKey, encoded);
+          break;
+      }
       await sp.setDouble(_kScaleKey, _ctrlCfg.padScale);
       await sp.setDouble(_kOpacityKey, _ctrlCfg.opacity);
       await sp.setBool(_kHapticsKey, _ctrlCfg.hapticsEnabled);
@@ -450,6 +537,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
       final saveFile =
           await ArcadeCatalogService.instance.saveStateFile(widget.game.id);
+      _saveBasePath = saveFile.path;
       if (!mounted) return;
 
       // ── LIGA 2: Motor Nativo C++ Libretro (Android NDK + GGPO Rollback) ──
@@ -493,6 +581,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         return;
       }
 
+      if (!mounted) return;
       final accentCss = _colorToHexCss(AppColors.accentFor(context));
 
       await _nativeRetro.stopSession();
@@ -1938,13 +2027,46 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     });
   }
 
-  String _nativeSlotPath(String basePath) =>
-      _saveSlot == 1 ? '$basePath.native' : '$basePath.slot$_saveSlot.native';
+  String _nativeSlotPath(String basePath, [int? slotOverride]) {
+    final s = slotOverride ?? _saveSlot;
+    return s == 1 ? '$basePath.native' : '$basePath.slot$s.native';
+  }
 
   void _cycleSaveSlot() {
     HapticFeedback.selectionClick();
-    setState(() => _saveSlot = (_saveSlot % 3) + 1);
+    setState(() => _saveSlot = (_saveSlot % 5) + 1);
     _showToast('Ranura de guardado $_saveSlot seleccionada');
+  }
+
+  Future<void> _saveToSlot(int slot) async {
+    if (!_isNativeActive) return;
+    HapticFeedback.lightImpact();
+    final base = _saveBasePath.isNotEmpty
+        ? _saveBasePath
+        : (await ArcadeCatalogService.instance.saveStateFile(widget.game.id))
+            .path;
+    final ok = await _nativeRetro.saveState(_nativeSlotPath(base, slot));
+    _showToast(
+      ok ? 'Partida guardada (Ranura $slot)' : 'No se pudo guardar',
+    );
+  }
+
+  Future<void> _loadFromSlot(int slot) async {
+    if (!_isNativeActive) return;
+    HapticFeedback.lightImpact();
+    final base = _saveBasePath.isNotEmpty
+        ? _saveBasePath
+        : (await ArcadeCatalogService.instance.saveStateFile(widget.game.id))
+            .path;
+    final f = File(_nativeSlotPath(base, slot));
+    if (!await f.exists()) {
+      _showToast('No hay partida guardada en la Ranura $slot');
+      return;
+    }
+    final ok = await _nativeRetro.loadState(f.path);
+    _showToast(
+      ok ? 'Partida cargada (Ranura $slot)' : 'No se pudo cargar la partida',
+    );
   }
 
   Future<void> _saveState() async {
@@ -2085,6 +2207,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _mpHost.removeListener(_onMultiplayerChanged);
     unawaited(_mpHost.stop());
     _mpHost.dispose();
+    if (_ctrlCfg.autoSaveOnExit &&
+        _isNativeActive &&
+        _saveBasePath.isNotEmpty &&
+        !_rollbackActive) {
+      unawaited(_nativeRetro.saveState(_nativeSlotPath(_saveBasePath)));
+    }
     _nativeRetro.setGamepadEventHandler(null);
     unawaited(_nativeRetro.stopSession());
     unawaited(_server.stop());
@@ -2098,6 +2226,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       _menuOpen = false;
       _showTouchControls = true;
       _editingControls = true;
+      _selectedEditElement = 'face';
     });
     if (_isNativeActive && !_rollbackActive) {
       unawaited(_nativeRetro.setPaused(true));
@@ -2107,7 +2236,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   void _exitControlEditor({bool save = true}) {
     HapticFeedback.lightImpact();
-    setState(() => _editingControls = false);
+    setState(() {
+      _editingControls = false;
+      _selectedEditElement = null;
+    });
     if (save) {
       unawaited(_savePadPrefs());
       _showToast('Diseño de controles guardado');
@@ -2118,503 +2250,82 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _syncNativeGamepadConfig();
   }
 
+  void _adjustSelectedElementScale(double delta) {
+    final id = _selectedEditElement;
+    if (id == null) return;
+    HapticFeedback.selectionClick();
+    final cur = _ctrlCfg.scaleForElement(id);
+    final nextMap = Map<String, double>.from(_ctrlCfg.elementScales)
+      ..[id] = (cur + delta).clamp(0.65, 1.45);
+    _updateControlConfig(_ctrlCfg.copyWith(elementScales: nextMap), persist: false);
+  }
+
+  void _toggleSelectedElementHidden() {
+    final id = _selectedEditElement;
+    if (id == null) return;
+    HapticFeedback.selectionClick();
+    final nextHidden = Set<String>.from(_ctrlCfg.hiddenElements);
+    if (!nextHidden.add(id)) {
+      nextHidden.remove(id);
+    }
+    _updateControlConfig(_ctrlCfg.copyWith(hiddenElements: nextHidden), persist: false);
+  }
+
   Future<void> _openControlsCustomizerSheet() async {
     HapticFeedback.selectionClick();
-    final accent = AppColors.accentFor(context);
-    final onAccent =
-        accent.computeLuminance() > 0.55 ? Colors.black : Colors.white;
+    final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
     setState(() => _menuOpen = false);
     _syncNativeGamepadConfig(forceCapture: false);
     if (_isNativeActive && !_rollbackActive) {
       unawaited(_nativeRetro.setPaused(true));
     }
+    if (_saveBasePath.isEmpty) {
+      final f = await ArcadeCatalogService.instance.saveStateFile(widget.game.id);
+      _saveBasePath = f.path;
+    }
+    if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            void applyCfg(ArcadeControlConfig next) {
-              _updateControlConfig(next, persist: true);
-              setSheetState(() {});
-            }
-
-            Widget presetChip(String label, ArcadeControlConfig preset, bool active) {
-              return GestureDetector(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  applyCfg(
-                    preset.copyWith(
-                      showTurboButton: _ctrlCfg.showTurboButton,
-                      showMacroAB: _ctrlCfg.showMacroAB,
-                      swapAB: _ctrlCfg.swapAB,
-                      aspectMode: _ctrlCfg.aspectMode,
-                      hapticLevel: _ctrlCfg.hapticLevel,
-                    ),
-                  );
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: active
-                        ? accent.withValues(alpha: 0.24)
-                        : Colors.white.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: active ? accent : Colors.white.withValues(alpha: 0.14),
-                    ),
-                  ),
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      color: active ? Colors.white : const Color(0xFFD0D5E0),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            Widget sliderRow({
-              required String title,
-              required String valueText,
-              required double value,
-              required double min,
-              required double max,
-              required ValueChanged<double> onChanged,
-            }) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        valueText,
-                        style: TextStyle(
-                          color: accent,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ),
-                  SliderTheme(
-                    data: SliderTheme.of(ctx).copyWith(
-                      activeTrackColor: accent,
-                      inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
-                      thumbColor: Colors.white,
-                      overlayColor: accent.withValues(alpha: 0.18),
-                      trackHeight: 3.5,
-                    ),
-                    child: Slider(
-                      value: value.clamp(min, max),
-                      min: min,
-                      max: max,
-                      onChanged: onChanged,
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            Widget toggleRow({
-              required IconData icon,
-              required String title,
-              required String subtitle,
-              required bool value,
-              required ValueChanged<bool> onChanged,
-            }) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Icon(icon, size: 18, color: accent),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            title,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            subtitle,
-                            style: const TextStyle(
-                              color: Color(0xFF8F96A3),
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch(
-                      value: value,
-                      activeThumbColor: onAccent,
-                      activeTrackColor: accent,
-                      onChanged: (v) {
-                        HapticFeedback.selectionClick();
-                        onChanged(v);
-                      },
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            final maxH = MediaQuery.sizeOf(ctx).height * 0.84;
-            return Container(
-              constraints: BoxConstraints(maxHeight: maxH),
-              decoration: BoxDecoration(
-                color: const Color(0xF511131B),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(height: 10),
-                    Container(
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.24),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 12, 8),
-                      child: Row(
-                        children: [
-                          Icon(Icons.tune_rounded, color: accent, size: 20),
-                          const SizedBox(width: 10),
-                          const Expanded(
-                            child: Text(
-                              'Personalizar controles y pantalla',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              applyCfg(const ArcadeControlConfig());
-                              _showToast('Controles restablecidos');
-                            },
-                            child: const Text(
-                              'Restablecer',
-                              style: TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Botón principal: Editor visual arrastrable
-                            if (_landscape)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 14),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: FilledButton.icon(
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: accent,
-                                      foregroundColor: onAccent,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 11,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                    onPressed: () {
-                                      Navigator.of(sheetCtx).pop();
-                                      _enterControlEditor();
-                                    },
-                                    icon: const Icon(
-                                      Icons.open_with_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text(
-                                      'Mover botones libremente en pantalla',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                            // Presets rápidos
-                            const Text(
-                              'Diseños rápidos',
-                              style: TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                presetChip(
-                                  'Estándar',
-                                  ArcadeControlConfig.standard,
-                                  !_ctrlCfg.leftHanded &&
-                                      (_ctrlCfg.padScale - 1.0).abs() < 0.05 &&
-                                      !_ctrlCfg.hasCustomOffsets,
-                                ),
-                                presetChip(
-                                  'Compacto',
-                                  ArcadeControlConfig.compact,
-                                  (_ctrlCfg.padScale - 0.85).abs() < 0.05,
-                                ),
-                                presetChip(
-                                  'Dedos grandes',
-                                  ArcadeControlConfig.large,
-                                  (_ctrlCfg.padScale - 1.22).abs() < 0.05,
-                                ),
-                                presetChip(
-                                  'Modo Zurdo',
-                                  ArcadeControlConfig.leftHandedPreset,
-                                  _ctrlCfg.leftHanded,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-
-                            // Sliders continuos
-                            sliderRow(
-                              title: 'Tamaño D-Pad / Stick',
-                              valueText: '${(_ctrlCfg.padScale * 100).round()}%',
-                              value: _ctrlCfg.padScale,
-                              min: 0.75,
-                              max: 1.35,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(padScale: v)),
-                            ),
-                            sliderRow(
-                              title: 'Tamaño Botones A/B/X/Y',
-                              valueText: '${(_ctrlCfg.faceScale * 100).round()}%',
-                              value: _ctrlCfg.faceScale,
-                              min: 0.75,
-                              max: 1.35,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(faceScale: v)),
-                            ),
-                            sliderRow(
-                              title: 'Transparencia / Opacidad',
-                              valueText: '${(_ctrlCfg.opacity * 100).round()}%',
-                              value: _ctrlCfg.opacity,
-                              min: 0.18,
-                              max: 1.0,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(opacity: v)),
-                            ),
-                            sliderRow(
-                              title: 'Zona muerta del Stick / D-Pad',
-                              valueText: '${(_ctrlCfg.deadzone * 100).round()}%',
-                              value: _ctrlCfg.deadzone,
-                              min: 0.08,
-                              max: 0.35,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(deadzone: v)),
-                            ),
-                            const SizedBox(height: 8),
-
-                            // Vibración graduada
-                            const Text(
-                              'Intensidad de vibración',
-                              style: TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                for (final entry in const [
-                                  (0, 'Apagada'),
-                                  (1, 'Suave'),
-                                  (2, 'Fuerte'),
-                                ])
-                                  ChoiceChip(
-                                    label: Text(entry.$2),
-                                    selected: _ctrlCfg.hapticLevel == entry.$1,
-                                    selectedColor: accent.withValues(alpha: 0.28),
-                                    backgroundColor:
-                                        Colors.white.withValues(alpha: 0.06),
-                                    labelStyle: TextStyle(
-                                      color: _ctrlCfg.hapticLevel == entry.$1
-                                          ? Colors.white
-                                          : const Color(0xFFCBD5E1),
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                    onSelected: (_) {
-                                      HapticFeedback.selectionClick();
-                                      applyCfg(_ctrlCfg.copyWith(
-                                          hapticLevel: entry.$1));
-                                    },
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-
-                            // Relación de pantalla
-                            const Text(
-                              'Relación de pantalla',
-                              style: TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                for (final entry in const [
-                                  ('original', 'Original (4:3)'),
-                                  ('wide', 'Ancha (16:9)'),
-                                  ('stretch', 'Pantalla completa'),
-                                ])
-                                  ChoiceChip(
-                                    label: Text(entry.$2),
-                                    selected: _ctrlCfg.aspectMode == entry.$1,
-                                    selectedColor: accent.withValues(alpha: 0.28),
-                                    backgroundColor:
-                                        Colors.white.withValues(alpha: 0.06),
-                                    labelStyle: TextStyle(
-                                      color: _ctrlCfg.aspectMode == entry.$1
-                                          ? Colors.white
-                                          : const Color(0xFFCBD5E1),
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                    onSelected: (_) {
-                                      HapticFeedback.selectionClick();
-                                      applyCfg(_ctrlCfg.copyWith(
-                                          aspectMode: entry.$1));
-                                    },
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-
-                            // Switches avanzados
-                            toggleRow(
-                              icon: Icons.bolt_rounded,
-                              title: 'Botón TURBO (Disparo rápido)',
-                              subtitle:
-                                  'Mantén pulsado para disparar automáticamente a 15 Hz',
-                              value: _ctrlCfg.showTurboButton,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(showTurboButton: v)),
-                            ),
-                            toggleRow(
-                              icon: Icons.layers_rounded,
-                              title: 'Botón combo A+B',
-                              subtitle:
-                                  'Presiona A y B al mismo tiempo con un solo dedo',
-                              value: _ctrlCfg.showMacroAB,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(showMacroAB: v)),
-                            ),
-                            toggleRow(
-                              icon: Icons.swap_horiz_rounded,
-                              title: 'Modo Zurdo',
-                              subtitle:
-                                  'Coloca el D-Pad/Stick a la derecha y botones a la izquierda',
-                              value: _ctrlCfg.leftHanded,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(leftHanded: v)),
-                            ),
-                            toggleRow(
-                              icon: Icons.sports_esports_rounded,
-                              title: 'Invertir botones A ↔ B / X ↔ Y',
-                              subtitle:
-                                  'Aplica al mando táctil y a controles Bluetooth/USB (Xbox/PS)',
-                              value: _ctrlCfg.swapAB,
-                              onChanged: (v) =>
-                                  applyCfg(_ctrlCfg.copyWith(swapAB: v)),
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.04),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.08),
-                                ),
-                              ),
-                              child: const Row(
-                                children: [
-                                  Icon(
-                                    Icons.tv_rounded,
-                                    size: 16,
-                                    color: Color(0xFF38BDF8),
-                                  ),
-                                  SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Mandos Bluetooth/USB y Android TV activos (hasta 4 jugadores). Pulsa SELECT + START o botón Menú para abrir este menú.',
-                                      style: TextStyle(
-                                        color: Color(0xFF94A3B8),
-                                        fontSize: 11,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => ArcadeControlsStudioSheet(
+        consoleId: widget.game.consoleId,
+        consoleShortName: console.shortName,
+        gameTitle: widget.game.title,
+        saveBasePath: _saveBasePath,
+        landscape: _landscape,
+        isNativeActive: _isNativeActive,
+        initialConfig: _ctrlCfg,
+        initialScope: _controlScope,
+        useAnalogStick: _useAnalogStick,
+        crtFilter: _crtFilter,
+        activeSaveSlot: _saveSlot,
+        nativeRetro: _nativeRetro,
+        onConfigChanged: (next) => _updateControlConfig(next, persist: true),
+        onScopeChanged: (sc) {
+          setState(() => _controlScope = sc);
+          unawaited(_savePadPrefs());
+        },
+        onUseAnalogChanged: (useAnalog) {
+          setState(() => _useAnalogStick = useAnalog);
+          unawaited(_savePadPrefs());
+        },
+        onCrtChanged: (enabled) {
+          setState(() => _crtFilter = enabled);
+          if (_isNativeActive) unawaited(_nativeRetro.setCrtFilter(enabled));
+        },
+        onSaveSlotSelected: (s) => setState(() => _saveSlot = s),
+        onSaveToSlot: _saveToSlot,
+        onLoadFromSlot: _loadFromSlot,
+        onOpenVisualEditor: _enterControlEditor,
+        onResetAll: () {
+          _updateControlConfig(
+            ArcadeControlConfig(arcadeLayout: _defaultArcadeLayoutForGame()),
+            persist: true,
+          );
+          _showToast('Controles restablecidos');
+        },
+      ),
     );
     if (!mounted) return;
     if (!_editingControls) {
@@ -2826,72 +2537,133 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       hapticsEnabled: _hapticsEnabled,
                       config: _ctrlCfg,
                       editMode: _editingControls,
+                      selectedEditElement: _selectedEditElement,
+                      onSelectEditElement: (id) =>
+                          setState(() => _selectedEditElement = id),
                       onEditConfigChanged: (next) =>
                           _updateControlConfig(next, persist: false),
                       onInputBatch: _sendInputBatch,
                     ),
                   ),
 
-                // ── Barra flotante del Editor Visual de Controles ─────────────
+                // ── Barra flotante del Editor Visual Pro (Mover + Redimensionar + Ocultar) ──
                 if (_editingControls)
                   Positioned(
                     top: 10,
-                    left: 0,
-                    right: 0,
+                    left: 8,
+                    right: 8,
                     child: SafeArea(
                       child: Center(
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
+                            horizontal: 10,
                             vertical: 6,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xEB10121A),
+                            color: const Color(0xF010121A),
                             borderRadius: BorderRadius.circular(18),
                             border: Border.all(
-                              color: accent.withValues(alpha: 0.7),
+                              color: const Color(0xFF38BDF8).withValues(alpha: 0.7),
                             ),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.open_with_rounded,
-                                  size: 16, color: accent),
-                              const SizedBox(width: 8),
-                              const Text(
-                                'Arrastra los controles',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.open_with_rounded,
+                                    size: 15, color: Color(0xFF38BDF8)),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _selectedEditElement != null
+                                      ? '${const {'dpad': 'D-Pad', 'stick': 'Stick', 'face': 'Botones', 'l': 'Gatillo L', 'r': 'Gatillo R', 'sys': 'Barra'}[_selectedEditElement] ?? _selectedEditElement} · ${(_ctrlCfg.scaleForElement(_selectedEditElement!) * 100).round()}%'
+                                      : 'Toca y arrastra',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              TextButton(
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  foregroundColor: const Color(0xFFCBD5E1),
+                                if (_selectedEditElement != null) ...[
+                                  const SizedBox(width: 8),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 30,
+                                      minHeight: 30,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline_rounded,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
+                                    onPressed: () =>
+                                        _adjustSelectedElementScale(-0.08),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 30,
+                                      minHeight: 30,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.add_circle_outline_rounded,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
+                                    onPressed: () =>
+                                        _adjustSelectedElementScale(0.08),
+                                  ),
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: const Color(0xFF7DD3FC),
+                                    ),
+                                    onPressed: _toggleSelectedElementHidden,
+                                    child: Text(
+                                      _ctrlCfg.isElementHidden(
+                                              _selectedEditElement!)
+                                          ? 'Mostrar'
+                                          : 'Ocultar',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(width: 4),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    foregroundColor: const Color(0xFFCBD5E1),
+                                  ),
+                                  onPressed: () => _updateControlConfig(
+                                    _ctrlCfg.resetOffsets(),
+                                    persist: false,
+                                  ),
+                                  child: const Text(
+                                    'Restablecer',
+                                    style: TextStyle(fontSize: 11.5),
+                                  ),
                                 ),
-                                onPressed: () => _updateControlConfig(
-                                  _ctrlCfg.resetOffsets(),
-                                  persist: false,
+                                const SizedBox(width: 4),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    backgroundColor: accent,
+                                    foregroundColor:
+                                        accent.computeLuminance() > 0.55
+                                            ? Colors.black
+                                            : Colors.white,
+                                  ),
+                                  onPressed: () => _exitControlEditor(save: true),
+                                  child: const Text(
+                                    'Guardar',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
                                 ),
-                                child: const Text('Restablecer'),
-                              ),
-                              const SizedBox(width: 4),
-                              FilledButton(
-                                style: FilledButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  backgroundColor: accent,
-                                  foregroundColor:
-                                      accent.computeLuminance() > 0.55
-                                          ? Colors.black
-                                          : Colors.white,
-                                ),
-                                onPressed: () => _exitControlEditor(save: true),
-                                child: const Text('Guardar'),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),

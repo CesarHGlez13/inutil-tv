@@ -119,6 +119,8 @@ struct EngineState {
     std::atomic<bool> muted{false};
     std::atomic<bool> crtFilter{false};
     std::atomic<bool> fastForward{false};
+    std::atomic<float> fastForwardMultiplier{2.0f};
+    bool gameLoaded{false};
     std::atomic<bool> inRollbackFrame{false};
     std::atomic<int> measuredFps{60};
 
@@ -617,7 +619,10 @@ void emulationLoop() {
 
         double fps = std::clamp(gEngine.targetFps, 30.0, 120.0);
         if (gEngine.fastForward.load(std::memory_order_relaxed) && !gEngine.rollback.isActive()) {
-            fps *= 2.0;
+            double mult = std::clamp<double>(
+                static_cast<double>(gEngine.fastForwardMultiplier.load(std::memory_order_relaxed)),
+                1.25, 3.5);
+            fps *= mult;
         }
         auto frameDur = microseconds(static_cast<long long>(1000000.0 / fps)) +
                         milliseconds(extraPacingMs);
@@ -649,8 +654,11 @@ void unloadInternal() {
     gEngine.audio.stop();
 
     if (gEngine.core.handle) {
-        saveSramToDisk();
-        if (gEngine.core.unload_game) gEngine.core.unload_game();
+        if (gEngine.gameLoaded) {
+            saveSramToDisk();
+            if (gEngine.core.unload_game) gEngine.core.unload_game();
+            gEngine.gameLoaded = false;
+        }
         if (gEngine.core.deinit) gEngine.core.deinit();
         dlclose(gEngine.core.handle);
         gEngine.core = CoreApi{};
@@ -834,11 +842,17 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["melonds_jit_enable"] = "enabled";
     gEngine.coreVars["melonds_language"] = "Spanish";
     gEngine.coreVars["melonds_boot_directly"] = "enabled";
-    // 2D / Arcade
+    // 2D / Arcade (FinalBurn Neo 1.0.0.3 + SNES + GBA + Genesis)
     gEngine.coreVars["snes9x_frameskip"] = "disabled";
     gEngine.coreVars["mgba_frameskip"] = "0";
     gEngine.coreVars["genesis_plus_gx_blargg_ntsc_filter"] = "disabled";
     gEngine.coreVars["fba-cpu-speed-adjust"] = "100";
+    gEngine.coreVars["fbneo-cpu-speed-adjust"] = "100%";
+    gEngine.coreVars["fbneo-frameskip-type"] = "disabled";
+    gEngine.coreVars["fbneo-diagnostic-input"] = "None";
+    gEngine.coreVars["fbneo-neogeo-mode"] = "DIPSWITCH";
+    gEngine.coreVars["fbneo-allow-depth-32"] = "enabled";
+    gEngine.coreVars["fbneo-memcard-mode"] = "per-game";
 
     void* handle = dlopen(corePath.c_str(), RTLD_LAZY);
     if (!handle) {
@@ -928,11 +942,13 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
         gameInfo.size = gEngine.romData.size();
     }
 
+    gEngine.gameLoaded = false;
     if (!api.load_game(&gameInfo)) {
         LOGE("retro_load_game failed for %s (%s)", gEngine.coreName.c_str(), romPath.c_str());
         unloadInternal();
         return JNI_FALSE;
     }
+    gEngine.gameLoaded = true;
 
     if (api.set_controller_port_device) {
         for (unsigned p = 0; p < 4; ++p) {
@@ -1206,6 +1222,13 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeDrainOutboundPackets(JNIEnv* env, 
     env->SetByteArrayRegion(arr, 0, static_cast<jsize>(newest.size()),
                             reinterpret_cast<const jbyte*>(newest.data()));
     return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetFastForwardSpeed(
+    JNIEnv*, jobject, jfloat multiplier) {
+    float clamped = std::clamp(static_cast<float>(multiplier), 1.25f, 3.5f);
+    gEngine.fastForwardMultiplier.store(clamped, std::memory_order_relaxed);
 }
 
 JNIEXPORT jintArray JNICALL

@@ -10,6 +10,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#ifdef __ANDROID__
+#include <android/log.h>
+#define RB_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "InutixRollback", __VA_ARGS__)
+#else
+#define RB_LOGI(...) ((void)0)
+#endif
 
 namespace inutix {
 
@@ -278,6 +284,7 @@ void RollbackEngine::setUdpRelay(const std::string& relayHost, int relayPort, ui
     udpRelayActive_ = false;
     lastUdpRelayRecvMs_ = 0;
     lastUdpRelayKeepaliveMs_ = 0;
+    RB_LOGI("Configured UDP Relay %s:%d token=%u", resolvedIp.c_str(), relayPort, roomToken);
 }
 
 std::string RollbackEngine::discoveredPublicEndpoint() const {
@@ -441,13 +448,11 @@ void RollbackEngine::pollUdp() {
             }
         };
         sendTo(pHost, pPort);
-        // Port-prediction ligero para CGNAT móvil secuencial (+1..+4, -1)
-        if (!pHost.empty() && pPort > 1024 && pPort < 65530) {
-            sendTo(pHost, pPort + 1);
-            sendTo(pHost, pPort + 2);
-            sendTo(pHost, pPort + 3);
-            sendTo(pHost, pPort + 4);
-            sendTo(pHost, pPort - 1);
+        // Port-prediction ampliado para CGNAT móvil secuencial (-2..+8)
+        if (!pHost.empty() && pPort > 1024 && pPort < 65525) {
+            for (int delta = -2; delta <= 8; ++delta) {
+                if (delta != 0) sendTo(pHost, pPort + delta);
+            }
         }
         sendTo(lHost, lPort);
     }
@@ -477,19 +482,24 @@ void RollbackEngine::pollUdp() {
             uint32_t rxTok = 0;
             std::memcpy(&rxTok, buf + 4, 4);
             bool tokOk = false;
+            bool newlyLocked = false;
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 if (udpRelayToken_ != 0 && rxTok == udpRelayToken_) {
                     tokOk = true;
-                    // Solo marcar activo para tráfico real del rival (type=1), no solo pong propio
-                    if (buf[10] == kTypeInput) {
+                    const uint8_t ptype = buf[10];
+                    if (ptype == kTypeInput || ptype == kTypePong) {
+                        if (!udpRelayActive_) newlyLocked = true;
                         udpRelayActive_ = true;
                         lastUdpRelayRecvMs_ = nowMs();
                     }
                 }
             }
+            if (newlyLocked) {
+                RB_LOGI("Direct UDP Relay LOCKED (%s:%d)", udpRelayIp_.c_str(), udpRelayPort_);
+            }
             if (tokOk) {
-                ingestRemotePacket(buf + 8, static_cast<size_t>(n - 8));
+                ingestRemotePacket(buf + 8, static_cast<size_t>(n - 8), true, true);
             }
             continue;
         }
@@ -500,8 +510,10 @@ void RollbackEngine::pollUdp() {
             char fromIp[INET_ADDRSTRLEN]{};
             ::inet_ntop(AF_INET, &from.sin_addr, fromIp, sizeof(fromIp));
             int fromPort = ntohs(from.sin_port);
+            bool newlyDirect = false;
             {
                 std::lock_guard<std::mutex> lk(mu_);
+                if (!udpDirect_) newlyDirect = true;
                 udpDirect_ = true;
                 lastUdpRecvMs_ = nowMs();
                 if (fromPort > 0 && fromIp[0] != '\0') {
@@ -509,12 +521,16 @@ void RollbackEngine::pollUdp() {
                     learnedPeerPort_ = fromPort;
                 }
             }
-            ingestRemotePacket(buf, static_cast<size_t>(n));
+            if (newlyDirect) {
+                RB_LOGI("P2P UDP DIRECT LOCKED (%s:%d)", fromIp, fromPort);
+            }
+            ingestRemotePacket(buf, static_cast<size_t>(n), true, false);
         }
     }
 }
 
-void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
+void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
+                                        bool fromUdp, bool fromUdpRelay) {
     if (!data || len < sizeof(RollbackPacketV1)) return;
     RollbackPacket pkt{};
     bool hasEcho = false;
@@ -543,6 +559,12 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!active_) return;
 
+    // Si UDP Directo o Direct UDP Relay ya está activo, descartar paquetes rezagados de TCP/WSS
+    // para que los ecos viejos de ~300 ms no contaminen el RTT real.
+    if (!fromUdp && (udpDirect_ || udpRelayActive_)) {
+        return;
+    }
+
     const uint32_t now = nowMs();
 
     if (pkt.type == kTypePong) {
@@ -558,20 +580,34 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
     }
 
     if (pkt.type == kTypePing) {
-        // Responder pong rápido por UDP directo (a dirección aprendida o configurada)
+        // Responder pong rápido por el mismo transporte UDP (Relay IXU\x01 o P2P directo)
         if (udpFd_ >= 0) {
-            const std::string& dstH = !learnedPeerHost_.empty() ? learnedPeerHost_ : peerHost_;
-            int dstP = learnedPeerPort_ > 0 ? learnedPeerPort_ : peerPort_;
-            if (!dstH.empty() && dstP > 0) {
-                RollbackPacket pong = pkt;
-                pong.type = kTypePong;
-                pong.slot = static_cast<uint8_t>(localSlot_);
+            RollbackPacket pong = pkt;
+            pong.type = kTypePong;
+            pong.slot = static_cast<uint8_t>(localSlot_);
+            if (fromUdpRelay && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0) {
+                uint8_t wrap[8 + sizeof(RollbackPacket)]{};
+                wrap[0] = 'I'; wrap[1] = 'X'; wrap[2] = 'U'; wrap[3] = 1;
+                std::memcpy(wrap + 4, &udpRelayToken_, 4);
+                std::memcpy(wrap + 8, &pong, sizeof(pong));
                 sockaddr_in dst{};
                 dst.sin_family = AF_INET;
-                dst.sin_port = htons(static_cast<uint16_t>(dstP));
-                if (::inet_pton(AF_INET, dstH.c_str(), &dst.sin_addr) == 1) {
-                    ::sendto(udpFd_, &pong, sizeof(pong), 0,
+                dst.sin_port = htons(static_cast<uint16_t>(udpRelayPort_));
+                if (::inet_pton(AF_INET, udpRelayIp_.c_str(), &dst.sin_addr) == 1) {
+                    ::sendto(udpFd_, wrap, sizeof(wrap), 0,
                              reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                }
+            } else {
+                const std::string& dstH = !learnedPeerHost_.empty() ? learnedPeerHost_ : peerHost_;
+                int dstP = learnedPeerPort_ > 0 ? learnedPeerPort_ : peerPort_;
+                if (!dstH.empty() && dstP > 0) {
+                    sockaddr_in dst{};
+                    dst.sin_family = AF_INET;
+                    dst.sin_port = htons(static_cast<uint16_t>(dstP));
+                    if (::inet_pton(AF_INET, dstH.c_str(), &dst.sin_addr) == 1) {
+                        ::sendto(udpFd_, &pong, sizeof(pong), 0,
+                                 reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                    }
                 }
             }
         }

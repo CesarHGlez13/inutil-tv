@@ -117,7 +117,7 @@ public:
     int udpBoundPort() const { return udpBoundPort_; }
 
     /// Alimenta un paquete binario recibido (desde WSS Relay o UDP directo).
-    void ingestRemotePacket(const uint8_t* data, size_t len);
+    void ingestRemotePacket(const uint8_t* data, size_t len, bool fromUdp = false, bool fromUdpRelay = false);
 
     /// Drena paquetes del socket UDP nativo (si está enlazado).
     void pollUdp();
