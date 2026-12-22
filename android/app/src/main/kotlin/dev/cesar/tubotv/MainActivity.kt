@@ -101,6 +101,12 @@ class MainActivity : FlutterActivity() {
             { this },
         )
 
+        InutixRetroPlugin.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            applicationContext,
+            flutterEngine.renderer,
+        )
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             APP_UPDATE_CHANNEL,

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_multiplayer_service.dart';
+import '../services/arcade_native_retro_service.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
@@ -1813,6 +1814,68 @@ class _ArcadeJoinMultiplayerSheetState
       });
       return;
     }
+    await _openJoinedSession(client);
+  }
+
+  Future<void> _openJoinedSession(ArcadeMultiplayerClient client) async {
+    // ── LIGA 2 (GGPO Rollback Nativo C++): si la sala soporta rollback y el
+    // invitado no es espectador, obtenemos/usamos la ROM local y ejecutamos
+    // ambos equipos en C++ nativo a 60 FPS (cero video, ~2.8 KB/s, 0 lag).
+    if (!client.isSpectator &&
+        client.supportsGgpoRollback &&
+        await ArcadeNativeRetroService.isCoreSupported(client.consoleId)) {
+      final game = ArcadeGame(
+        id: client.gameId.isNotEmpty
+            ? client.gameId
+            : '${client.consoleId}_${client.fileName.hashCode}',
+        title: client.gameTitle.isNotEmpty ? client.gameTitle : 'Partida GGPO',
+        consoleId: client.consoleId,
+        fileName: client.fileName,
+        archiveId: client.archiveId,
+        sizeBytes: 0,
+        boxartUrl: '',
+        genre: 'Multijugador',
+        maxPlayers: 4,
+      );
+      var romFile = await ArcadeCatalogService.instance.localRomFile(game);
+      if (!await romFile.exists()) {
+        if (mounted) {
+          setState(() {
+            _error = 'Descargando ROM para Modo GGPO Rollback (0 lag)…';
+          });
+        }
+        final downloaded = await ArcadeCatalogService.instance.downloadRom(game);
+        if (downloaded != null && await downloaded.exists()) {
+          romFile = downloaded;
+        }
+      }
+      if (!mounted) {
+        client.dispose();
+        return;
+      }
+      if (await romFile.exists()) {
+        client.setMirrorEnabled(false);
+        final nav = Navigator.of(context);
+        nav.pop();
+        unawaited(
+          nav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => ArcadeEmulatorScreen(
+                game: game,
+                romFile: romFile,
+                rollbackClient: client,
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    if (!mounted) {
+      client.dispose();
+      return;
+    }
     final nav = Navigator.of(context);
     nav.pop();
     unawaited(
@@ -1855,15 +1918,7 @@ class _ArcadeJoinMultiplayerSheetState
       });
       return;
     }
-    final nav = Navigator.of(context);
-    nav.pop();
-    unawaited(
-      nav.push(
-        MaterialPageRoute<void>(
-          builder: (_) => ArcadeMultiplayerControllerScreen(client: client),
-        ),
-      ),
-    );
+    await _openJoinedSession(client);
   }
 
   @override

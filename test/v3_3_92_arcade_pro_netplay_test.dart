@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:tubotv/services/arcade_catalog_service.dart';
 import 'package:tubotv/services/arcade_local_server.dart';
 import 'package:tubotv/services/arcade_multiplayer_service.dart';
+import 'package:tubotv/services/arcade_native_retro_service.dart';
 import 'package:tubotv/services/device_control_service.dart';
 
 void main() {
@@ -197,6 +198,110 @@ void main() {
       // En host Linux desktop, defaultTargetPlatform != android (retorna rápido sin error).
       // Verificamos que la llamada no lanza excepciones en plataformas no-Android.
       expect(calls, isA<List<MethodCall>>());
+    });
+
+    test('Liga 2 GGPO Rollback: Host anuncia netplayMode=rollback + ROM metadata, Guest envía rb_ready, recibe rb_state y troca paquetes rb_in de 38B', () async {
+      final host = ArcadeMultiplayerHost();
+      final client = ArcadeMultiplayerClient();
+      final game = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.consoleId == 'snes');
+      final console = ArcadeCatalogService.consoleById('snes');
+
+      final readyCompleter = Completer<int>();
+      final hostPktCompleter = Completer<Uint8List>();
+
+      host.setProCallbacks(
+        onRollbackReady: (slot, udpPort) {
+          if (!readyCompleter.isCompleted) readyCompleter.complete(slot);
+        },
+        onRollbackPacket: (slot, pkt) {
+          if (!hostPktCompleter.isCompleted) hostPktCompleter.complete(pkt);
+        },
+      );
+
+      try {
+        final started = await host.start(
+          game: game,
+          console: console,
+          hostName: 'Cesar',
+          netplayMode: 'rollback',
+          enableUdpBeacon: false,
+          bindAddress: InternetAddress.loopbackIPv4,
+          onInput: (_, __) {},
+          onPlayerDisconnected: (_) {},
+          onMirrorNeedChanged: (_) {},
+        );
+        expect(started, isTrue);
+        expect(host.isRollbackMode, isTrue);
+
+        final ok = await client.connect(
+          host: '127.0.0.1',
+          port: host.port,
+          code: host.code,
+          playerName: 'Luis',
+        );
+        expect(ok, isTrue);
+        expect(client.netplayMode, 'rollback');
+        expect(client.supportsGgpoRollback, isTrue);
+        expect(client.fileName, game.fileName);
+        expect(client.archiveId, game.archiveId);
+
+        // 1. Guest avisa ROM lista
+        client.sendRollbackReady(udpPort: 44123);
+        final readySlot = await readyCompleter.future.timeout(const Duration(seconds: 2));
+        expect(readySlot, 1);
+
+        // 2. Host envía snapshot comprimido inicial -> Guest lo recibe
+        final stateFuture = client.rollbackStates.first;
+        final fakeSnap = Uint8List.fromList([0x78, 0x01, 0x63, 0x60, 0x00, 0x00]);
+        host.sendRollbackState(fakeSnap, frame: 12, delay: 2, targetSlot: 1);
+        final snap = await stateFuture.timeout(const Duration(seconds: 2));
+        expect(snap.frame, 12);
+        expect(snap.delay, 2);
+        expect(snap.data, fakeSnap);
+
+        // 3. Intercambio bidireccional de paquetes GGPO 38B
+        final guestPktFuture = client.rollbackPackets.first;
+        final hostBytes = Uint8List.fromList(List<int>.generate(38, (i) => i));
+        host.sendRollbackPacket(hostBytes);
+        final recvOnGuest = await guestPktFuture.timeout(const Duration(seconds: 2));
+        expect(recvOnGuest, hostBytes);
+
+        final guestBytes = Uint8List.fromList(List<int>.generate(38, (i) => 255 - i));
+        client.sendRollbackPacket(guestBytes);
+        final recvOnHost = await hostPktCompleter.future.timeout(const Duration(seconds: 2));
+        expect(recvOnHost, guestBytes);
+      } finally {
+        client.dispose();
+        await host.stop();
+        host.dispose();
+      }
+    });
+
+    test('ArcadeNativeRetroService declara los 6 núcleos nativos deterministas y parsea métricas GGPO', () {
+      expect(ArcadeNativeRetroService.nativeConsoleIds, containsAll(const [
+        'snes', 'nes', 'md', 'gba', 'gbc', 'ps1',
+      ]));
+      final m = ArcadeNativeMetrics.fromMap(const {
+        'fps': 60,
+        'width': 256,
+        'height': 224,
+        'rollbackActive': true,
+        'currentFrame': 180,
+        'confirmedFrame': 177,
+        'frameAdvantage': 1,
+        'pingMs': 24,
+        'rollbackCount': 3,
+        'maxRollbackDepth': 2,
+        'desyncCount': 0,
+        'udpDirect': true,
+        'needsResync': false,
+      });
+      expect(m.fps, 60);
+      expect(m.rollbackActive, isTrue);
+      expect(m.pingMs, 24);
+      expect(m.maxRollbackDepth, 2);
+      expect(m.udpDirect, isTrue);
     });
   });
 }

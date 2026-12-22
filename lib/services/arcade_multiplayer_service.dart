@@ -102,6 +102,7 @@ enum ArcadeStreamQuality {
 /// Estado real del transporte de red entre invitado y anfitrión.
 enum ArcadeNetTransport {
   connecting('Conectando…'),
+  ggpoRollback('GGPO Rollback'),
   webrtcP2P('P2P Directo'),
   relay('Relay Fluido'),
   lan('Wi-Fi Local');
@@ -351,6 +352,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   void Function(int slot, bool mirrorEnabled)? _onPeerMirrorChanged;
   void Function(int seq)? _onMirrorAck;
   void Function(ArcadeChatMessage msg)? _onChatMessage;
+  void Function(int slot, Uint8List packet)? _onRollbackPacket;
+  void Function(int slot, int udpPort)? _onRollbackReady;
+  String _netplayMode = 'stream';
 
   final Map<int, _GuestConn> _guests = {};
   final Map<int, ArcadeConnectedPlayer> _onlinePlayers = {};
@@ -422,12 +426,21 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     void Function(int slot, bool mirrorEnabled)? onPeerMirrorChanged,
     void Function(int seq)? onMirrorAck,
     void Function(ArcadeChatMessage msg)? onChatMessage,
+    void Function(int slot, Uint8List packet)? onRollbackPacket,
+    void Function(int slot, int udpPort)? onRollbackReady,
   }) {
     _onRtcSignal = onRtcSignal;
     _onPeerMirrorChanged = onPeerMirrorChanged;
     _onMirrorAck = onMirrorAck;
     _onChatMessage = onChatMessage;
+    _onRollbackPacket = onRollbackPacket;
+    _onRollbackReady = onRollbackReady;
   }
+
+  String get netplayMode => _netplayMode;
+  bool get isRollbackMode => _netplayMode == 'rollback';
+  bool get supportsGgpoRollback =>
+      !isOnline || _serverFeatures.contains('ggpo_rollback');
 
   List<ArcadeConnectedPlayer> get connectedPlayers {
     final list = isOnline
@@ -518,11 +531,13 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     required void Function(int slot, List<List<int>> batch) onInput,
     required void Function(int slot) onPlayerDisconnected,
     required void Function(bool anyMirrorActive) onMirrorNeedChanged,
+    String netplayMode = 'stream',
     bool enableUdpBeacon = true,
     InternetAddress? bindAddress,
   }) async {
     if (_running) return true;
     _mode = ArcadeMultiplayerMode.lan;
+    _netplayMode = netplayMode == 'rollback' ? 'rollback' : 'stream';
     _lastError = null;
     _game = game;
     _console = console;
@@ -659,9 +674,14 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
           'slot': slot,
           'playerNumber': slot + 1,
           'gameTitle': _game?.title ?? '',
+          'gameId': _game?.id ?? '',
+          'archiveId': _game?.archiveId ?? '',
+          'fileName': _game?.fileName ?? '',
+          'netplayMode': _netplayMode,
           'consoleId': _console?.id ?? 'snes',
           'consoleName': _console?.shortName ?? 'SNES',
           'hostName': _hostName,
+          'features': const ['ggpo_rollback', 'webrtc', 'latest_frame', 'chat'],
         }));
 
         ws.listen(
@@ -746,6 +766,26 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
         if (text.isNotEmpty) {
           _broadcastLanChat(guest.slot, guest.name, text);
         }
+      } else if (type == 'rb_in') {
+        final d = msg['d'];
+        if (d is String && d.isNotEmpty) {
+          try {
+            final pkt = base64Decode(d);
+            _onRollbackPacket?.call(guest.slot, pkt);
+            // Reenviar también a otros invitados activos (3-4J)
+            final fwd = jsonEncode({'t': 'rb_in', 'slot': guest.slot, 'd': d});
+            for (final other in _guests.values) {
+              if (other.slot != guest.slot &&
+                  !other.isSpectator &&
+                  other.socket.readyState == WebSocket.open) {
+                other.socket.add(fwd);
+              }
+            }
+          } catch (_) {}
+        }
+      } else if (type == 'rb_ready') {
+        final udpPort = (msg['udpPort'] as num?)?.toInt() ?? 0;
+        _onRollbackReady?.call(guest.slot, udpPort);
       } else if (type == 'ping') {
         guest.socket.add(jsonEncode({'t': 'pong', 'ts': msg['ts']}));
       }
@@ -780,11 +820,13 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     required void Function(int slot, List<List<int>> batch) onInput,
     required void Function(int slot) onPlayerDisconnected,
     required void Function(bool anyMirrorActive) onMirrorNeedChanged,
+    String netplayMode = 'stream',
     String? wsBaseUrlOverride,
     String? authTokenOverride,
   }) async {
     if (_running) await stop(notify: false);
     _mode = ArcadeMultiplayerMode.online;
+    _netplayMode = netplayMode == 'rollback' ? 'rollback' : 'stream';
     _lastError = null;
     _game = game;
     _console = console;
@@ -801,6 +843,10 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
         'console': console.id,
         'consoleName': console.shortName,
         'game': game.title,
+        'gameId': game.id,
+        'archiveId': game.archiveId,
+        'fileName': game.fileName,
+        'netplayMode': _netplayMode,
         'name': _hostName,
       },
     );
@@ -940,6 +986,18 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
                 from: (msg['from'] ?? 'Jugador').toString(),
                 text: (msg['text'] ?? '').toString(),
               );
+            } else if (t == 'rb_in') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              final d = msg['d'];
+              if (d is String && d.isNotEmpty) {
+                try {
+                  _onRollbackPacket?.call(slot, base64Decode(d));
+                } catch (_) {}
+              }
+            } else if (t == 'rb_ready') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              final udpPort = (msg['udpPort'] as num?)?.toInt() ?? 0;
+              _onRollbackReady?.call(slot, udpPort);
             } else if (t == 'leave') {
               final slot = (msg['slot'] as num?)?.toInt() ?? 1;
               if (_onlinePlayers.remove(slot) != null) {
@@ -1021,6 +1079,71 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
       g.socket.add(jsonEncode({'t': 'kicked'}));
     } catch (_) {}
     _removeGuest(slot);
+  }
+
+  /// Envía paquete binario GGPO (38 bytes) al resto de jugadores en la sala.
+  void sendRollbackPacket(Uint8List packet) {
+    if (!_running || packet.isEmpty) return;
+    final payload = jsonEncode({'t': 'rb_in', 'd': base64Encode(packet)});
+    if (isOnline) {
+      if (_onlineSocket?.readyState == WebSocket.open) {
+        try {
+          _onlineSocket!.add(payload);
+        } catch (_) {}
+      }
+      return;
+    }
+    for (final g in _guests.values) {
+      if (g.isSpectator) continue;
+      if (g.socket.readyState == WebSocket.open) {
+        try {
+          g.socket.add(payload);
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Envía snapshot de estado comprimido zlib para inicio sincronizado o resync GGPO.
+  void sendRollbackState(
+    Uint8List compressedState, {
+    required int frame,
+    int delay = 1,
+    int? targetSlot,
+  }) {
+    if (!_running || compressedState.isEmpty) return;
+    final map = <String, dynamic>{
+      't': 'rb_state',
+      'frame': frame,
+      'delay': delay,
+      'd': base64Encode(compressedState),
+    };
+    if (targetSlot != null) map['slot'] = targetSlot;
+    final payload = jsonEncode(map);
+    if (isOnline) {
+      if (_onlineSocket?.readyState == WebSocket.open) {
+        try {
+          _onlineSocket!.add(payload);
+        } catch (_) {}
+      }
+      return;
+    }
+    if (targetSlot != null) {
+      final g = _guests[targetSlot];
+      if (g != null && g.socket.readyState == WebSocket.open) {
+        try {
+          g.socket.add(payload);
+        } catch (_) {}
+      }
+      return;
+    }
+    for (final g in _guests.values) {
+      if (g.isSpectator) continue;
+      if (g.socket.readyState == WebSocket.open) {
+        try {
+          g.socket.add(payload);
+        } catch (_) {}
+      }
+    }
   }
 
   /// Envía señalización WebRTC (offer/answer/ice) hacia un invitado específico.
@@ -1334,6 +1457,10 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   final Map<int, int> _lastSentValues = {};
   final StreamController<Map<String, dynamic>> _rtcSignalCtrl =
       StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Uint8List> _rbPacketCtrl =
+      StreamController<Uint8List>.broadcast();
+  final StreamController<({int frame, int delay, Uint8List data})> _rbStateCtrl =
+      StreamController<({int frame, int delay, Uint8List data})>.broadcast();
   final List<ArcadeChatMessage> _chatLog = [];
 
   bool _connected = false;
@@ -1342,6 +1469,10 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   bool _isSpectator = false;
   int _playerSlot = 1;
   String _gameTitle = '';
+  String _gameId = '';
+  String _archiveId = '';
+  String _fileName = '';
+  String _netplayMode = 'stream';
   String _consoleId = 'snes';
   String _consoleName = 'SNES';
   String _hostName = '';
@@ -1370,6 +1501,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       ValueNotifier<ArcadeChatMessage?>(null);
 
   Stream<Map<String, dynamic>> get rtcSignals => _rtcSignalCtrl.stream;
+  Stream<Uint8List> get rollbackPackets => _rbPacketCtrl.stream;
+  Stream<({int frame, int delay, Uint8List data})> get rollbackStates =>
+      _rbStateCtrl.stream;
 
   bool get isConnected => _connected;
   bool get isLan => _isLan;
@@ -1378,6 +1512,15 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   int get playerNumber => _playerSlot + 1;
   String get roleLabel => isSpectator ? 'Espectador' : 'J$playerNumber';
   String get gameTitle => _gameTitle;
+  String get gameId => _gameId;
+  String get archiveId => _archiveId;
+  String get fileName => _fileName;
+  String get netplayMode => _netplayMode;
+  bool get supportsGgpoRollback =>
+      _netplayMode == 'rollback' &&
+      (_isLan || _serverFeatures.contains('ggpo_rollback')) &&
+      _archiveId.isNotEmpty &&
+      _fileName.isNotEmpty;
   String get consoleId => _consoleId;
   String get consoleName => _consoleName;
   String get hostName => _hostName;
@@ -1397,6 +1540,24 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     if (_inputDelayFrames == clamped) return;
     _inputDelayFrames = clamped;
     _safeNotify();
+  }
+
+  /// Avisa al anfitrión que la ROM local está cargada y lista para GGPO Rollback.
+  void sendRollbackReady({int udpPort = 0}) {
+    if (!_connected || _socket?.readyState != WebSocket.open) return;
+    try {
+      _socket!.add(jsonEncode({'t': 'rb_ready', 'udpPort': udpPort}));
+    } catch (_) {}
+  }
+
+  /// Envía paquete binario GGPO (38 bytes) al anfitrión y peers.
+  void sendRollbackPacket(Uint8List packet) {
+    if (!_connected || packet.isEmpty || _socket?.readyState != WebSocket.open) {
+      return;
+    }
+    try {
+      _socket!.add(jsonEncode({'t': 'rb_in', 'd': base64Encode(packet)}));
+    } catch (_) {}
   }
 
   /// Envía señalización WebRTC (answer / ice) hacia el anfitrión.
@@ -1563,6 +1724,10 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
               _playerSlot = (msg['slot'] as num?)?.toInt() ?? 1;
               _isSpectator = msg['spectator'] == true || _playerSlot >= 100;
               _gameTitle = (msg['gameTitle'] ?? '').toString();
+              _gameId = (msg['gameId'] ?? '').toString();
+              _archiveId = (msg['archiveId'] ?? '').toString();
+              _fileName = (msg['fileName'] ?? '').toString();
+              _netplayMode = (msg['netplayMode'] ?? 'stream').toString();
               _consoleId = (msg['consoleId'] ?? 'snes').toString();
               _consoleName = (msg['consoleName'] ?? 'SNES').toString();
               _hostName = (msg['hostName'] ?? 'Anfitrión').toString();
@@ -1599,6 +1764,24 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
                     _socket!.add(jsonEncode({'t': 'fack', 'seq': seq}));
                   } catch (_) {}
                 }
+              }
+            } else if (type == 'rb_in') {
+              final d = msg['d'];
+              if (d is String && d.isNotEmpty && !_rbPacketCtrl.isClosed) {
+                try {
+                  _rbPacketCtrl.add(base64Decode(d));
+                } catch (_) {}
+              }
+            } else if (type == 'rb_state') {
+              final d = msg['d'];
+              if (d is String && d.isNotEmpty && !_rbStateCtrl.isClosed) {
+                try {
+                  _rbStateCtrl.add((
+                    frame: (msg['frame'] as num?)?.toInt() ?? 0,
+                    delay: (msg['delay'] as num?)?.toInt() ?? 1,
+                    data: base64Decode(d),
+                  ));
+                } catch (_) {}
               }
             } else if (type == 'rtc_offer' ||
                 type == 'rtc_answer' ||
@@ -1776,6 +1959,8 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     onSendInputViaDataChannel = null;
     unawaited(disconnect(notify: false));
     unawaited(_rtcSignalCtrl.close());
+    unawaited(_rbPacketCtrl.close());
+    unawaited(_rbStateCtrl.close());
     mirrorFrameNotifier.dispose();
     latestChatNotifier.dispose();
     super.dispose();

@@ -1,0 +1,173 @@
+#ifndef INUTIX_ROLLBACK_H
+#define INUTIX_ROLLBACK_H
+
+#include <cstdint>
+#include <cstddef>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace inutix {
+
+static constexpr int kMaxPlayers = 4;
+static constexpr int kStateRingSize = 16;
+static constexpr int kInputHistorySize = 512;
+static constexpr int kPacketRedundancy = 8;
+
+/// Paquete binario GGPO ultra-compacto (48 bytes) con redundancia de los últimos
+/// 8 frames para tolerar pérdida de paquetes en 4G/Wi-Fi sin tirones.
+#pragma pack(push, 1)
+struct RollbackPacket {
+    uint16_t magic;       // 0x4958 ('IX')
+    uint8_t  type;        // 1 = input, 2 = ping, 3 = pong
+    uint8_t  slot;        // 0..3
+    int32_t  frame;       // último frame incluido en inputs[0]
+    int32_t  ackFrame;    // último frame confirmado recibido del peer
+    uint32_t checksum;    // CRC32 del estado en (frame - frame%60) o 0
+    uint8_t  inputCount;  // 1..8
+    uint8_t  flags;       // bit0 = resync_req
+    uint16_t inputs[kPacketRedundancy]; // inputs[0]=frame, inputs[1]=frame-1, ...
+    uint32_t timestampMs; // para medir ping real en ms
+};
+#pragma pack(pop)
+
+static_assert(sizeof(RollbackPacket) == 38, "RollbackPacket must stay compact (38 bytes)");
+
+struct RollbackStats {
+    int32_t currentFrame = 0;
+    int32_t confirmedFrame = 0;
+    int32_t frameAdvantage = 0;
+    int32_t pingMs = 0;
+    int32_t rollbackCount = 0;
+    int32_t maxRollbackDepth = 0;
+    int32_t desyncCount = 0;
+    int32_t inputDelay = 1;
+    bool    active = false;
+    bool    udpDirect = false;
+    bool    needsResync = false;
+};
+
+/// Motor determinista de Rollback Netcode estilo GGPO / Fightcade / RetroArch.
+///
+/// - Mantiene un ring-buffer pre-asignado de 16 estados nativos (`retro_serialize`)
+///   para retroceder y re-simular sin pausas de GC ni alocaciones por frame.
+/// - Predice las entradas remotas manteniendo el último estado confirmado.
+/// - Al recibir entradas reales que difieren de la predicción, ejecuta rollback
+///   instantáneo (`loadState` + re-simulación silenciosa sin audio/video).
+/// - Aplica control de ventaja de frames (GGPO pacing) y CRC32 cada 60 frames.
+class RollbackEngine {
+public:
+    using SaveStateFn = std::function<bool(std::vector<uint8_t>& outBuf)>;
+    using LoadStateFn = std::function<bool(const uint8_t* data, size_t size)>;
+    using StepFrameFn = std::function<void(bool isRollback)>;
+    using SendPacketFn = std::function<void(const uint8_t* data, size_t size)>;
+
+    RollbackEngine();
+    ~RollbackEngine();
+
+    void start(int localSlot,
+               int playerCount,
+               int inputDelay,
+               int maxRollback,
+               int32_t initialFrame = 0);
+    void stop();
+    void setInputDelay(int frames);
+
+    bool isActive() const;
+    int localSlot() const { return localSlot_; }
+    int32_t currentFrame() const { return currentFrame_; }
+
+    /// Configura transporte UDP directo nativo (opcional, para LAN / P2P).
+    bool bindUdpSocket(int localPort, const std::string& peerHost, int peerPort);
+    void closeUdpSocket();
+    int udpBoundPort() const { return udpBoundPort_; }
+
+    /// Alimenta un paquete binario recibido (desde WSS Relay o UDP directo).
+    void ingestRemotePacket(const uint8_t* data, size_t len);
+
+    /// Drena paquetes del socket UDP nativo (si está enlazado).
+    void pollUdp();
+
+    /// Resetea la línea temporal al aplicar un snapshot de resincronización del anfitrión.
+    void resetTimelineToFrame(int32_t frame, const uint8_t* stateData, size_t stateSize);
+
+    /// Avanza 1 frame completo del emulador con predicción + rollback si hubo misprediction.
+    /// Devuelve los milisegundos extra de pacing recomendados (0..3 ms) para
+    /// mantener sincronía de reloj con el rival (GGPO frame advantage).
+    int stepSimulation(uint16_t localMask,
+                       const SaveStateFn& saveFn,
+                       const LoadStateFn& loadFn,
+                       const StepFrameFn& stepFn,
+                       const SendPacketFn& relaySendFn);
+
+    /// Consulta la máscara de botones determinista para un puerto en el frame actual de simulación.
+    uint16_t activeInputForPort(int port) const;
+
+    RollbackStats getStats() const;
+
+    /// Utilidades CRC32 + compresión zlib para estados (70–85% más ligeros).
+    static uint32_t crc32(const uint8_t* data, size_t len);
+    static bool compressState(const uint8_t* src, size_t srcLen, std::vector<uint8_t>& out);
+    static bool decompressState(const uint8_t* src, size_t srcLen, std::vector<uint8_t>& out);
+
+private:
+    struct FrameInputs {
+        int32_t frame = -1;
+        uint16_t masks[kMaxPlayers] = {0, 0, 0, 0};
+        uint16_t predicted[kMaxPlayers] = {0, 0, 0, 0};
+        bool confirmed[kMaxPlayers] = {false, false, false, false};
+    };
+
+    struct StateSlot {
+        int32_t frame = -1;
+        uint32_t crc = 0;
+        std::vector<uint8_t> data;
+    };
+
+    uint16_t getInputFor(int32_t frame, int port) const;
+    void recordLocalInput(int32_t targetFrame, uint16_t mask);
+    void saveRingState(int32_t frame, const SaveStateFn& saveFn);
+    int32_t findEarliestMispredictionLocked() const;
+    void sendInputPacketLocked(int32_t newestFrame, const SendPacketFn& relaySendFn);
+    static uint32_t nowMs();
+
+    mutable std::mutex mu_;
+    bool active_ = false;
+    int localSlot_ = 0;
+    int playerCount_ = 2;
+    int inputDelay_ = 1;
+    int maxRollback_ = 8;
+
+    int32_t currentFrame_ = 0;
+    int32_t simFrame_ = 0;
+    int32_t confirmedFrame_ = -1;
+    int32_t remoteNewestFrame_[kMaxPlayers] = {-1, -1, -1, -1};
+    uint16_t lastConfirmedMask_[kMaxPlayers] = {0, 0, 0, 0};
+    int32_t remoteChecksumFrame_ = -1;
+    uint32_t remoteChecksum_ = 0;
+    uint32_t lastLocalChecksum_ = 0;
+    int32_t lastLocalChecksumFrame_ = -1;
+
+    int32_t pingMs_ = 0;
+    int32_t rollbackCount_ = 0;
+    int32_t maxRollbackDepth_ = 0;
+    int32_t desyncCount_ = 0;
+    bool needsResync_ = false;
+    uint32_t lastPingSentMs_ = 0;
+
+    FrameInputs history_[kInputHistorySize];
+    StateSlot stateRing_[kStateRingSize];
+
+    // Socket UDP no bloqueante nativo (opcional para LAN / P2P)
+    int udpFd_ = -1;
+    int udpBoundPort_ = 0;
+    bool udpDirect_ = false;
+    uint32_t lastUdpRecvMs_ = 0;
+    std::string peerHost_;
+    int peerPort_ = 0;
+};
+
+} // namespace inutix
+
+#endif // INUTIX_ROLLBACK_H

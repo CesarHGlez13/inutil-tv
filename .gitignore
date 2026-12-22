@@ -51,3 +51,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Núcleos precompilados Libretro Android (.so): restaurar con tool/fetch_libretro_cores.sh
+android/app/src/main/jniLibs/*/libretro_*.so
