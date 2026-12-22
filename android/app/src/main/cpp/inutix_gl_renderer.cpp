@@ -111,9 +111,6 @@ bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
         return false;
     }
 
-    ANativeWindow_setBuffersGeometry(window_, 640, 480, WINDOW_FORMAT_RGBA_8888);
-    surfaceW_ = 640;
-    surfaceH_ = 480;
     surface_ = eglCreateWindowSurface(display_, config_, window_, nullptr);
     if (surface_ == EGL_NO_SURFACE) {
         LOGE("eglCreateWindowSurface failed");
@@ -127,6 +124,12 @@ bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
         return false;
     }
     eglSwapInterval(display_, 0); // pacing exacto controlado por el bucle determinista
+
+    EGLint qW = 0, qH = 0;
+    eglQuerySurface(display_, surface_, EGL_WIDTH, &qW);
+    eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH);
+    surfaceW_ = qW > 16 ? static_cast<unsigned>(qW) : 960;
+    surfaceH_ = qH > 16 ? static_cast<unsigned>(qH) : 720;
 
     if (!buildShaders()) {
         destroy();
@@ -237,18 +240,23 @@ bool GlRenderer::ensureHwFramebuffer(unsigned width, unsigned height, bool depth
     return true;
 }
 
-void GlRenderer::drawTexture(GLuint tex, unsigned texW, unsigned texH, bool flipY) {
+void GlRenderer::drawTexture(GLuint tex,
+                             unsigned texW,
+                             unsigned texH,
+                             float uMax,
+                             float vMax,
+                             bool flipY) {
     if (!ready_ || !program_ || tex == 0 || texW == 0 || texH == 0) return;
 
-    // Ajustar buffer de SurfaceTexture si cambió la resolución (ej. PSP 480x272 o N64 640x480)
-    if (window_ && (surfaceW_ != texW || surfaceH_ != texH)) {
-        ANativeWindow_setBuffersGeometry(window_, static_cast<int32_t>(texW),
-                                         static_cast<int32_t>(texH), WINDOW_FORMAT_RGBA_8888);
-        surfaceW_ = texW;
-        surfaceH_ = texH;
+    if (surfaceW_ == 0 || surfaceH_ == 0) {
+        EGLint qW = 0, qH = 0;
+        eglQuerySurface(display_, surface_, EGL_WIDTH, &qW);
+        eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH);
+        surfaceW_ = qW > 16 ? static_cast<unsigned>(qW) : 960;
+        surfaceH_ = qH > 16 ? static_cast<unsigned>(qH) : 720;
     }
 
-    // Guardar estado mínimo por si un core HW_RENDER dejó scissor/blend/cull activos
+    // Restablecer estado mínimo por si un core HW_RENDER (PSP/N64) dejó scissor/blend/cull activos
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -268,19 +276,20 @@ void GlRenderer::drawTexture(GLuint tex, unsigned texW, unsigned texH, bool flip
     glUniform1f(locCrt_, crtFilter_ ? 1.0f : 0.0f);
     glUniform2f(locTexSize_, static_cast<float>(texW), static_cast<float>(texH));
 
-    const float vTop = flipY ? 1.0f : 0.0f;
-    const float vBot = flipY ? 0.0f : 1.0f;
+    const float vTop = flipY ? vMax : 0.0f;
+    const float vBot = flipY ? 0.0f : vMax;
     const float verts[16] = {
         -1.0f, -1.0f, 0.0f, vBot,
-         1.0f, -1.0f, 1.0f, vBot,
+         1.0f, -1.0f, uMax, vBot,
         -1.0f,  1.0f, 0.0f, vTop,
-         1.0f,  1.0f, 1.0f, vTop,
+         1.0f,  1.0f, uMax, vTop,
     };
 
     if (isGles3_) {
         glBindVertexArray(0);
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
     glEnableVertexAttribArray(static_cast<GLuint>(locUv_));
     glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts);
@@ -293,9 +302,12 @@ void GlRenderer::drawTexture(GLuint tex, unsigned texW, unsigned texH, bool flip
 }
 
 void GlRenderer::presentHwFrame(unsigned width, unsigned height, bool bottomLeftOrigin) {
-    if (!ready_ || hwColorTex_ == 0) return;
-    drawTexture(hwColorTex_, width > 0 ? width : hwW_, height > 0 ? height : hwH_,
-                /*flipY=*/bottomLeftOrigin);
+    if (!ready_ || hwColorTex_ == 0 || hwW_ == 0 || hwH_ == 0) return;
+    const unsigned w = width > 0 ? width : hwW_;
+    const unsigned h = height > 0 ? height : hwH_;
+    const float uMax = std::clamp(static_cast<float>(w) / static_cast<float>(hwW_), 0.01f, 1.0f);
+    const float vMax = std::clamp(static_cast<float>(h) / static_cast<float>(hwH_), 0.01f, 1.0f);
+    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin);
 }
 
 void GlRenderer::presentSoftwareFrame(const void* data,
@@ -347,6 +359,10 @@ void GlRenderer::presentSoftwareFrame(const void* data,
         }
     }
 
+    if (isGles3_) {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    }
     glBindTexture(GL_TEXTURE_2D, swTex_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     if (swW_ != width || swH_ != height) {
@@ -358,7 +374,7 @@ void GlRenderer::presentSoftwareFrame(const void* data,
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width),
                         static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuf_.data());
     }
-    drawTexture(swTex_, width, height, /*flipY=*/false);
+    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false);
 }
 
 void GlRenderer::destroy() {

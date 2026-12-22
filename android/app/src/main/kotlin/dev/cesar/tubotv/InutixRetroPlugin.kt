@@ -187,6 +187,12 @@ class InutixRetroPlugin(
 
                 releaseSurface()
                 val entry = textureRegistry.createSurfaceTexture()
+                val (bufW, bufH) = when (consoleId.lowercase()) {
+                    "psp" -> 960 to 544
+                    "nds" -> 512 to 768
+                    else -> 960 to 720
+                }
+                entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
                 val surface = Surface(entry.surfaceTexture())
                 surfaceEntry = entry
                 activeSurface = surface

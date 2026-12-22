@@ -51,7 +51,12 @@ public:
 
 private:
     bool buildShaders();
-    void drawTexture(GLuint tex, unsigned texW, unsigned texH, bool flipY);
+    void drawTexture(GLuint tex,
+                     unsigned texW,
+                     unsigned texH,
+                     float uMax,
+                     float vMax,
+                     bool flipY);
 
     ANativeWindow* window_ = nullptr;
     EGLDisplay display_ = EGL_NO_DISPLAY;
