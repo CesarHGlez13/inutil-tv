@@ -1092,6 +1092,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeCaptureCompressedState(JNIEnv* env
         if (!ok || raw.empty()) return nullptr;
     }
 
+    // Limpiar needsResync inmediatamente al capturar el snapshot de sincronización
+    gEngine.rollback.clearNeedsResync();
+
     std::vector<uint8_t> compressed;
     if (!inutix::RollbackEngine::compressState(raw.data(), raw.size(), compressed)) {
         return nullptr;

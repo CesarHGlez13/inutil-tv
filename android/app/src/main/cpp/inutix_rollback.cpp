@@ -174,6 +174,12 @@ void RollbackEngine::requestResync() {
     lockTicks_ = 0;
 }
 
+void RollbackEngine::clearNeedsResync() {
+    std::lock_guard<std::mutex> lk(mu_);
+    needsResync_ = false;
+    lastResyncReqMs_ = nowMs();
+}
+
 bool RollbackEngine::isActive() const {
     std::lock_guard<std::mutex> lk(mu_);
     return active_;
@@ -365,6 +371,14 @@ void RollbackEngine::pollUdp() {
             }
         };
         sendTo(pHost, pPort);
+        // Port-prediction ligero para CGNAT móvil secuencial (+1..+4, -1)
+        if (!pHost.empty() && pPort > 1024 && pPort < 65530) {
+            sendTo(pHost, pPort + 1);
+            sendTo(pHost, pPort + 2);
+            sendTo(pHost, pPort + 3);
+            sendTo(pHost, pPort + 4);
+            sendTo(pHost, pPort - 1);
+        }
         sendTo(lHost, lPort);
     }
 
@@ -505,11 +519,11 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
         }
     }
 
-    // Solo disparar resync automático ante brecha real grande (>maxRollback+16) o retorno
-    // tras corte/segundo plano, con enfriamiento de 5 s para NO saturar datos móviles 4G.
+    // Solo disparar resync automático ante brecha real grande (>maxRollback+20) o retorno
+    // tras corte/segundo plano, con enfriamiento de 8 s para NO saturar datos móviles 4G.
     const int32_t frameGap = std::abs(pkt.frame - currentFrame_);
-    if (((pkt.flags & 1) != 0 || wasStalled || frameGap > (maxRollback_ + 16)) &&
-        (now - lastResyncReqMs_ > 5000)) {
+    if (((pkt.flags & 1) != 0 || wasStalled || frameGap > (maxRollback_ + 20)) &&
+        (now - lastResyncReqMs_ > 8000)) {
         needsResync_ = true;
         lastResyncReqMs_ = now;
     }
@@ -532,16 +546,18 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
         }
     }
 
-    // Verificación CRC32 anti-desync solo sobre frames 100% confirmados (múltiplos de 60)
-    if (pkt.checksum != 0 && pkt.ackFrame >= 60) {
-        int32_t chkFrame = pkt.ackFrame - (pkt.ackFrame % 60);
+    // Verificación CRC32 anti-desync solo sobre frames 100% confirmados (múltiplos de 180)
+    if (pkt.checksum != 0 && pkt.ackFrame >= 180) {
+        int32_t chkFrame = pkt.ackFrame - (pkt.ackFrame % 180);
         remoteChecksumFrame_ = chkFrame;
         remoteChecksum_ = pkt.checksum;
         if (lastLocalChecksumFrame_ == chkFrame &&
             lastLocalChecksum_ != 0 &&
-            lastLocalChecksum_ != remoteChecksum_) {
+            lastLocalChecksum_ != remoteChecksum_ &&
+            (now - lastResyncReqMs_ > 8000)) {
             desyncCount_++;
             needsResync_ = true;
+            lastResyncReqMs_ = now;
         }
     }
 }
@@ -866,17 +882,20 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             }
             if (!allOk) break;
             confirmedFrame_ = next;
-            if (confirmedFrame_ > 0 && (confirmedFrame_ % 60) == 0) {
+            if (confirmedFrame_ > 0 && (confirmedFrame_ % 180) == 0) {
                 auto& s = stateRing_[confirmedFrame_ % kStateRingSize];
                 if (s.frame == confirmedFrame_ && !s.data.empty()) {
                     s.crc = crc32(s.data.data(), s.data.size());
                     lastLocalChecksumFrame_ = confirmedFrame_;
                     lastLocalChecksum_ = s.crc;
+                    uint32_t nowCrc = nowMs();
                     if (remoteChecksumFrame_ == confirmedFrame_ &&
                         remoteChecksum_ != 0 &&
-                        remoteChecksum_ != s.crc) {
+                        remoteChecksum_ != s.crc &&
+                        (nowCrc - lastResyncReqMs_ > 8000)) {
                         desyncCount_++;
                         needsResync_ = true;
+                        lastResyncReqMs_ = nowCrc;
                     }
                 }
             }

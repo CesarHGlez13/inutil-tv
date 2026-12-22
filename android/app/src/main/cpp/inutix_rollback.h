@@ -98,6 +98,8 @@ public:
     void notifyPeerSilent(int slot);
     /// Solicita resincronización limpia tras volver de segundo plano o reconexión.
     void requestResync();
+    /// Limpia la bandera `needsResync_` una vez que el anfitrión envía el snapshot.
+    void clearNeedsResync();
 
     bool isActive() const;
     int localSlot() const { return localSlot_; }

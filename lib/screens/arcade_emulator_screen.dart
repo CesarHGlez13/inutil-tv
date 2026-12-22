@@ -75,6 +75,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   StreamSubscription<Map<String, dynamic>>? _rbIceSub;
   int _localUdpPort = 0;
   String _lastSentUdpCandidate = '';
+  String _lastPeerUdpCandidate = '';
   bool _resyncInFlight = false;
   bool _recoveringSurface = false;
   bool _lifecyclePaused = false;
@@ -622,6 +623,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _rbIceSub = null;
     _localUdpPort = 0;
     _lastSentUdpCandidate = '';
+    _lastPeerUdpCandidate = '';
     _rollbackActive = false;
   }
 
@@ -723,10 +725,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           setState(() {});
         }
       } else {
-        _lastSentUdpCandidate = '';
-        _scheduleUdpEndpointBroadcast();
         if (mounted) {
-          _showToast('Partida sincronizada');
+          debugPrint('[ArcadeMP] Resync aplicado en frame=${snap.frame}');
         }
       }
     });
@@ -916,10 +916,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     if (t == 'rtc_ice') {
       final candStr = (sig['candidate'] ?? '').toString();
       if (candStr.startsWith('inutix-udp:')) {
+        final isNew = candStr != _lastPeerUdpCandidate;
+        _lastPeerUdpCandidate = candStr;
         _handleUdpIceCandidate(candStr);
-        // Responder también con nuestro propio endpoint STUN/LAN
-        _lastSentUdpCandidate = '';
-        _scheduleUdpEndpointBroadcast(targetSlot: slot);
+        if (isNew) {
+          // Responder una sola vez con nuestro endpoint STUN/LAN (sin bucle infinito)
+          _lastSentUdpCandidate = '';
+          _scheduleUdpEndpointBroadcast(targetSlot: slot);
+        }
         return;
       }
     }
