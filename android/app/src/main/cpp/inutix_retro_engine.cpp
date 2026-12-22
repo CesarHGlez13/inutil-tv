@@ -130,6 +130,11 @@ struct EngineState {
     std::mutex outboxMu;
     std::vector<std::vector<uint8_t>> outboxPackets;
 
+    std::mutex windowMu;
+    ANativeWindow* pendingWindow = nullptr;
+    bool hasPendingWindow = false;
+    std::atomic<bool> pendingResumeCheck{false};
+
     std::mutex snapshotMu;
     std::vector<uint8_t> latestStateRaw;
     int32_t latestStateFrame = 0;
@@ -138,6 +143,33 @@ struct EngineState {
 };
 
 EngineState gEngine;
+
+JavaVM* gJvm = nullptr;
+std::mutex gSinkMu;
+jobject gPacketSinkObj = nullptr;
+jmethodID gOnPacketMid = nullptr;
+
+bool dispatchOutboundPacketJni(JNIEnv* emuEnv, const uint8_t* data, size_t size) {
+    if (!emuEnv || !data || size == 0) return false;
+    jobject sink = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(gSinkMu);
+        sink = gPacketSinkObj;
+        mid = gOnPacketMid;
+    }
+    if (!sink || !mid) return false;
+    jbyteArray arr = emuEnv->NewByteArray(static_cast<jsize>(size));
+    if (!arr) return false;
+    emuEnv->SetByteArrayRegion(arr, 0, static_cast<jsize>(size),
+                               reinterpret_cast<const jbyte*>(data));
+    emuEnv->CallVoidMethod(sink, mid, arr);
+    if (emuEnv->ExceptionCheck()) {
+        emuEnv->ExceptionClear();
+    }
+    emuEnv->DeleteLocalRef(arr);
+    return true;
+}
 
 uintptr_t hwGetCurrentFramebufferCb() {
     return gEngine.gl.hwFramebufferId();
@@ -393,12 +425,21 @@ void loadSramFromDisk() {
 void emulationLoop() {
     using namespace std::chrono;
 
+    JNIEnv* emuEnv = nullptr;
+    bool attachedJni = false;
+    if (gJvm != nullptr) {
+        if (gJvm->AttachCurrentThread(&emuEnv, nullptr) == JNI_OK) {
+            attachedJni = true;
+        }
+    }
+
     // 1. Inicializar EGL/OpenGL ES 3.0 en el MISMO hilo que corre retro_run()
     const bool wantGles3 = gEngine.hwRenderEnabled &&
         (gEngine.hwCallback.context_type != RETRO_HW_CONTEXT_OPENGLES2);
     if (!gEngine.gl.init(gEngine.window, wantGles3)) {
         LOGE("EGL init failed on emu thread");
         gEngine.running.store(false, std::memory_order_release);
+        if (attachedJni && gJvm) gJvm->DetachCurrentThread();
         return;
     }
     if (gEngine.hwRenderEnabled) {
@@ -425,7 +466,11 @@ void emulationLoop() {
         gEngine.core.run();
         gEngine.inRollbackFrame.store(false, std::memory_order_relaxed);
     };
-    auto relaySendFn = [](const uint8_t* data, size_t size) {
+    auto relaySendFn = [emuEnv](const uint8_t* data, size_t size) {
+        // Push inmediato JNI (<0.5 ms) para eliminar latencia de polling de 16 ms
+        if (emuEnv != nullptr && dispatchOutboundPacketJni(emuEnv, data, size)) {
+            return;
+        }
         std::lock_guard<std::mutex> lk(gEngine.outboxMu);
         if (gEngine.outboxPackets.size() >= 16) {
             gEngine.outboxPackets.erase(gEngine.outboxPackets.begin());
@@ -434,10 +479,59 @@ void emulationLoop() {
     };
 
     while (gEngine.running.load(std::memory_order_acquire)) {
+        // Verificar si llegó un nuevo Surface desde Flutter al volver de segundo plano
+        {
+            ANativeWindow* nextWin = nullptr;
+            bool swapWin = false;
+            {
+                std::lock_guard<std::mutex> lk(gEngine.windowMu);
+                if (gEngine.hasPendingWindow) {
+                    nextWin = gEngine.pendingWindow;
+                    gEngine.pendingWindow = nullptr;
+                    gEngine.hasPendingWindow = false;
+                    swapWin = true;
+                }
+            }
+            if (swapWin && nextWin != nullptr) {
+                if (gEngine.window) {
+                    ANativeWindow_release(gEngine.window);
+                }
+                gEngine.window = nextWin;
+                int rec = gEngine.gl.recoverSurface(gEngine.window);
+                if (rec == 2 && gEngine.hwRenderEnabled) {
+                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 960));
+                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 720));
+                    gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+                    if (gEngine.hwCallback.context_reset) {
+                        gEngine.hwCallback.context_reset();
+                    }
+                }
+                nextTick = steady_clock::now();
+            }
+        }
+
         if (gEngine.paused.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(milliseconds(12));
             nextTick = steady_clock::now();
             continue;
+        }
+
+        // Al reanudar tras background/cambio de app, validar superficie EGL y audio Oboe
+        if (gEngine.pendingResumeCheck.exchange(false, std::memory_order_relaxed) ||
+            gEngine.gl.needsSurfaceRecovery()) {
+            gEngine.audio.ensureRunning();
+            if (gEngine.gl.needsSurfaceRecovery() && gEngine.window != nullptr) {
+                int rec = gEngine.gl.recoverSurface(gEngine.window);
+                if (rec == 2 && gEngine.hwRenderEnabled) {
+                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 960));
+                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 720));
+                    gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+                    if (gEngine.hwCallback.context_reset) {
+                        gEngine.hwCallback.context_reset();
+                    }
+                }
+            }
+            nextTick = steady_clock::now();
         }
 
         if (gEngine.pendingReset.exchange(false)) {
@@ -516,6 +610,9 @@ void emulationLoop() {
         gEngine.hwCallback.context_destroy();
     }
     gEngine.gl.destroy();
+    if (attachedJni && gJvm) {
+        gJvm->DetachCurrentThread();
+    }
 }
 
 void unloadInternal() {
@@ -540,6 +637,14 @@ void unloadInternal() {
         std::lock_guard<std::mutex> lk(gEngine.outboxMu);
         gEngine.outboxPackets.clear();
     }
+    {
+        std::lock_guard<std::mutex> lk(gEngine.windowMu);
+        if (gEngine.pendingWindow) {
+            ANativeWindow_release(gEngine.pendingWindow);
+            gEngine.pendingWindow = nullptr;
+        }
+        gEngine.hasPendingWindow = false;
+    }
     if (gEngine.window) {
         ANativeWindow_release(gEngine.window);
         gEngine.window = nullptr;
@@ -559,6 +664,58 @@ bool loadSym(void* handle, const char* name, T& out, bool required = true) {
 } // namespace
 
 extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    gJvm = vm;
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeRegisterPacketSink(
+    JNIEnv* env, jobject, jobject sinkObj) {
+    std::lock_guard<std::mutex> lk(gSinkMu);
+    if (gPacketSinkObj) {
+        env->DeleteGlobalRef(gPacketSinkObj);
+        gPacketSinkObj = nullptr;
+        gOnPacketMid = nullptr;
+    }
+    if (sinkObj) {
+        jclass cls = env->GetObjectClass(sinkObj);
+        if (cls) {
+            jmethodID mid = env->GetMethodID(cls, "onNativeRollbackPacket", "([B)V");
+            if (mid) {
+                gPacketSinkObj = env->NewGlobalRef(sinkObj);
+                gOnPacketMid = mid;
+            }
+            env->DeleteLocalRef(cls);
+        }
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeRebindSurface(
+    JNIEnv* env, jobject, jobject surface) {
+    if (!surface || !gEngine.running.load(std::memory_order_acquire)) return;
+    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
+    if (!win) return;
+    std::lock_guard<std::mutex> lk(gEngine.windowMu);
+    if (gEngine.pendingWindow) {
+        ANativeWindow_release(gEngine.pendingWindow);
+    }
+    gEngine.pendingWindow = win;
+    gEngine.hasPendingWindow = true;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeNotifyPeerSilent(
+    JNIEnv*, jobject, jint slot) {
+    gEngine.rollback.notifyPeerSilent(slot);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeRequestResync(JNIEnv*, jobject) {
+    gEngine.rollback.requestResync();
+}
 
 JNIEXPORT jboolean JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
@@ -792,8 +949,21 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetCrtFilter(JNIEnv*, jobject, jbo
 
 JNIEXPORT void JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPaused(JNIEnv*, jobject, jboolean paused) {
-    gEngine.paused.store(paused == JNI_TRUE, std::memory_order_relaxed);
-    gEngine.audio.setPaused(paused == JNI_TRUE);
+    const bool p = (paused == JNI_TRUE);
+    if (p) {
+        for (int i = 0; i < 4; ++i) {
+            gEngine.inputMasks[i].store(0, std::memory_order_relaxed);
+            gEngine.analogLX[i].store(0, std::memory_order_relaxed);
+            gEngine.analogLY[i].store(0, std::memory_order_relaxed);
+            gEngine.analogRX[i].store(0, std::memory_order_relaxed);
+            gEngine.analogRY[i].store(0, std::memory_order_relaxed);
+        }
+        gEngine.pointerPressed.store(false, std::memory_order_relaxed);
+    } else {
+        gEngine.pendingResumeCheck.store(true, std::memory_order_relaxed);
+    }
+    gEngine.paused.store(p, std::memory_order_relaxed);
+    gEngine.audio.setPaused(p);
 }
 
 JNIEXPORT void JNICALL
@@ -940,8 +1110,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeFeedRollbackPacket(
     JNIEnv* env, jobject, jbyteArray packetJ) {
     if (!packetJ) return;
     jsize len = env->GetArrayLength(packetJ);
-    if (len < static_cast<jsize>(sizeof(inutix::RollbackPacket))) return;
-    uint8_t buf[64];
+    if (len < static_cast<jsize>(sizeof(inutix::RollbackPacketV1))) return;
+    uint8_t buf[80];
     size_t copyLen = std::min<size_t>(static_cast<size_t>(len), sizeof(buf));
     env->GetByteArrayRegion(packetJ, 0, static_cast<jsize>(copyLen),
                             reinterpret_cast<jbyte*>(buf));
@@ -967,7 +1137,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeDrainOutboundPackets(JNIEnv* env, 
 JNIEXPORT jintArray JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeGetMetrics(JNIEnv* env, jobject) {
     auto st = gEngine.rollback.getStats();
-    jint out[12] = {
+    jint out[15] = {
         static_cast<jint>(gEngine.measuredFps.load(std::memory_order_relaxed)),
         static_cast<jint>(gEngine.videoWidth),
         static_cast<jint>(gEngine.videoHeight),
@@ -979,10 +1149,13 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeGetMetrics(JNIEnv* env, jobject) {
         st.rollbackCount,
         st.maxRollbackDepth,
         st.desyncCount,
-        (st.udpDirect ? 1 : 0) | (st.needsResync ? 2 : 0)
+        (st.udpDirect ? 1 : 0) | (st.needsResync ? 2 : 0) | (st.peerStalled ? 4 : 0),
+        st.jitterMs,
+        st.inputDelay,
+        gEngine.gl.needsSurfaceRecovery() ? 1 : 0
     };
-    jintArray arr = env->NewIntArray(12);
-    if (arr) env->SetIntArrayRegion(arr, 0, 12, out);
+    jintArray arr = env->NewIntArray(15);
+    if (arr) env->SetIntArrayRegion(arr, 0, 15, out);
     return arr;
 }
 

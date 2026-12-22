@@ -1,8 +1,12 @@
 package dev.cesar.tubotv
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
+import androidx.annotation.Keep
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
@@ -62,15 +66,20 @@ object InutixRetroNative {
     external fun nativeFeedRollbackPacket(packet: ByteArray)
     external fun nativeDrainOutboundPackets(): ByteArray?
     external fun nativeGetMetrics(): IntArray
+    external fun nativeRegisterPacketSink(sink: Any?)
+    external fun nativeRebindSurface(surface: Surface)
+    external fun nativeNotifyPeerSilent(slot: Int)
+    external fun nativeRequestResync()
 }
 
 class InutixRetroPlugin(
     private val context: Context,
     private val textureRegistry: TextureRegistry,
-) : MethodChannel.MethodCallHandler {
+) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
 
     companion object {
         private const val CHANNEL = "inutix_arcade/native_retro"
+        private const val PACKET_EVENT_CHANNEL = "inutix_arcade/native_retro_packets"
 
         private val CONSOLE_CORES = mapOf(
             "snes" to "libretro_snes9x.so",
@@ -103,12 +112,42 @@ class InutixRetroPlugin(
         ): InutixRetroPlugin {
             val plugin = InutixRetroPlugin(context, textureRegistry)
             MethodChannel(messenger, CHANNEL).setMethodCallHandler(plugin)
+            EventChannel(messenger, PACKET_EVENT_CHANNEL).setStreamHandler(plugin)
             return plugin
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var packetSink: EventChannel.EventSink? = null
     private var surfaceEntry: TextureRegistry.SurfaceTextureEntry? = null
     private var activeSurface: Surface? = null
+    private var lastConsoleId: String = "snes"
+
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+        packetSink = events
+        if (InutixRetroNative.ensureLoaded()) {
+            InutixRetroNative.nativeRegisterPacketSink(this)
+        }
+    }
+
+    override fun onCancel(arguments: Any?) {
+        packetSink = null
+        if (InutixRetroNative.ensureLoaded()) {
+            InutixRetroNative.nativeRegisterPacketSink(null)
+        }
+    }
+
+    @Keep
+    @Suppress("unused")
+    fun onNativeRollbackPacket(packet: ByteArray) {
+        if (packetSink == null) return
+        mainHandler.post {
+            try {
+                packetSink?.success(packet)
+            } catch (_: Throwable) {}
+        }
+    }
 
     private fun resolveCoreFile(consoleId: String): File? {
         val libName = CONSOLE_CORES[consoleId.lowercase()] ?: return null
@@ -186,8 +225,9 @@ class InutixRetroPlugin(
                 }
 
                 releaseSurface()
+                lastConsoleId = consoleId.lowercase()
                 val entry = textureRegistry.createSurfaceTexture()
-                val (bufW, bufH) = when (consoleId.lowercase()) {
+                val (bufW, bufH) = when (lastConsoleId) {
                     "psp" -> 960 to 544
                     "nds" -> 512 to 768
                     else -> 960 to 720
@@ -366,12 +406,50 @@ class InutixRetroPlugin(
                 }
                 result.success(pkt)
             }
+            "notifyPeerSilent" -> {
+                val slot = call.argument<Int>("slot") ?: 1
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeNotifyPeerSilent(slot)
+                }
+                result.success(true)
+            }
+            "requestResync" -> {
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeRequestResync()
+                }
+                result.success(true)
+            }
+            "rebindSurface" -> {
+                if (!InutixRetroNative.ensureLoaded()) {
+                    result.success(null)
+                    return
+                }
+                val oldSurface = activeSurface
+                val oldEntry = surfaceEntry
+                val entry = textureRegistry.createSurfaceTexture()
+                val (bufW, bufH) = when (lastConsoleId) {
+                    "psp" -> 960 to 544
+                    "nds" -> 512 to 768
+                    else -> 960 to 720
+                }
+                entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
+                val surface = Surface(entry.surfaceTexture())
+                surfaceEntry = entry
+                activeSurface = surface
+                InutixRetroNative.nativeRebindSurface(surface)
+                mainHandler.postDelayed({
+                    try { oldSurface?.release() } catch (_: Throwable) {}
+                    try { oldEntry?.release() } catch (_: Throwable) {}
+                }, 250L)
+                result.success(entry.id())
+            }
             "getMetrics" -> {
                 val m = if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeGetMetrics()
                 } else {
-                    IntArray(12)
+                    IntArray(15)
                 }
+                val flags = m.getOrNull(11) ?: 0
                 result.success(
                     mapOf(
                         "fps" to (m.getOrNull(0) ?: 0),
@@ -385,8 +463,12 @@ class InutixRetroPlugin(
                         "rollbackCount" to (m.getOrNull(8) ?: 0),
                         "maxRollbackDepth" to (m.getOrNull(9) ?: 0),
                         "desyncCount" to (m.getOrNull(10) ?: 0),
-                        "udpDirect" to (((m.getOrNull(11) ?: 0) and 1) != 0),
-                        "needsResync" to (((m.getOrNull(11) ?: 0) and 2) != 0),
+                        "udpDirect" to ((flags and 1) != 0),
+                        "needsResync" to ((flags and 2) != 0),
+                        "peerStalled" to ((flags and 4) != 0),
+                        "jitterMs" to (m.getOrNull(12) ?: 0),
+                        "inputDelay" to (m.getOrNull(13) ?: 1),
+                        "surfaceLost" to ((m.getOrNull(14) ?: 0) == 1),
                     ),
                 )
             }

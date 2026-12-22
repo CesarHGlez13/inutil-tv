@@ -50,7 +50,8 @@ class ArcadeEmulatorScreen extends StatefulWidget {
   State<ArcadeEmulatorScreen> createState() => _ArcadeEmulatorScreenState();
 }
 
-class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
+class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
+    with WidgetsBindingObserver {
   static const _kScaleKey = 'inutix_arcade_pad_scale_v1';
   static const _kOpacityKey = 'inutix_arcade_pad_opacity_v1';
   static const _kHapticsKey = 'inutix_arcade_pad_haptics_v1';
@@ -64,12 +65,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   WebViewController? _controller;
   ArcadeNativeSessionInfo? _nativeSession;
   bool _rollbackActive = false;
-  int _rollbackDelay = 1;
+  /// `-1` = Automático adaptativo (optimiza 1..5f según ping/jitter en datos móviles).
+  int _rollbackDelay = -1;
   Timer? _nativeMetricsTimer;
   Timer? _rollbackPumpTimer;
+  StreamSubscription<Uint8List>? _rbOutboundSub;
   StreamSubscription<Uint8List>? _rbPacketSub;
   StreamSubscription<({int frame, int delay, Uint8List data})>? _rbStateSub;
   bool _resyncInFlight = false;
+  bool _recoveringSurface = false;
+  bool _lifecyclePaused = false;
+  bool _notifiedGuestReconnecting = false;
+  bool _notifiedHostReconnecting = false;
   bool _ready = false;
   bool _menuOpen = false;
   bool _landscape = true;
@@ -90,10 +97,15 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   bool get _isNativeActive => _nativeSession != null;
   bool get _isRollbackGuest => widget.rollbackClient != null;
+  int get _maxRollbackForConsole =>
+      (widget.game.consoleId == 'psp' || widget.game.consoleId == 'n64')
+          ? 10
+          : 14;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _showTouchControls = !TvModeService.instance.isTv;
     _useAnalogStick =
         widget.game.consoleId == 'n64' || widget.game.consoleId == 'psp';
@@ -104,6 +116,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       onMirrorAck: _handleHostMirrorAck,
       onRollbackPacket: _handleHostRollbackPacket,
       onRollbackReady: _handleHostRollbackReady,
+      onResyncRequested: (slot) {
+        unawaited(_triggerManualResync(silent: true, targetSlot: slot));
+      },
+      onReconnected: () {
+        _notifiedHostReconnecting = false;
+        if (mounted) _showToast('Conexión de sala restablecida');
+        if (_rollbackActive) {
+          unawaited(_triggerManualResync(silent: true));
+        }
+      },
       onChatMessage: (msg) {
         if (mounted) _showToast('💬 ${msg.from}: ${msg.text}');
       },
@@ -112,18 +134,134 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     if (rbClient != null) {
       rbClient.addListener(_onRollbackClientChanged);
       rbClient.latestChatNotifier.addListener(_onGuestChat);
+      rbClient.onReconnected = _onGuestReconnected;
     }
     unawaited(DeviceControlService.setKeepScreenOn(true));
     unawaited(_applyImmersiveAndOrientation(landscape: true));
     WidgetsBinding.instance.addPostFrameCallback((_) => _initAndBoot());
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    if (state == AppLifecycleState.inactive) {
+      if (_isNativeActive) {
+        final localSlot =
+            _isRollbackGuest ? widget.rollbackClient!.playerSlot : 0;
+        _nativeRetro.releaseSlot(localSlot);
+      }
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _lifecyclePaused = true;
+      if (_isNativeActive) {
+        // Pausar antes de que Android desacople el SurfaceTexture evita bloqueo de eglSwapBuffers
+        unawaited(_nativeRetro.setPaused(true));
+      }
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      final wasBackgrounded = _lifecyclePaused;
+      _lifecyclePaused = false;
+      unawaited(_applyImmersiveAndOrientation(landscape: _landscape));
+      if (_isNativeActive && wasBackgrounded) {
+        if (!_paused) {
+          unawaited(_nativeRetro.setPaused(false));
+        }
+        // Verificar que la superficie EGL volvió viva y reenlazar si MIUI/Android la invalidó
+        Future.delayed(const Duration(milliseconds: 160), () async {
+          if (!mounted || !_isNativeActive || _lifecyclePaused) return;
+          final m = await _nativeRetro.getMetrics();
+          if (!mounted || _lifecyclePaused) return;
+          if (m.surfaceLost || (!_paused && m.fps == 0)) {
+            await _recoverNativeSurface();
+          }
+        });
+        // Comprobar conexión multijugador y sincronizar al instante sin congelar
+        if (_isRollbackGuest) {
+          final c = widget.rollbackClient;
+          if (c != null) {
+            c.probeConnectionNow();
+            if (c.isConnected) {
+              if (_rollbackActive) {
+                unawaited(_nativeRetro.requestResync());
+                c.requestRollbackResync();
+              } else {
+                c.sendRollbackReady();
+              }
+            }
+          }
+        } else if (_mpHost.isRunning) {
+          _mpHost.probeConnectionNow();
+          if (_rollbackActive && _mpHost.totalPlayers > 1) {
+            Future.delayed(const Duration(milliseconds: 220), () {
+              if (mounted && _rollbackActive && _mpHost.isRunning) {
+                unawaited(_triggerManualResync(silent: true));
+              }
+            });
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _recoverNativeSurface() async {
+    if (_recoveringSurface || !_isNativeActive || !mounted) return;
+    _recoveringSurface = true;
+    try {
+      final newTexId = await _nativeRetro.rebindSurface();
+      if (newTexId != null && newTexId >= 0 && mounted && _nativeSession != null) {
+        setState(() {
+          _nativeSession = ArcadeNativeSessionInfo(
+            textureId: newTexId,
+            width: _nativeSession!.width,
+            height: _nativeSession!.height,
+            coreFile: _nativeSession!.coreFile,
+            rollbackReady: _nativeSession!.rollbackReady,
+          );
+        });
+      }
+    } finally {
+      _recoveringSurface = false;
+    }
+  }
+
+  void _onGuestReconnected() {
+    _notifiedGuestReconnecting = false;
+    final c = widget.rollbackClient;
+    if (!mounted || c == null || !_isNativeActive) return;
+    if (_rollbackActive) {
+      unawaited(_nativeRetro.requestResync());
+      c.requestRollbackResync();
+      // Respaldo compatible si el servidor en línea aún no reenvía `rb_resync_req`
+      c.sendRollbackReady();
+    } else {
+      c.sendRollbackReady();
+    }
+    _showToast('¡Reconectado a la partida!');
+  }
+
   void _onRollbackClientChanged() {
     if (!mounted) return;
     final c = widget.rollbackClient;
-    if (c != null && !c.isConnected) {
-      _stopRollbackTimers();
-      _showToast(c.disconnectReason ?? 'La partida en línea finalizó');
+    if (c != null) {
+      if (c.isReconnecting) {
+        if (!_notifiedGuestReconnecting) {
+          _notifiedGuestReconnecting = true;
+          if (_isNativeActive) {
+            unawaited(_nativeRetro.notifyPeerSilent(0));
+          }
+          _showToast('Reconectando a la partida…');
+        }
+      } else if (!c.isConnected) {
+        _notifiedGuestReconnecting = false;
+        _stopRollbackTimers();
+        unawaited(_nativeRetro.stopRollback());
+        _showToast(c.disconnectReason ?? 'La partida en línea finalizó');
+      } else {
+        _notifiedGuestReconnecting = false;
+      }
     }
     setState(() {});
   }
@@ -136,7 +274,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   }
 
   void _onMultiplayerChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_mpHost.isReconnecting && !_notifiedHostReconnecting) {
+      _notifiedHostReconnecting = true;
+      _showToast('Reconectando sala…');
+    } else if (!_mpHost.isReconnecting) {
+      _notifiedHostReconnecting = false;
+    }
+    setState(() {});
   }
 
   Future<void> _initAndBoot() async {
@@ -397,16 +542,31 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   void _startNativeMetricsLoop() {
     _nativeMetricsTimer?.cancel();
     _nativeMetricsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      if (!mounted || !_isNativeActive) return;
+      if (!mounted || !_isNativeActive || _lifecyclePaused) return;
       final m = await _nativeRetro.getMetrics();
-      if (!mounted) return;
+      if (!mounted || _lifecyclePaused) return;
+      if (m.surfaceLost) {
+        unawaited(_recoverNativeSurface());
+      }
       if (m.rollbackActive) {
+        final reconnecting = _isRollbackGuest
+            ? (widget.rollbackClient?.isReconnecting ?? false)
+            : _mpHost.isReconnecting;
         final ping = m.pingMs > 0
             ? m.pingMs
             : (widget.rollbackClient?.latencyMs ?? 0);
-        _perfBadgeNotifier.value =
-            ping > 0 ? '$ping ms · ${m.fps} FPS' : 'En línea · ${m.fps} FPS';
-        if (m.needsResync && !_isRollbackGuest && _mpHost.isRunning && !_resyncInFlight) {
+        if (reconnecting) {
+          _perfBadgeNotifier.value = 'Reconectando… · ${m.fps} FPS';
+        } else if (m.peerStalled) {
+          _perfBadgeNotifier.value = 'Sincronizando… · ${m.fps} FPS';
+        } else {
+          _perfBadgeNotifier.value =
+              ping > 0 ? '$ping ms · ${m.fps} FPS' : 'En línea · ${m.fps} FPS';
+        }
+        if (m.needsResync &&
+            !_isRollbackGuest &&
+            _mpHost.isRunning &&
+            !_resyncInFlight) {
           unawaited(_triggerManualResync(silent: true));
         }
       } else {
@@ -415,24 +575,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     });
   }
 
+  void _dispatchOutboundRollbackPacket(Uint8List pkt) {
+    if (!mounted || !_isNativeActive || !_rollbackActive || pkt.isEmpty) return;
+    if (_isRollbackGuest) {
+      widget.rollbackClient?.sendRollbackPacket(pkt);
+    } else if (_mpHost.isRunning) {
+      _mpHost.sendRollbackPacket(pkt);
+    }
+  }
+
   void _startRollbackPacketPump() {
+    _rbOutboundSub?.cancel();
+    _rbOutboundSub = _nativeRetro.outboundRollbackPackets.listen(
+      _dispatchOutboundRollbackPacket,
+      onError: (_) {},
+    );
+    // Respaldo de baja frecuencia por si EventChannel aún no entrega paquetes
     _rollbackPumpTimer?.cancel();
     _rollbackPumpTimer = Timer.periodic(
-      const Duration(milliseconds: 16),
+      const Duration(milliseconds: 60),
       (_) async {
         if (!mounted || !_isNativeActive || !_rollbackActive) return;
         final pkt = await _nativeRetro.drainOutboundPacket();
-        if (pkt == null || pkt.isEmpty) return;
-        if (_isRollbackGuest) {
-          widget.rollbackClient?.sendRollbackPacket(pkt);
-        } else if (_mpHost.isRunning) {
-          _mpHost.sendRollbackPacket(pkt);
+        if (pkt != null && pkt.isNotEmpty) {
+          _dispatchOutboundRollbackPacket(pkt);
         }
       },
     );
   }
 
   void _stopRollbackTimers() {
+    _rbOutboundSub?.cancel();
+    _rbOutboundSub = null;
     _rollbackPumpTimer?.cancel();
     _rollbackPumpTimer = null;
     _rbPacketSub?.cancel();
@@ -456,11 +630,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         await _nativeRetro.startRollback(
           localSlot: c.playerSlot,
           playerCount: 2,
-          inputDelay: snap.delay,
-          maxRollback: 8,
+          inputDelay: _rollbackDelay < 0 ? -1 : snap.delay,
+          maxRollback: _maxRollbackForConsole,
           initialFrame: snap.frame,
         );
-        _rollbackDelay = snap.delay;
         _rollbackActive = true;
         _startRollbackPacketPump();
         c.reportTransport(ArcadeNetTransport.ggpoRollback);
@@ -478,6 +651,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   Future<void> _handleHostRollbackReady(int slot, int udpPort) async {
     if (!_isNativeActive || !mounted) return;
+    if (_rollbackActive) {
+      // Si el invitado reconectó tras cambiar Wi-Fi <-> Datos o volver de segundo plano,
+      // NO reiniciamos el contador de frames del anfitrión: enviamos snapshot en vivo.
+      await _triggerManualResync(silent: true, targetSlot: slot);
+      if (mounted) {
+        _showToast('Jugador ${slot + 1} reconectado');
+        setState(() {});
+      }
+      return;
+    }
     final snap = await _nativeRetro.captureCompressedState();
     if (snap == null || snap.isEmpty) return;
     final total = _mpHost.totalPlayers.clamp(2, 4);
@@ -485,7 +668,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       localSlot: 0,
       playerCount: total,
       inputDelay: _rollbackDelay,
-      maxRollback: 8,
+      maxRollback: _maxRollbackForConsole,
       initialFrame: 0,
     );
     _rollbackActive = true;
@@ -493,7 +676,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     _mpHost.sendRollbackState(
       snap,
       frame: 0,
-      delay: _rollbackDelay,
+      delay: _rollbackDelay < 0 ? 2 : _rollbackDelay,
       targetSlot: slot,
     );
     if (mounted) {
@@ -507,8 +690,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     unawaited(_nativeRetro.feedRollbackPacket(packet));
   }
 
-  Future<void> _triggerManualResync({bool silent = false}) async {
+  Future<void> _triggerManualResync({
+    bool silent = false,
+    int? targetSlot,
+  }) async {
     if (!_isNativeActive || _isRollbackGuest || !_mpHost.isRunning) return;
+    if (_resyncInFlight) return;
     _resyncInFlight = true;
     try {
       final metrics = await _nativeRetro.getMetrics();
@@ -517,7 +704,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         _mpHost.sendRollbackState(
           snap,
           frame: metrics.currentFrame,
-          delay: _rollbackDelay,
+          delay: metrics.inputDelay.clamp(1, 5),
+          targetSlot: targetSlot,
         );
         if (!silent && mounted) {
           _showToast('Partida sincronizada con todos');
@@ -530,14 +718,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   Future<void> _cycleRollbackDelay() async {
     HapticFeedback.selectionClick();
-    final next = (_rollbackDelay + 1) % 4;
+    // Ciclo: Auto (-1) -> 1 -> 2 -> 3 -> 4 -> Auto (-1)
+    final next = _rollbackDelay < 0
+        ? 1
+        : (_rollbackDelay >= 4 ? -1 : _rollbackDelay + 1);
     setState(() => _rollbackDelay = next);
     await _nativeRetro.setRollbackDelay(next);
     final label = switch (next) {
-      0 => 'Instantánea',
-      1 => 'Equilibrada',
-      2 => 'Suave',
-      _ => 'Muy suave',
+      -1 => 'Automática (ideal datos móviles)',
+      1 => 'Rápida (Wi-Fi)',
+      2 => 'Equilibrada',
+      3 => 'Suave (4G)',
+      _ => 'Muy suave (datos débiles)',
     };
     _showToast('Respuesta en línea: $label');
   }
@@ -587,7 +779,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   void _releaseRemotePlayer(int playerSlot) {
     if (_isNativeActive) {
-      if (playerSlot < 100) _nativeRetro.releaseSlot(playerSlot);
+      if (playerSlot < 100) {
+        _nativeRetro.releaseSlot(playerSlot);
+        unawaited(_nativeRetro.notifyPeerSilent(playerSlot));
+      }
       if (_mpHost.totalPlayers <= 1 && _rollbackActive) {
         _stopRollbackTimers();
         unawaited(_nativeRetro.stopRollback());
@@ -1704,6 +1899,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _toastTimer?.cancel();
     _nativeMetricsTimer?.cancel();
     _stopRollbackTimers();
@@ -1711,6 +1907,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     _perfBadgeNotifier.dispose();
     final rbClient = widget.rollbackClient;
     if (rbClient != null) {
+      rbClient.onReconnected = null;
       rbClient.removeListener(_onRollbackClientChanged);
       rbClient.latestChatNotifier.removeListener(_onGuestChat);
       rbClient.dispose();
@@ -2024,9 +2221,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                         if (_rollbackActive) ...[
                           _HudActionChip(
                             icon: Icons.tune_rounded,
-                            label: _rollbackDelay <= 1
-                                ? 'Respuesta: Rápida'
-                                : 'Respuesta: Suave',
+                            label: _rollbackDelay < 0
+                                ? 'Respuesta: Auto'
+                                : (_rollbackDelay <= 1
+                                    ? 'Respuesta: Rápida'
+                                    : 'Respuesta: Suave'),
                             accent: const Color(0xFF10B981),
                             onTap: _cycleRollbackDelay,
                           ),

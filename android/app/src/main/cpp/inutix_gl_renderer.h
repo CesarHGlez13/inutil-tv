@@ -25,10 +25,14 @@ public:
     ~GlRenderer();
 
     bool init(ANativeWindow* window, bool requestGles3);
+    /// Recrea únicamente el EGLSurface tras volver de segundo plano sin reiniciar el juego.
+    /// Devuelve 0 = fallo, 1 = surface recreada (contexto intacto), 2 = contexto GL recreado.
+    int recoverSurface(ANativeWindow* newWindow);
     void destroy();
 
     bool isReady() const { return ready_; }
     bool isGles3() const { return isGles3_; }
+    bool needsSurfaceRecovery() const { return surfaceLost_; }
 
     /// Configura/redimensiona el FBO offscreen para núcleos `HW_RENDER` (PSP / N64).
     bool ensureHwFramebuffer(unsigned width, unsigned height, bool depth, bool stencil);
@@ -66,6 +70,7 @@ private:
     bool ready_ = false;
     bool isGles3_ = false;
     bool crtFilter_ = false;
+    bool surfaceLost_ = false;
 
     GLuint program_ = 0;
     GLint locPos_ = -1;

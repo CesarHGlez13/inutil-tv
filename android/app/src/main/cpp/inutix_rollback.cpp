@@ -18,6 +18,14 @@ static constexpr uint8_t  kTypeInput   = 1;
 static constexpr uint8_t  kTypePing    = 2;
 static constexpr uint8_t  kTypePong    = 3;
 
+// Umbrales anti-congelamiento para redes móviles 4G/5G y handoff Wi-Fi <-> Datos:
+// - Tras 220 ms sin respuesta del rival, se predice neutro (0) para evitar botones pegados.
+// - Tras 650 ms sin paquetes del rival, se libera el lock de frames (NUNCA se congela el anfitrión).
+// - Máximo 18 micro-esperas consecutivas (~108 ms) incluso si el rival tiene picos de jitter.
+static constexpr uint32_t kPeerNeutralMs = 220;
+static constexpr uint32_t kPeerStallMs   = 650;
+static constexpr int32_t  kMaxConsecutiveLockTicks = 18;
+
 RollbackEngine::RollbackEngine() = default;
 
 RollbackEngine::~RollbackEngine() {
@@ -77,7 +85,8 @@ void RollbackEngine::start(int localSlot,
     active_ = true;
     localSlot_ = std::clamp(localSlot, 0, kMaxPlayers - 1);
     playerCount_ = std::clamp(playerCount, 2, kMaxPlayers);
-    inputDelay_ = std::clamp(inputDelay, 0, 6);
+    autoDelay_ = (inputDelay < 0);
+    inputDelay_ = autoDelay_ ? 2 : std::clamp(inputDelay, 0, 6);
     maxRollback_ = std::clamp(maxRollback, 2, kStateRingSize - 2);
     currentFrame_ = std::max<int32_t>(0, initialFrame);
     simFrame_ = currentFrame_;
@@ -85,16 +94,27 @@ void RollbackEngine::start(int localSlot,
     rollbackCount_ = 0;
     maxRollbackDepth_ = 0;
     desyncCount_ = 0;
+    lockTicks_ = 0;
+    pingMs_ = 0;
+    jitterMs_ = 0;
     needsResync_ = false;
+    peerStalled_ = false;
     remoteChecksumFrame_ = -1;
     remoteChecksum_ = 0;
     lastLocalChecksumFrame_ = -1;
     lastLocalChecksum_ = 0;
+    uint32_t now = nowMs();
     lastPingSentMs_ = 0;
+    lastAutoDelayMs_ = now;
+    lastResyncReqMs_ = 0;
+    sessionStartMs_ = now;
 
     for (int p = 0; p < kMaxPlayers; ++p) {
         remoteNewestFrame_[p] = currentFrame_ - 1;
         lastConfirmedMask_[p] = 0;
+        lastRemoteRecvMs_[p] = now;
+        lastRemoteTs_[p] = 0;
+        slotStalled_[p] = false;
     }
     for (int i = 0; i < kInputHistorySize; ++i) {
         history_[i] = FrameInputs{};
@@ -118,12 +138,35 @@ void RollbackEngine::stop() {
     std::lock_guard<std::mutex> lk(mu_);
     active_ = false;
     udpDirect_ = false;
+    peerStalled_ = false;
+    lockTicks_ = 0;
     closeUdpSocket();
 }
 
 void RollbackEngine::setInputDelay(int frames) {
     std::lock_guard<std::mutex> lk(mu_);
-    inputDelay_ = std::clamp(frames, 0, 6);
+    if (frames < 0) {
+        autoDelay_ = true;
+    } else {
+        autoDelay_ = false;
+        inputDelay_ = std::clamp(frames, 0, 6);
+    }
+}
+
+void RollbackEngine::notifyPeerSilent(int slot) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!active_ || slot < 0 || slot >= kMaxPlayers || slot == localSlot_) return;
+    slotStalled_[slot] = true;
+    lastConfirmedMask_[slot] = 0;
+    peerStalled_ = true;
+    lockTicks_ = 0;
+}
+
+void RollbackEngine::requestResync() {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!active_) return;
+    needsResync_ = true;
+    lockTicks_ = 0;
 }
 
 bool RollbackEngine::isActive() const {
@@ -180,7 +223,8 @@ void RollbackEngine::pollUdp() {
         ssize_t n = ::recvfrom(udpFd_, buf, sizeof(buf), 0,
                                reinterpret_cast<sockaddr*>(&from), &fromLen);
         if (n <= 0) break;
-        if (static_cast<size_t>(n) == sizeof(RollbackPacket)) {
+        if (static_cast<size_t>(n) == sizeof(RollbackPacket) ||
+            static_cast<size_t>(n) == sizeof(RollbackPacketV1)) {
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 udpDirect_ = true;
@@ -192,19 +236,42 @@ void RollbackEngine::pollUdp() {
 }
 
 void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
-    if (!data || len < sizeof(RollbackPacket)) return;
+    if (!data || len < sizeof(RollbackPacketV1)) return;
     RollbackPacket pkt{};
-    std::memcpy(&pkt, data, sizeof(RollbackPacket));
+    bool hasEcho = false;
+    if (len >= sizeof(RollbackPacket)) {
+        std::memcpy(&pkt, data, sizeof(RollbackPacket));
+        hasEcho = true;
+    } else {
+        RollbackPacketV1 v1{};
+        std::memcpy(&v1, data, sizeof(RollbackPacketV1));
+        pkt.magic = v1.magic;
+        pkt.type = v1.type;
+        pkt.slot = v1.slot;
+        pkt.frame = v1.frame;
+        pkt.ackFrame = v1.ackFrame;
+        pkt.checksum = v1.checksum;
+        pkt.inputCount = v1.inputCount;
+        pkt.flags = v1.flags;
+        for (int i = 0; i < kLegacyPacketRedundancy; ++i) {
+            pkt.inputs[i] = v1.inputs[i];
+        }
+        pkt.timestampMs = v1.timestampMs;
+        pkt.echoTimestampMs = 0;
+    }
     if (pkt.magic != kPacketMagic) return;
 
     std::lock_guard<std::mutex> lk(mu_);
     if (!active_) return;
 
+    const uint32_t now = nowMs();
+
     if (pkt.type == kTypePong) {
-        uint32_t now = nowMs();
         if (now >= pkt.timestampMs) {
             int32_t rtt = static_cast<int32_t>(now - pkt.timestampMs);
-            if (rtt >= 0 && rtt < 1500) {
+            if (rtt >= 0 && rtt < 2500) {
+                int32_t delta = (pingMs_ == 0) ? 0 : std::abs(rtt - pingMs_);
+                jitterMs_ = (jitterMs_ * 3 + delta) / 4;
                 pingMs_ = (pingMs_ == 0) ? rtt : ((pingMs_ * 3 + rtt) / 4);
             }
         }
@@ -232,7 +299,43 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
     int slot = static_cast<int>(pkt.slot);
     if (slot < 0 || slot >= playerCount_ || slot == localSlot_) return;
 
-    int count = std::clamp<int>(pkt.inputCount, 1, kPacketRedundancy);
+    const bool wasStalled = slotStalled_[slot];
+    slotStalled_[slot] = false;
+    bool anyStillStalled = false;
+    for (int p = 0; p < playerCount_; ++p) {
+        if (p != localSlot_ && slotStalled_[p]) {
+            anyStillStalled = true;
+            break;
+        }
+    }
+    peerStalled_ = anyStillStalled;
+    lastRemoteRecvMs_[slot] = now;
+    if (pkt.timestampMs != 0) {
+        lastRemoteTs_[slot] = pkt.timestampMs;
+    }
+
+    // Medir RTT + Jitter reales usando eco de nuestro propio reloj steady_clock
+    // (funciona tanto en UDP directo como a través de WSS Relay en datos móviles 4G/5G).
+    if (hasEcho && pkt.echoTimestampMs != 0 && now >= pkt.echoTimestampMs) {
+        int32_t rtt = static_cast<int32_t>(now - pkt.echoTimestampMs);
+        if (rtt >= 0 && rtt < 2500) {
+            int32_t delta = (pingMs_ == 0) ? 0 : std::abs(rtt - pingMs_);
+            jitterMs_ = (jitterMs_ * 3 + delta) / 4;
+            pingMs_ = (pingMs_ == 0) ? rtt : ((pingMs_ * 3 + rtt) / 4);
+        }
+    }
+
+    // Si el rival solicita resync explícito, o regresó tras una desconexión/segundo plano
+    // con brecha superior a la ventana de rollback, disparar resync automático inmediato.
+    const int32_t frameGap = std::abs(pkt.frame - currentFrame_);
+    if (((pkt.flags & 1) != 0 || wasStalled || frameGap > (maxRollback_ + 4)) &&
+        (now - lastResyncReqMs_ > 1500)) {
+        needsResync_ = true;
+        lastResyncReqMs_ = now;
+    }
+
+    const int maxCount = hasEcho ? kPacketRedundancy : kLegacyPacketRedundancy;
+    int count = std::clamp<int>(pkt.inputCount, 1, maxCount);
     for (int i = 0; i < count; ++i) {
         int32_t f = pkt.frame - i;
         if (f < 0 || f < currentFrame_ - kInputHistorySize + 4) continue;
@@ -261,17 +364,6 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len) {
             needsResync_ = true;
         }
     }
-
-    // Medir RTT aproximado usando eco de timestamp si vino en paquete de input
-    if (pkt.timestampMs > 0) {
-        uint32_t now = nowMs();
-        if (now >= pkt.timestampMs) {
-            int32_t diff = static_cast<int32_t>(now - pkt.timestampMs);
-            if (diff >= 1 && diff < 900) {
-                pingMs_ = (pingMs_ == 0) ? diff : ((pingMs_ * 7 + diff) / 8);
-            }
-        }
-    }
 }
 
 void RollbackEngine::resetTimelineToFrame(int32_t frame,
@@ -282,15 +374,27 @@ void RollbackEngine::resetTimelineToFrame(int32_t frame,
     simFrame_ = currentFrame_;
     confirmedFrame_ = currentFrame_ - 1;
     needsResync_ = false;
+    peerStalled_ = false;
+    lockTicks_ = 0;
+    const uint32_t now = nowMs();
     for (int p = 0; p < kMaxPlayers; ++p) {
         remoteNewestFrame_[p] = currentFrame_ - 1;
         lastConfirmedMask_[p] = 0;
+        lastRemoteRecvMs_[p] = now;
+        slotStalled_[p] = false;
     }
     for (int i = 0; i < kInputHistorySize; ++i) {
         history_[i] = FrameInputs{};
     }
     for (int i = 0; i < kStateRingSize; ++i) {
         stateRing_[i].frame = -1;
+    }
+    for (int d = 0; d < inputDelay_; ++d) {
+        int32_t f = currentFrame_ + d;
+        auto& h = history_[f % kInputHistorySize];
+        h.frame = f;
+        h.masks[localSlot_] = 0;
+        h.confirmed[localSlot_] = true;
     }
     if (stateData && stateSize > 0) {
         auto& slot = stateRing_[currentFrame_ % kStateRingSize];
@@ -360,14 +464,23 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
     pkt.frame = newestFrame;
 
     int32_t minRemote = currentFrame_;
+    uint32_t echoTs = 0;
+    uint32_t newestPeerRx = 0;
     for (int p = 0; p < playerCount_; ++p) {
         if (p == localSlot_) continue;
-        minRemote = std::min(minRemote, remoteNewestFrame_[p]);
+        if (!slotStalled_[p]) {
+            minRemote = std::min(minRemote, remoteNewestFrame_[p]);
+        }
+        if (lastRemoteTs_[p] != 0 && lastRemoteRecvMs_[p] >= newestPeerRx) {
+            newestPeerRx = lastRemoteRecvMs_[p];
+            echoTs = lastRemoteTs_[p];
+        }
     }
     pkt.ackFrame = (lastLocalChecksumFrame_ >= 60) ? lastLocalChecksumFrame_ : minRemote;
     pkt.checksum = lastLocalChecksum_;
     pkt.flags = needsResync_ ? 1 : 0;
     pkt.timestampMs = nowMs();
+    pkt.echoTimestampMs = echoTs;
 
     uint8_t count = 0;
     for (int i = 0; i < kPacketRedundancy; ++i) {
@@ -422,34 +535,75 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             return 0;
         }
 
-        // 1. Registrar entrada local en (currentFrame_ + inputDelay_) y enviarla al rival
+        // 1. Auto-ajuste suave de inputDelay en datos móviles (cada 1.5 s) para fluidez sin teleport
+        const uint32_t now = nowMs();
+        if (autoDelay_ && pingMs_ > 0 && (now - lastAutoDelayMs_ >= 1500)) {
+            lastAutoDelayMs_ = now;
+            int32_t oneWayBudget = (pingMs_ / 2) + jitterMs_;
+            int targetDelay = 1;
+            if (oneWayBudget > 148) targetDelay = 5;
+            else if (oneWayBudget > 102) targetDelay = 4;
+            else if (oneWayBudget > 62) targetDelay = 3;
+            else if (oneWayBudget > 28) targetDelay = 2;
+            if (targetDelay > inputDelay_) {
+                inputDelay_ = std::min(5, inputDelay_ + 1);
+            } else if (targetDelay < inputDelay_) {
+                inputDelay_ = std::max(1, inputDelay_ - 1);
+            }
+        }
+
+        // 2. Registrar entrada local en (currentFrame_ + inputDelay_) y enviarla al rival
         int32_t inputFrame = currentFrame_ + inputDelay_;
         recordLocalInput(inputFrame, localMask);
         sendInputPacketLocked(inputFrame, relaySendFn);
 
-        // 2. Comprobar si algún frame pasado tuvo misprediction respecto a lo predicho
+        // 3. Evaluar salud de rivales: NUNCA congelar si un rival cambia Wi-Fi <-> Datos o sale de la app
+        int32_t minRemote = currentFrame_;
+        bool anyActiveRemote = false;
+        bool anyStalled = false;
+        for (int p = 0; p < playerCount_; ++p) {
+            if (p == localSlot_) continue;
+            uint32_t silentMs = now - lastRemoteRecvMs_[p];
+            if (silentMs > kPeerNeutralMs) {
+                // Evita que un personaje siga corriendo hacia el abismo si el rival pierde red
+                lastConfirmedMask_[p] = 0;
+            }
+            if (silentMs > kPeerStallMs) {
+                slotStalled_[p] = true;
+                anyStalled = true;
+                continue;
+            }
+            if (remoteNewestFrame_[p] >= 0) {
+                minRemote = std::min(minRemote, remoteNewestFrame_[p]);
+                anyActiveRemote = true;
+            }
+        }
+        peerStalled_ = anyStalled;
+
+        // 4. Comprobar si algún frame pasado tuvo misprediction respecto a lo predicho
         rollbackFrom = findEarliestMispredictionLocked();
         targetFrame = currentFrame_;
 
-        // 3. Calcular ventaja de frames respecto al rival (GGPO time-sync)
-        int32_t minRemote = currentFrame_;
-        bool anyRemoteSeen = false;
-        for (int p = 0; p < playerCount_; ++p) {
-            if (p == localSlot_) continue;
-            if (remoteNewestFrame_[p] >= 0) {
-                minRemote = std::min(minRemote, remoteNewestFrame_[p]);
-                anyRemoteSeen = true;
-            }
-        }
-        if (anyRemoteSeen) {
+        // 5. Control de ventaja de frames (GGPO pacing) CON protección anti-congelamiento
+        if (anyActiveRemote) {
             int32_t advantage = currentFrame_ - minRemote;
-            // Si estamos demasiado adelantados (> maxRollback), esperar brevemente (frame lock)
             if (advantage > maxRollback_) {
-                return 6;
+                if (lockTicks_ < kMaxConsecutiveLockTicks) {
+                    lockTicks_++;
+                    return 6;
+                }
+                // Límite de micro-espera superado (~108 ms): seguimos avanzando fluidamente
+                // en lugar de congelar ambos dispositivos; al volver el rival habrá resync.
+                lockTicks_ = 0;
+                pacingDelayMs = 3;
+            } else {
+                lockTicks_ = 0;
+                if (advantage >= 2) {
+                    pacingDelayMs = std::min(3, advantage - 1);
+                }
             }
-            if (advantage >= 2) {
-                pacingDelayMs = std::min(3, advantage - 1);
-            }
+        } else {
+            lockTicks_ = 0;
         }
     }
 
@@ -557,6 +711,7 @@ RollbackStats RollbackEngine::getStats() const {
     }
     s.frameAdvantage = currentFrame_ - minRemote;
     s.pingMs = pingMs_;
+    s.jitterMs = jitterMs_;
     s.rollbackCount = rollbackCount_;
     s.maxRollbackDepth = maxRollbackDepth_;
     s.desyncCount = desyncCount_;
@@ -564,6 +719,7 @@ RollbackStats RollbackEngine::getStats() const {
     s.active = active_;
     s.udpDirect = udpDirect_;
     s.needsResync = needsResync_;
+    s.peerStalled = peerStalled_;
     return s;
 }
 

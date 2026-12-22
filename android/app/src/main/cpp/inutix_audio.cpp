@@ -95,7 +95,34 @@ void NativeAudioPlayer::setMuted(bool muted) {
 }
 
 void NativeAudioPlayer::setPaused(bool paused) {
-    paused_.store(paused, std::memory_order_relaxed);
+    bool prev = paused_.exchange(paused, std::memory_order_relaxed);
+    if (prev && !paused) {
+        readPos_.store(writePos_.load(std::memory_order_acquire), std::memory_order_release);
+        ensureRunning();
+    }
+}
+
+void NativeAudioPlayer::ensureRunning() {
+    if (!running_.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lk(streamMu_);
+    if (!running_.load(std::memory_order_acquire)) return;
+    if (stream_) {
+        auto st = stream_->getState();
+        if (st == oboe::StreamState::Started || st == oboe::StreamState::Starting) {
+            return;
+        }
+        if (st == oboe::StreamState::Paused || st == oboe::StreamState::Stopped ||
+            st == oboe::StreamState::Open) {
+            if (stream_->requestStart() == oboe::Result::OK) {
+                LOGI("Oboe stream resumed from state=%d", static_cast<int>(st));
+                return;
+            }
+        }
+        stream_->close();
+        stream_.reset();
+    }
+    LOGI("Reopening Oboe stream after background/disconnect");
+    openStreamLocked(sampleRateHz_);
 }
 
 void NativeAudioPlayer::writeFrames(const int16_t* stereoData, size_t frames) {
@@ -147,8 +174,8 @@ oboe::DataCallbackResult NativeAudioPlayer::onAudioReady(oboe::AudioStream*,
 }
 
 void NativeAudioPlayer::onErrorAfterClose(oboe::AudioStream*, oboe::Result error) {
-    if (error == oboe::Result::ErrorDisconnected && running_.load(std::memory_order_acquire)) {
-        LOGI("Audio device changed (Bluetooth/headphones); reopening Oboe stream");
+    if (running_.load(std::memory_order_acquire)) {
+        LOGI("Oboe stream closed (err=%s); reopening stream", oboe::convertToText(error));
         std::lock_guard<std::mutex> lk(streamMu_);
         if (running_.load(std::memory_order_acquire)) {
             stream_.reset();

@@ -35,11 +35,15 @@ class ArcadeNativeMetrics {
   final int confirmedFrame;
   final int frameAdvantage;
   final int pingMs;
+  final int jitterMs;
+  final int inputDelay;
   final int rollbackCount;
   final int maxRollbackDepth;
   final int desyncCount;
   final bool udpDirect;
   final bool needsResync;
+  final bool peerStalled;
+  final bool surfaceLost;
 
   const ArcadeNativeMetrics({
     this.fps = 60,
@@ -50,11 +54,15 @@ class ArcadeNativeMetrics {
     this.confirmedFrame = 0,
     this.frameAdvantage = 0,
     this.pingMs = 0,
+    this.jitterMs = 0,
+    this.inputDelay = 1,
     this.rollbackCount = 0,
     this.maxRollbackDepth = 0,
     this.desyncCount = 0,
     this.udpDirect = false,
     this.needsResync = false,
+    this.peerStalled = false,
+    this.surfaceLost = false,
   });
 
   factory ArcadeNativeMetrics.fromMap(Map<Object?, Object?> map) {
@@ -67,11 +75,15 @@ class ArcadeNativeMetrics {
       confirmedFrame: (map['confirmedFrame'] as num?)?.toInt() ?? 0,
       frameAdvantage: (map['frameAdvantage'] as num?)?.toInt() ?? 0,
       pingMs: (map['pingMs'] as num?)?.toInt() ?? 0,
+      jitterMs: (map['jitterMs'] as num?)?.toInt() ?? 0,
+      inputDelay: (map['inputDelay'] as num?)?.toInt() ?? 1,
       rollbackCount: (map['rollbackCount'] as num?)?.toInt() ?? 0,
       maxRollbackDepth: (map['maxRollbackDepth'] as num?)?.toInt() ?? 0,
       desyncCount: (map['desyncCount'] as num?)?.toInt() ?? 0,
       udpDirect: map['udpDirect'] == true,
       needsResync: map['needsResync'] == true,
+      peerStalled: map['peerStalled'] == true,
+      surfaceLost: map['surfaceLost'] == true,
     );
   }
 }
@@ -80,6 +92,18 @@ class ArcadeNativeMetrics {
 /// Libretro a 60 FPS bloqueados + Motor GGPO Rollback Netcode (Liga 2).
 class ArcadeNativeRetroService {
   static const MethodChannel _ch = MethodChannel('inutix_arcade/native_retro');
+  static const EventChannel _packetCh =
+      EventChannel('inutix_arcade/native_retro_packets');
+
+  /// Flujo en tiempo real (<0.5 ms) de paquetes GGPO salientes desde C++ JNI
+  /// sin espera de polling de 16 ms.
+  Stream<Uint8List> get outboundRollbackPackets {
+    if (!_isAndroid) return const Stream<Uint8List>.empty();
+    return _packetCh
+        .receiveBroadcastStream()
+        .where((e) => e is Uint8List && e.isNotEmpty)
+        .cast<Uint8List>();
+  }
 
   /// Las 10 consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
   /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64 y PSP.
@@ -319,8 +343,8 @@ class ArcadeNativeRetroService {
   Future<int> startRollback({
     required int localSlot,
     int playerCount = 2,
-    int inputDelay = 1,
-    int maxRollback = 8,
+    int inputDelay = -1,
+    int maxRollback = 14,
     int initialFrame = 0,
     int udpLocalPort = 0,
     String? peerHost,
@@ -351,13 +375,38 @@ class ArcadeNativeRetroService {
     } catch (_) {}
   }
 
+  /// Si `delayFrames < 0` activa el modo adaptativo automático para datos móviles.
   Future<void> setRollbackDelay(int delayFrames) async {
     if (!_isAndroid) return;
     try {
       await _ch.invokeMethod<bool>('setRollbackDelay', {
-        'delayFrames': delayFrames.clamp(0, 6),
+        'delayFrames': delayFrames < 0 ? -1 : delayFrames.clamp(0, 6),
       });
     } catch (_) {}
+  }
+
+  Future<void> notifyPeerSilent(int slot) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('notifyPeerSilent', {'slot': slot});
+    } catch (_) {}
+  }
+
+  Future<void> requestResync() async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('requestResync');
+    } catch (_) {}
+  }
+
+  /// Recrea el `SurfaceTexture` y lo reenlaza al hilo GL sin reiniciar el juego.
+  Future<int?> rebindSurface() async {
+    if (!_isAndroid) return null;
+    try {
+      return await _ch.invokeMethod<int>('rebindSurface');
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> feedRollbackPacket(Uint8List packet) async {

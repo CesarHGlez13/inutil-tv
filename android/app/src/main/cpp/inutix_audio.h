@@ -28,6 +28,8 @@ public:
     void stop();
     void setMuted(bool muted);
     void setPaused(bool paused);
+    /// Verifica y reactiva el stream Oboe al volver de segundo plano en Android/MIUI.
+    void ensureRunning();
 
     /// Escribe `frames` fotogramas estéreo (2 * int16 por frame) desde el hilo del core.
     void writeFrames(const int16_t* stereoData, size_t frames);

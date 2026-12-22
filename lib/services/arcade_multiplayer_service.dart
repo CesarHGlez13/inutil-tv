@@ -47,15 +47,29 @@ Future<WebSocket> _connectDirectWebSocket(
 }) async {
   final client = _createDirectWsHttpClient(isLan: isLan, timeout: timeout);
   try {
-    return await WebSocket.connect(
+    final ws = await WebSocket.connect(
       uri.toString(),
       headers: headers,
       customClient: client,
     ).timeout(timeout);
+    ws.pingInterval = const Duration(seconds: 6);
+    return ws;
   } catch (_) {
     client.close(force: true);
     rethrow;
   }
+}
+
+/// Prefijo binario (1 byte `'R'` + 1 byte `slot` + paquete GGPO crudo) para
+/// transporte sin JSON ni Base64 en LAN y Relay actualizado.
+const int kArcadeBinaryRbMagic = 0x52;
+
+Uint8List _encodeBinaryRbFrame(int slot, Uint8List packet) {
+  final out = Uint8List(packet.length + 2);
+  out[0] = kArcadeBinaryRbMagic;
+  out[1] = slot & 0xFF;
+  out.setRange(2, out.length, packet);
+  return out;
 }
 
 String _humanizeOnlineWsError(Object e, {required String fallback}) {
@@ -335,6 +349,16 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   Timer? _beaconTimer;
   WebSocket? _onlineSocket;
   Timer? _onlinePingTimer;
+  Timer? _onlineWatchdogTimer;
+  Timer? _onlineReconnectTimer;
+  DateTime _lastOnlineRxAt = DateTime.now();
+  int _onlineConnGen = 0;
+  bool _reconnecting = false;
+  bool _manualStop = false;
+  int _reconnectAttempt = 0;
+  String? _onlineWsBaseUrlOverride;
+  String? _onlineAuthTokenOverride;
+  bool _handoffRegistered = false;
 
   ArcadeMultiplayerMode _mode = ArcadeMultiplayerMode.lan;
   String _hostIp = '127.0.0.1';
@@ -354,6 +378,8 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   void Function(ArcadeChatMessage msg)? _onChatMessage;
   void Function(int slot, Uint8List packet)? _onRollbackPacket;
   void Function(int slot, int udpPort)? _onRollbackReady;
+  void Function(int slot)? _onResyncRequested;
+  VoidCallback? _onReconnected;
   String _netplayMode = 'stream';
 
   final Map<int, _GuestConn> _guests = {};
@@ -371,8 +397,12 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   }
 
   bool get isRunning => _running;
+  bool get isReconnecting => _reconnecting;
+  int get reconnectAttempt => _reconnectAttempt;
   ArcadeMultiplayerMode get mode => _mode;
   bool get isOnline => _mode == ArcadeMultiplayerMode.online;
+  bool get supportsBinaryRollback =>
+      !isOnline || _serverFeatures.contains('binary_rb');
   String get hostIp => _hostIp;
   int get port => _port;
   String get code => _code;
@@ -428,6 +458,8 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     void Function(ArcadeChatMessage msg)? onChatMessage,
     void Function(int slot, Uint8List packet)? onRollbackPacket,
     void Function(int slot, int udpPort)? onRollbackReady,
+    void Function(int slot)? onResyncRequested,
+    VoidCallback? onReconnected,
   }) {
     _onRtcSignal = onRtcSignal;
     _onPeerMirrorChanged = onPeerMirrorChanged;
@@ -435,6 +467,61 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _onChatMessage = onChatMessage;
     _onRollbackPacket = onRollbackPacket;
     _onRollbackReady = onRollbackReady;
+    _onResyncRequested = onResyncRequested;
+    _onReconnected = onReconnected;
+  }
+
+  void _ensureHandoffListener() {
+    if (_handoffRegistered) return;
+    _handoffRegistered = true;
+    NetworkConfigService.instance.addTransportHandoffListener(_onNetworkHandoff);
+  }
+
+  void _removeHandoffListener() {
+    if (!_handoffRegistered) return;
+    _handoffRegistered = false;
+    NetworkConfigService.instance
+        .removeTransportHandoffListener(_onNetworkHandoff);
+  }
+
+  void _onNetworkHandoff(NetworkTransport prev, NetworkTransport next) {
+    if (_disposed || !_running || _manualStop || !isOnline) return;
+    if (next == NetworkTransport.none) {
+      if (!_reconnecting) {
+        _reconnecting = true;
+        _safeNotify();
+      }
+      return;
+    }
+    debugPrint('[ArcadeMP] Host handoff ${prev.name} -> ${next.name}; reconectando sala $_code');
+    _forceOnlineReconnect(immediate: true);
+  }
+
+  /// Verifica inmediatamente la salud del socket al volver de segundo plano.
+  void probeConnectionNow() {
+    if (_disposed || !_running || !isOnline || _manualStop) return;
+    final sock = _onlineSocket;
+    if (sock == null || sock.readyState != WebSocket.open) {
+      _forceOnlineReconnect(immediate: true);
+      return;
+    }
+    final probeSentAt = DateTime.now();
+    try {
+      sock.add(jsonEncode({
+        't': 'ping',
+        'ts': probeSentAt.millisecondsSinceEpoch,
+      }));
+    } catch (_) {
+      _forceOnlineReconnect(immediate: true);
+      return;
+    }
+    Future.delayed(const Duration(milliseconds: 2200), () {
+      if (_disposed || !_running || !isOnline || _manualStop) return;
+      if (_lastOnlineRxAt.isBefore(probeSentAt)) {
+        debugPrint('[ArcadeMP] Host resume probe timeout; reconectando');
+        _forceOnlineReconnect(immediate: true);
+      }
+    });
   }
 
   String get netplayMode => _netplayMode;
@@ -654,19 +741,30 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
           await res.close();
           return;
         }
-        final slot = _allocateSlot();
+        final rawName = (req.uri.queryParameters['name'] ?? '').trim();
+        final reqSlot = int.tryParse(req.uri.queryParameters['slot'] ?? '');
+        final isReconnect = req.uri.queryParameters['reconnect'] == '1';
+        final slot = _allocateSlot(
+          preferredSlot: reqSlot,
+          playerName: rawName,
+          isReconnect: isReconnect,
+        );
         if (slot == null) {
           res.statusCode = HttpStatus.serviceUnavailable;
           res.write('Sala llena (máximo 4 jugadores)');
           await res.close();
           return;
         }
-        final rawName = (req.uri.queryParameters['name'] ?? '').trim();
         final guestName =
             rawName.isEmpty ? 'Jugador ${slot + 1}' : rawName.substring(0, min(rawName.length, 24));
         final ws = await WebSocketTransformer.upgrade(req);
+        ws.pingInterval = const Duration(seconds: 6);
+        final prev = _guests[slot];
         final guest = _GuestConn(slot: slot, name: guestName, socket: ws);
         _guests[slot] = guest;
+        if (prev != null) {
+          unawaited(prev.socket.close().catchError((_) {}));
+        }
         notifyListeners();
 
         ws.add(jsonEncode({
@@ -681,13 +779,20 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
           'consoleId': _console?.id ?? 'snes',
           'consoleName': _console?.shortName ?? 'SNES',
           'hostName': _hostName,
-          'features': const ['ggpo_rollback', 'webrtc', 'latest_frame', 'chat'],
+          'features': const [
+            'ggpo_rollback',
+            'binary_rb',
+            'reconnect',
+            'webrtc',
+            'latest_frame',
+            'chat',
+          ],
         }));
 
         ws.listen(
           (data) => _handleGuestMessage(guest, data),
-          onDone: () => _removeGuest(slot),
-          onError: (_) => _removeGuest(slot),
+          onDone: () => _removeGuestIfSame(guest),
+          onError: (_) => _removeGuestIfSame(guest),
           cancelOnError: true,
         );
         return;
@@ -704,7 +809,22 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     }
   }
 
-  int? _allocateSlot() {
+  int? _allocateSlot({
+    int? preferredSlot,
+    String playerName = '',
+    bool isReconnect = false,
+  }) {
+    if (preferredSlot != null &&
+        preferredSlot >= 1 &&
+        preferredSlot < maxPlayers) {
+      final existing = _guests[preferredSlot];
+      if (existing == null) return preferredSlot;
+      if (isReconnect &&
+          (playerName.isEmpty ||
+              existing.name.toLowerCase() == playerName.toLowerCase())) {
+        return preferredSlot;
+      }
+    }
     for (var s = 1; s < maxPlayers; s++) {
       if (!_guests.containsKey(s)) return s;
     }
@@ -712,6 +832,23 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   }
 
   void _handleGuestMessage(_GuestConn guest, dynamic raw) {
+    if (raw is List<int>) {
+      if (raw.length >= 40 && raw[0] == kArcadeBinaryRbMagic && !guest.isSpectator) {
+        final pkt = Uint8List.fromList(raw.sublist(2));
+        _onRollbackPacket?.call(guest.slot, pkt);
+        final fwd = _encodeBinaryRbFrame(guest.slot, pkt);
+        for (final other in _guests.values) {
+          if (other.slot != guest.slot &&
+              !other.isSpectator &&
+              other.socket.readyState == WebSocket.open) {
+            try {
+              other.socket.add(fwd);
+            } catch (_) {}
+          }
+        }
+      }
+      return;
+    }
     if (raw is! String) return;
     try {
       final msg = jsonDecode(raw);
@@ -786,6 +923,8 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
       } else if (type == 'rb_ready') {
         final udpPort = (msg['udpPort'] as num?)?.toInt() ?? 0;
         _onRollbackReady?.call(guest.slot, udpPort);
+      } else if (type == 'rb_resync_req') {
+        _onResyncRequested?.call(guest.slot);
       } else if (type == 'ping') {
         guest.socket.add(jsonEncode({'t': 'pong', 'ts': msg['ts']}));
       }
@@ -798,6 +937,11 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
       _lastMirrorNeeded = needed;
       _onMirrorNeedChanged?.call(needed);
     }
+  }
+
+  void _removeGuestIfSame(_GuestConn guest) {
+    if (_guests[guest.slot] != guest) return;
+    _removeGuest(guest.slot);
   }
 
   void _removeGuest(int slot) {
@@ -825,6 +969,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     String? authTokenOverride,
   }) async {
     if (_running) await stop(notify: false);
+    _manualStop = false;
+    _reconnecting = false;
+    _reconnectAttempt = 0;
     _mode = ArcadeMultiplayerMode.online;
     _netplayMode = netplayMode == 'rollback' ? 'rollback' : 'stream';
     _lastError = null;
@@ -834,50 +981,98 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _onInput = onInput;
     _onPlayerDisconnected = onPlayerDisconnected;
     _onMirrorNeedChanged = onMirrorNeedChanged;
+    _onlineWsBaseUrlOverride = wsBaseUrlOverride;
+    _onlineAuthTokenOverride = authTokenOverride;
     _onlinePlayers.clear();
+    _ensureHandoffListener();
 
-    final base = Uri.parse(wsBaseUrlOverride ?? kArcadeOnlineWsUrl);
-    final uri = base.replace(
-      queryParameters: {
-        'role': 'host',
-        'console': console.id,
-        'consoleName': console.shortName,
-        'game': game.title,
-        'gameId': game.id,
-        'archiveId': game.archiveId,
-        'fileName': game.fileName,
-        'netplayMode': _netplayMode,
-        'name': _hostName,
-      },
-    );
+    return _openOnlineHostSocket(resumeCode: null, isReconnect: false);
+  }
+
+  Future<bool> _openOnlineHostSocket({
+    required String? resumeCode,
+    required bool isReconnect,
+  }) async {
+    final game = _game;
+    final console = _console;
+    if (game == null || console == null || _disposed || _manualStop) {
+      return false;
+    }
+
+    final gen = ++_onlineConnGen;
+    _onlinePingTimer?.cancel();
+    _onlinePingTimer = null;
+    _onlineWatchdogTimer?.cancel();
+    _onlineWatchdogTimer = null;
+    final prevSock = _onlineSocket;
+    _onlineSocket = null;
+    if (prevSock != null) {
+      unawaited(prevSock.close().catchError((_) {}));
+    }
+
+    final base = Uri.parse(_onlineWsBaseUrlOverride ?? kArcadeOnlineWsUrl);
+    final qp = <String, String>{
+      'role': 'host',
+      'console': console.id,
+      'consoleName': console.shortName,
+      'game': game.title,
+      'gameId': game.id,
+      'archiveId': game.archiveId,
+      'fileName': game.fileName,
+      'netplayMode': _netplayMode,
+      'name': _hostName,
+    };
+    if (resumeCode != null && resumeCode.isNotEmpty) {
+      qp['resumeCode'] = resumeCode;
+    }
+    final uri = base.replace(queryParameters: qp);
     final headers =
-        await _buildOnlineAuthHeaders(tokenOverride: authTokenOverride);
+        await _buildOnlineAuthHeaders(tokenOverride: _onlineAuthTokenOverride);
 
     final hostedCompleter = Completer<bool>();
     try {
+      WebSocket ws;
       try {
-        _onlineSocket = await _connectDirectWebSocket(
+        ws = await _connectDirectWebSocket(
           uri,
           headers: headers,
           isLan: false,
-          timeout: const Duration(seconds: 8),
+          timeout: const Duration(seconds: 7),
         );
       } catch (firstErr) {
-        if (authTokenOverride == null && firstErr.toString().contains('401')) {
+        if (_onlineAuthTokenOverride == null &&
+            firstErr.toString().contains('401')) {
           final freshHeaders = await _buildOnlineAuthHeaders(forceRefresh: true);
-          _onlineSocket = await _connectDirectWebSocket(
+          ws = await _connectDirectWebSocket(
             uri,
             headers: freshHeaders,
             isLan: false,
-            timeout: const Duration(seconds: 8),
+            timeout: const Duration(seconds: 7),
           );
         } else {
           rethrow;
         }
       }
 
-      _onlineSocket!.listen(
+      if (_disposed || _manualStop || gen != _onlineConnGen) {
+        unawaited(ws.close().catchError((_) {}));
+        return false;
+      }
+
+      _onlineSocket = ws;
+      _lastOnlineRxAt = DateTime.now();
+
+      ws.listen(
         (raw) {
+          if (gen != _onlineConnGen) return;
+          _lastOnlineRxAt = DateTime.now();
+          if (raw is List<int>) {
+            if (raw.length >= 40 && raw[0] == kArcadeBinaryRbMagic) {
+              final slot = raw[1];
+              _onRollbackPacket?.call(slot, Uint8List.fromList(raw.sublist(2)));
+            }
+            return;
+          }
           if (raw is! String) return;
           try {
             final msg = jsonDecode(raw);
@@ -886,6 +1081,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
             if (t == 'hosted') {
               _code = (msg['code'] ?? '').toString().trim().toUpperCase();
               _running = _code.isNotEmpty;
+              _reconnecting = false;
+              _reconnectAttempt = 0;
+              _lastError = null;
               final rawFeat = msg['features'];
               if (rawFeat is List) {
                 _serverFeatures =
@@ -998,6 +1196,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
               final slot = (msg['slot'] as num?)?.toInt() ?? 1;
               final udpPort = (msg['udpPort'] as num?)?.toInt() ?? 0;
               _onRollbackReady?.call(slot, udpPort);
+            } else if (t == 'rb_resync_req') {
+              final slot = (msg['slot'] as num?)?.toInt() ?? 1;
+              _onResyncRequested?.call(slot);
             } else if (t == 'leave') {
               final slot = (msg['slot'] as num?)?.toInt() ?? 1;
               if (_onlinePlayers.remove(slot) != null) {
@@ -1012,18 +1213,18 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
           if (!hostedCompleter.isCompleted) {
             hostedCompleter.complete(false);
           }
+          if (gen != _onlineConnGen || _disposed || _manualStop) return;
           if (_running && isOnline) {
-            _lastError ??= 'Se perdió la conexión con el servidor en línea';
-            unawaited(stop());
+            _scheduleOnlineReconnect(immediate: false);
           }
         },
         onError: (_) {
           if (!hostedCompleter.isCompleted) {
             hostedCompleter.complete(false);
           }
+          if (gen != _onlineConnGen || _disposed || _manualStop) return;
           if (_running && isOnline) {
-            _lastError ??= 'Error de red en la sala en línea';
-            unawaited(stop());
+            _scheduleOnlineReconnect(immediate: false);
           }
         },
         cancelOnError: true,
@@ -1034,29 +1235,96 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
         onTimeout: () => false,
       );
       if (!ok) {
-        _lastError ??= 'El servidor en línea no respondió (verifica tu conexión)';
-        await stop(notify: true);
+        if (!isReconnect) {
+          _lastError ??= 'El servidor en línea no respondió (verifica tu conexión)';
+          await stop(notify: true);
+        }
         return false;
       }
 
-      _onlinePingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _onlinePingTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+        if (gen != _onlineConnGen) return;
         if (_onlineSocket?.readyState == WebSocket.open) {
-          _onlineSocket!.add(jsonEncode({
-            't': 'ping',
-            'ts': DateTime.now().millisecondsSinceEpoch,
-          }));
+          try {
+            _onlineSocket!.add(jsonEncode({
+              't': 'ping',
+              'ts': DateTime.now().millisecondsSinceEpoch,
+            }));
+          } catch (_) {}
         }
       });
+
+      // Watchdog anti-socket zombi (detecta handoff Wi-Fi <-> Datos en <5.5 s)
+      _onlineWatchdogTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (gen != _onlineConnGen || _disposed || _manualStop || !_running) return;
+        if (DateTime.now().difference(_lastOnlineRxAt) >
+            const Duration(milliseconds: 5500)) {
+          debugPrint('[ArcadeMP] Host watchdog timeout (>5.5s sin RX); reconectando');
+          _forceOnlineReconnect(immediate: true);
+        }
+      });
+
+      if (isReconnect) {
+        _onReconnected?.call();
+      }
       return true;
     } catch (e) {
-      debugPrint('[ArcadeMP] Online host error: $e');
-      _lastError = _humanizeOnlineWsError(
-        e,
-        fallback: 'No se pudo conectar al servidor en línea (api.inutix.com)',
-      );
-      await stop(notify: true);
+      debugPrint('[ArcadeMP] Online host error (reconnect=$isReconnect): $e');
+      if (!isReconnect) {
+        _lastError = _humanizeOnlineWsError(
+          e,
+          fallback: 'No se pudo conectar al servidor en línea (api.inutix.com)',
+        );
+        await stop(notify: true);
+      }
       return false;
     }
+  }
+
+  void _forceOnlineReconnect({bool immediate = true}) {
+    if (_disposed || _manualStop || !_running || !isOnline) return;
+    _onlineConnGen++;
+    _onlinePingTimer?.cancel();
+    _onlinePingTimer = null;
+    _onlineWatchdogTimer?.cancel();
+    _onlineWatchdogTimer = null;
+    final sock = _onlineSocket;
+    _onlineSocket = null;
+    if (sock != null) {
+      unawaited(sock.close().catchError((_) {}));
+    }
+    _scheduleOnlineReconnect(immediate: immediate);
+  }
+
+  void _scheduleOnlineReconnect({required bool immediate}) {
+    if (_disposed || _manualStop || !_running || !isOnline) return;
+    _onlineReconnectTimer?.cancel();
+    _reconnecting = true;
+    _safeNotify();
+
+    if (_reconnectAttempt >= 12) {
+      _reconnecting = false;
+      _lastError = 'No se pudo reconectar la sala tras varios intentos';
+      unawaited(stop());
+      return;
+    }
+
+    const delaysMs = [250, 600, 1200, 2000, 2800, 3200];
+    final delayMs = immediate
+        ? 180
+        : delaysMs[_reconnectAttempt.clamp(0, delaysMs.length - 1)];
+    _reconnectAttempt++;
+
+    _onlineReconnectTimer = Timer(Duration(milliseconds: delayMs), () async {
+      if (_disposed || _manualStop || !_running || !isOnline) return;
+      final ok = await _openOnlineHostSocket(
+        resumeCode: _code.isNotEmpty ? _code : null,
+        isReconnect: true,
+      );
+      if (!ok && !_disposed && !_manualStop && _running && isOnline) {
+        _scheduleOnlineReconnect(immediate: false);
+      }
+    });
   }
 
   Future<void> kickPlayer(int slot) async {
@@ -1081,23 +1349,28 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _removeGuest(slot);
   }
 
-  /// Envía paquete binario GGPO (38 bytes) al resto de jugadores en la sala.
+  /// Envía paquete binario GGPO al resto de jugadores en la sala.
+  /// Usa frames WebSocket binarios crudos (0 JSON / 0 Base64) si está soportado.
   void sendRollbackPacket(Uint8List packet) {
     if (!_running || packet.isEmpty) return;
-    final payload = jsonEncode({'t': 'rb_in', 'd': base64Encode(packet)});
     if (isOnline) {
       if (_onlineSocket?.readyState == WebSocket.open) {
         try {
-          _onlineSocket!.add(payload);
+          if (supportsBinaryRollback) {
+            _onlineSocket!.add(_encodeBinaryRbFrame(0, packet));
+          } else {
+            _onlineSocket!.add(jsonEncode({'t': 'rb_in', 'd': base64Encode(packet)}));
+          }
         } catch (_) {}
       }
       return;
     }
+    final binFrame = _encodeBinaryRbFrame(0, packet);
     for (final g in _guests.values) {
       if (g.isSpectator) continue;
       if (g.socket.readyState == WebSocket.open) {
         try {
-          g.socket.add(payload);
+          g.socket.add(binFrame);
         } catch (_) {}
       }
     }
@@ -1320,11 +1593,20 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   }
 
   Future<void> stop({bool notify = true}) async {
+    _manualStop = true;
     _running = false;
+    _reconnecting = false;
+    _reconnectAttempt = 0;
+    _onlineConnGen++;
     _beaconTimer?.cancel();
     _beaconTimer = null;
     _onlinePingTimer?.cancel();
     _onlinePingTimer = null;
+    _onlineWatchdogTimer?.cancel();
+    _onlineWatchdogTimer = null;
+    _onlineReconnectTimer?.cancel();
+    _onlineReconnectTimer = null;
+    _removeHandoffListener();
     try {
       _udpSocket?.close();
     } catch (_) {}
@@ -1332,6 +1614,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     final onlineSock = _onlineSocket;
     _onlineSocket = null;
     try {
+      if (onlineSock != null && onlineSock.readyState == WebSocket.open) {
+        onlineSock.add(jsonEncode({'t': 'close_room'}));
+      }
       await onlineSock?.close();
     } catch (_) {}
     final onlineSlots = _onlinePlayers.keys.toList();
@@ -1341,6 +1626,12 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     }
     final slots = _guests.keys.toList();
     for (final s in slots) {
+      final g = _guests[s];
+      if (g != null && g.socket.readyState == WebSocket.open) {
+        try {
+          g.socket.add(jsonEncode({'t': 'closed'}));
+        } catch (_) {}
+      }
       _removeGuest(s);
     }
     try {
@@ -1454,6 +1745,29 @@ class ArcadeLanDiscovery extends ChangeNotifier {
 class ArcadeMultiplayerClient extends ChangeNotifier {
   WebSocket? _socket;
   Timer? _pingTimer;
+  Timer? _watchdogTimer;
+  Timer? _reconnectTimer;
+  DateTime _lastRxAt = DateTime.now();
+  int _connGen = 0;
+  bool _reconnecting = false;
+  bool _manualDisconnect = false;
+  bool _kickedOrClosed = false;
+  int _reconnectAttempt = 0;
+  bool _handoffRegistered = false;
+
+  // Parámetros persistidos para reconexión automática transparente (Wi-Fi <-> Datos / background)
+  String _savedHost = '';
+  int _savedPort = 0;
+  String _savedCode = '';
+  String _savedPlayerName = 'Jugador';
+  bool _savedAutoMirror = false;
+  bool _savedSpectator = false;
+  String? _savedWsBaseUrlOverride;
+  String? _savedAuthTokenOverride;
+
+  /// Callback disparado cuando el cliente reconecta exitosamente tras un cambio de red o corte.
+  VoidCallback? onReconnected;
+
   final Map<int, int> _lastSentValues = {};
   final StreamController<Map<String, dynamic>> _rtcSignalCtrl =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -1506,7 +1820,11 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       _rbStateCtrl.stream;
 
   bool get isConnected => _connected;
+  bool get isReconnecting => _reconnecting;
+  int get reconnectAttempt => _reconnectAttempt;
   bool get isLan => _isLan;
+  bool get supportsBinaryRollback =>
+      _isLan || _serverFeatures.contains('binary_rb');
   bool get isSpectator => _isSpectator || _playerSlot >= 100;
   int get playerSlot => _playerSlot;
   int get playerNumber => _playerSlot + 1;
@@ -1550,14 +1868,186 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Envía paquete binario GGPO (38 bytes) al anfitrión y peers.
+  /// Solicita al anfitrión un snapshot comprimido inmediato tras volver de
+  /// segundo plano o completar una reconexión automática.
+  void requestRollbackResync() {
+    if (!_connected || _socket?.readyState != WebSocket.open) return;
+    try {
+      _socket!.add(jsonEncode({'t': 'rb_resync_req'}));
+    } catch (_) {}
+  }
+
+  /// Envía paquete binario GGPO al anfitrión y peers (binario puro si está soportado).
   void sendRollbackPacket(Uint8List packet) {
     if (!_connected || packet.isEmpty || _socket?.readyState != WebSocket.open) {
       return;
     }
     try {
-      _socket!.add(jsonEncode({'t': 'rb_in', 'd': base64Encode(packet)}));
+      if (supportsBinaryRollback) {
+        _socket!.add(_encodeBinaryRbFrame(_playerSlot, packet));
+      } else {
+        _socket!.add(jsonEncode({'t': 'rb_in', 'd': base64Encode(packet)}));
+      }
     } catch (_) {}
+  }
+
+  void _ensureHandoffListener() {
+    if (_handoffRegistered) return;
+    _handoffRegistered = true;
+    NetworkConfigService.instance.addTransportHandoffListener(_onNetworkHandoff);
+  }
+
+  void _removeHandoffListener() {
+    if (!_handoffRegistered) return;
+    _handoffRegistered = false;
+    NetworkConfigService.instance
+        .removeTransportHandoffListener(_onNetworkHandoff);
+  }
+
+  void _onNetworkHandoff(NetworkTransport prev, NetworkTransport next) {
+    if (_disposed || _manualDisconnect || _kickedOrClosed || _savedCode.isEmpty) {
+      return;
+    }
+    if (next == NetworkTransport.none) {
+      if (_connected || !_reconnecting) {
+        _connected = false;
+        _reconnecting = true;
+        _safeNotify();
+      }
+      return;
+    }
+    if (_isLan && next == NetworkTransport.cellular) {
+      // Sala LAN no alcanzable en datos móviles; marcar reconectando por si vuelve a Wi-Fi
+      _forceReconnect(immediate: false);
+      return;
+    }
+    debugPrint('[ArcadeMP] Guest handoff ${prev.name} -> ${next.name}; reconectando sala $_savedCode');
+    _forceReconnect(immediate: true);
+  }
+
+  /// Comprueba al instante si la conexión sigue viva tras volver de segundo plano.
+  void probeConnectionNow() {
+    if (_disposed || _manualDisconnect || _kickedOrClosed || _savedCode.isEmpty) {
+      return;
+    }
+    final sock = _socket;
+    if (!_connected || sock == null || sock.readyState != WebSocket.open) {
+      _forceReconnect(immediate: true);
+      return;
+    }
+    final probeSentAt = DateTime.now();
+    try {
+      sock.add(jsonEncode({
+        't': 'ping',
+        'ts': probeSentAt.millisecondsSinceEpoch,
+      }));
+    } catch (_) {
+      _forceReconnect(immediate: true);
+      return;
+    }
+    Future.delayed(const Duration(milliseconds: 2000), () {
+      if (_disposed || _manualDisconnect || _kickedOrClosed) return;
+      if (_lastRxAt.isBefore(probeSentAt)) {
+        debugPrint('[ArcadeMP] Guest resume probe timeout; reconectando');
+        _forceReconnect(immediate: true);
+      }
+    });
+  }
+
+  void _forceReconnect({required bool immediate}) {
+    if (_disposed || _manualDisconnect || _kickedOrClosed || _savedCode.isEmpty) {
+      return;
+    }
+    _connGen++;
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    _watchdogTimer?.cancel();
+    _watchdogTimer = null;
+    final sock = _socket;
+    _socket = null;
+    if (sock != null) {
+      unawaited(sock.close().catchError((_) {}));
+    }
+    _connected = false;
+    _scheduleReconnect(immediate: immediate);
+  }
+
+  void _scheduleReconnect({required bool immediate}) {
+    if (_disposed || _manualDisconnect || _kickedOrClosed || _savedCode.isEmpty) {
+      return;
+    }
+    _reconnectTimer?.cancel();
+    _reconnecting = true;
+    _connected = false;
+    _safeNotify();
+
+    if (_reconnectAttempt >= 12) {
+      _reconnecting = false;
+      _disconnectReason ??= 'Se perdió la conexión con la sala';
+      _safeNotify();
+      return;
+    }
+
+    const delaysMs = [250, 600, 1200, 2000, 2800, 3200];
+    final delayMs = immediate
+        ? 180
+        : delaysMs[_reconnectAttempt.clamp(0, delaysMs.length - 1)];
+    _reconnectAttempt++;
+
+    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () async {
+      if (_disposed || _manualDisconnect || _kickedOrClosed) return;
+      final ok = await _attemptReconnectOnce();
+      if (!ok && !_disposed && !_manualDisconnect && !_kickedOrClosed) {
+        _scheduleReconnect(immediate: false);
+      }
+    });
+  }
+
+  Future<bool> _attemptReconnectOnce() async {
+    if (_isLan) {
+      final uri = Uri(
+        scheme: 'ws',
+        host: _savedHost,
+        port: _savedPort,
+        path: '/ws',
+        queryParameters: {
+          'code': _savedCode,
+          'name': _savedPlayerName,
+          if (_playerSlot >= 1 && _playerSlot < 4) 'slot': '$_playerSlot',
+          'reconnect': '1',
+        },
+      );
+      return _connectSocket(
+        uri: uri,
+        headers: const {},
+        isLan: true,
+        autoMirror: _savedAutoMirror,
+        isReconnect: true,
+        errorFallback: 'No se pudo reconectar por Wi-Fi',
+      );
+    }
+    final base = Uri.parse(_savedWsBaseUrlOverride ?? kArcadeOnlineWsUrl);
+    final uri = base.replace(
+      queryParameters: {
+        'role': _savedSpectator ? 'spectator' : 'guest',
+        'code': _savedCode,
+        'name': _savedPlayerName,
+        if (_playerSlot >= 1 && _playerSlot < 4) 'slot': '$_playerSlot',
+        'reconnect': '1',
+      },
+    );
+    final headers = await ArcadeMultiplayerHost._buildOnlineAuthHeaders(
+      tokenOverride: _savedAuthTokenOverride,
+    );
+    return _connectSocket(
+      uri: uri,
+      headers: headers,
+      isLan: false,
+      autoMirror: _savedAutoMirror || _savedSpectator,
+      allowAuthRefreshRetry: _savedAuthTokenOverride == null,
+      isReconnect: true,
+      errorFallback: 'Reconectando a la sala…',
+    );
   }
 
   /// Envía señalización WebRTC (answer / ice) hacia el anfitrión.
@@ -1615,13 +2105,21 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     bool autoMirror = false,
   }) async {
     final cleanName = playerName.trim().isEmpty ? 'Jugador' : playerName.trim();
+    _savedHost = host.trim();
+    _savedPort = port;
+    _savedCode = code.trim();
+    _savedPlayerName = cleanName;
+    _savedAutoMirror = autoMirror;
+    _savedSpectator = false;
+    _savedWsBaseUrlOverride = null;
+    _savedAuthTokenOverride = null;
     final uri = Uri(
       scheme: 'ws',
-      host: host.trim(),
+      host: _savedHost,
       port: port,
       path: '/ws',
       queryParameters: {
-        'code': code.trim(),
+        'code': _savedCode,
         'name': cleanName,
       },
     );
@@ -1651,6 +2149,14 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       return false;
     }
     final cleanName = playerName.trim().isEmpty ? 'Jugador' : playerName.trim();
+    _savedHost = 'online';
+    _savedPort = 443;
+    _savedCode = cleanCode;
+    _savedPlayerName = cleanName;
+    _savedAutoMirror = autoMirror;
+    _savedSpectator = spectator;
+    _savedWsBaseUrlOverride = wsBaseUrlOverride;
+    _savedAuthTokenOverride = authTokenOverride;
     final base = Uri.parse(wsBaseUrlOverride ?? kArcadeOnlineWsUrl);
     final uri = base.replace(
       queryParameters: {
@@ -1678,21 +2184,40 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     required bool isLan,
     required bool autoMirror,
     bool allowAuthRefreshRetry = false,
+    bool isReconnect = false,
     required String errorFallback,
   }) async {
-    await disconnect();
+    if (!isReconnect) {
+      await disconnect(clearSavedParams: false);
+      _manualDisconnect = false;
+      _kickedOrClosed = false;
+      _reconnectAttempt = 0;
+    } else {
+      _pingTimer?.cancel();
+      _pingTimer = null;
+      _watchdogTimer?.cancel();
+      _watchdogTimer = null;
+      final oldSock = _socket;
+      _socket = null;
+      if (oldSock != null) {
+        unawaited(oldSock.close().catchError((_) {}));
+      }
+    }
+    final gen = ++_connGen;
     _disconnectReason = null;
     _isLan = isLan;
     _transport = isLan ? ArcadeNetTransport.lan : ArcadeNetTransport.connecting;
+    _ensureHandoffListener();
 
     final welcomeCompleter = Completer<bool>();
     try {
+      WebSocket ws;
       try {
-        _socket = await _connectDirectWebSocket(
+        ws = await _connectDirectWebSocket(
           uri,
           headers: headers,
           isLan: isLan,
-          timeout: const Duration(seconds: 8),
+          timeout: const Duration(seconds: 7),
         );
       } catch (firstErr) {
         if (!isLan &&
@@ -1702,18 +2227,37 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
               await ArcadeMultiplayerHost._buildOnlineAuthHeaders(
             forceRefresh: true,
           );
-          _socket = await _connectDirectWebSocket(
+          ws = await _connectDirectWebSocket(
             uri,
             headers: freshHeaders,
             isLan: false,
-            timeout: const Duration(seconds: 8),
+            timeout: const Duration(seconds: 7),
           );
         } else {
           rethrow;
         }
       }
-      _socket!.listen(
+
+      if (_disposed || _manualDisconnect || gen != _connGen) {
+        unawaited(ws.close().catchError((_) {}));
+        return false;
+      }
+
+      _socket = ws;
+      _lastRxAt = DateTime.now();
+
+      ws.listen(
         (raw) {
+          if (gen != _connGen) return;
+          _lastRxAt = DateTime.now();
+          if (raw is List<int>) {
+            if (raw.length >= 40 &&
+                raw[0] == kArcadeBinaryRbMagic &&
+                !_rbPacketCtrl.isClosed) {
+              _rbPacketCtrl.add(Uint8List.fromList(raw.sublist(2)));
+            }
+            return;
+          }
           if (raw is! String) return;
           try {
             final msg = jsonDecode(raw);
@@ -1721,6 +2265,8 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
             final type = msg['t'];
             if (type == 'welcome') {
               _connected = true;
+              _reconnecting = false;
+              _reconnectAttempt = 0;
               _playerSlot = (msg['slot'] as num?)?.toInt() ?? 1;
               _isSpectator = msg['spectator'] == true || _playerSlot >= 100;
               _gameTitle = (msg['gameTitle'] ?? '').toString();
@@ -1809,9 +2355,13 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
               _lastRoomEvent = (msg['event'] ?? '').toString();
               _safeNotify();
             } else if (type == 'kicked') {
+              _kickedOrClosed = true;
+              _reconnecting = false;
               _disconnectReason = 'El anfitrión cerró tu conexión';
               unawaited(disconnect(keepReason: true));
             } else if (type == 'closed') {
+              _kickedOrClosed = true;
+              _reconnecting = false;
               _disconnectReason = 'El anfitrión cerró la sala';
               unawaited(disconnect(keepReason: true));
             }
@@ -1821,21 +2371,27 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
           if (!welcomeCompleter.isCompleted) {
             welcomeCompleter.complete(false);
           }
+          if (gen != _connGen || _disposed || _manualDisconnect || _kickedOrClosed) {
+            return;
+          }
           if (_connected) {
-            _disconnectReason ??= 'Partida finalizada por el anfitrión';
             _connected = false;
             _pingTimer?.cancel();
-            _safeNotify();
+            _watchdogTimer?.cancel();
+            _scheduleReconnect(immediate: false);
           }
         },
         onError: (_) {
           if (!welcomeCompleter.isCompleted) {
             welcomeCompleter.complete(false);
           }
-          _disconnectReason ??= 'Se perdió la conexión con la sala';
+          if (gen != _connGen || _disposed || _manualDisconnect || _kickedOrClosed) {
+            return;
+          }
           _connected = false;
           _pingTimer?.cancel();
-          _safeNotify();
+          _watchdogTimer?.cancel();
+          _scheduleReconnect(immediate: false);
         },
         cancelOnError: true,
       );
@@ -1845,30 +2401,66 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
         onTimeout: () => false,
       );
       if (!ok) {
-        _disconnectReason ??= errorFallback;
-        await disconnect(keepReason: true);
+        if (!isReconnect) {
+          _disconnectReason ??= errorFallback;
+          await disconnect(keepReason: true);
+        }
         return false;
       }
 
       if (autoMirror) {
+        _mirrorEnabled = false; // forzar reenvío de `mirror: true` tras reconexión
         setMirrorEnabled(true);
       }
 
       _pingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (gen != _connGen) return;
         if (_socket?.readyState == WebSocket.open) {
-          _socket!.add(jsonEncode({
-            't': 'ping',
-            'ts': DateTime.now().millisecondsSinceEpoch,
-          }));
+          try {
+            _socket!.add(jsonEncode({
+              't': 'ping',
+              'ts': DateTime.now().millisecondsSinceEpoch,
+            }));
+          } catch (_) {}
         }
       });
+
+      // Watchdog anti-socket zombi (detecta cambio Wi-Fi <-> Datos en <5 s)
+      _watchdogTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (gen != _connGen ||
+            _disposed ||
+            _manualDisconnect ||
+            _kickedOrClosed ||
+            !_connected) {
+          return;
+        }
+        if (DateTime.now().difference(_lastRxAt) >
+            const Duration(milliseconds: 5000)) {
+          debugPrint('[ArcadeMP] Guest watchdog timeout (>5s sin RX); reconectando');
+          _forceReconnect(immediate: true);
+        }
+      });
+
+      if (isReconnect) {
+        onReconnected?.call();
+      }
       return true;
     } catch (e) {
-      debugPrint('[ArcadeMP] Client connect error: $e');
-      _disconnectReason = isLan
-          ? errorFallback
-          : _humanizeOnlineWsError(e, fallback: errorFallback);
-      await disconnect(keepReason: true);
+      debugPrint('[ArcadeMP] Client connect error (reconnect=$isReconnect): $e');
+      if (e.toString().contains('404')) {
+        // Sala cerrada definitivamente en el servidor: detener reintentos
+        _kickedOrClosed = true;
+        _reconnecting = false;
+        _disconnectReason = 'La sala ya fue cerrada por el anfitrión';
+        await disconnect(keepReason: true);
+        return false;
+      }
+      if (!isReconnect) {
+        _disconnectReason = isLan
+            ? errorFallback
+            : _humanizeOnlineWsError(e, fallback: errorFallback);
+        await disconnect(keepReason: true);
+      }
       return false;
     }
   }
@@ -1930,9 +2522,25 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> disconnect({bool keepReason = false, bool notify = true}) async {
+  Future<void> disconnect({
+    bool keepReason = false,
+    bool notify = true,
+    bool clearSavedParams = true,
+  }) async {
+    _manualDisconnect = true;
+    _reconnecting = false;
+    _reconnectAttempt = 0;
+    _connGen++;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _watchdogTimer?.cancel();
+    _watchdogTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _removeHandoffListener();
+    if (clearSavedParams) {
+      _savedCode = '';
+    }
     _connected = false;
     _mirrorEnabled = false;
     _isSpectator = false;
@@ -1957,6 +2565,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     onSendInputViaDataChannel = null;
+    onReconnected = null;
     unawaited(disconnect(notify: false));
     unawaited(_rtcSignalCtrl.close());
     unawaited(_rbPacketCtrl.close());

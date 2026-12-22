@@ -34,7 +34,8 @@ class ArcadeMultiplayerControllerScreen extends StatefulWidget {
 }
 
 class _ArcadeMultiplayerControllerScreenState
-    extends State<ArcadeMultiplayerControllerScreen> {
+    extends State<ArcadeMultiplayerControllerScreen>
+    with WidgetsBindingObserver {
   bool _landscape = true;
   bool _menuOpen = false;
   bool _audioMuted = false;
@@ -48,11 +49,24 @@ class _ArcadeMultiplayerControllerScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _useAnalogStick = widget.client.consoleId == 'n64';
     widget.client.addListener(_onClientChanged);
     widget.client.latestChatNotifier.addListener(_onIncomingChat);
+    widget.client.onReconnected = () {
+      if (mounted) _showToast('¡Reconectado a la partida!');
+    };
     unawaited(DeviceControlService.setKeepScreenOn(true));
     unawaited(_applyOrientation(landscape: true));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_applyOrientation(landscape: _landscape));
+      widget.client.probeConnectionNow();
+    }
   }
 
   void _onClientChanged() {
@@ -170,7 +184,9 @@ class _ArcadeMultiplayerControllerScreenState
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _toastTimer?.cancel();
+    widget.client.onReconnected = null;
     widget.client.latestChatNotifier.removeListener(_onIncomingChat);
     widget.client.removeListener(_onClientChanged);
     widget.client.dispose();
@@ -186,7 +202,7 @@ class _ArcadeMultiplayerControllerScreenState
     final isMirror = c.mirrorEnabled;
     final isSpectator = c.isSpectator;
 
-    if (!c.isConnected) {
+    if (!c.isConnected && !c.isReconnecting) {
       return Scaffold(
         backgroundColor: AppColors.carbonScaffold,
         body: Center(
@@ -349,7 +365,9 @@ class _ArcadeMultiplayerControllerScreenState
                                 Text(
                                   _menuOpen
                                       ? 'Cerrar'
-                                      : '${c.roleLabel} · ${c.transport.label}',
+                                      : (c.isReconnecting
+                                          ? '${c.roleLabel} · Reconectando…'
+                                          : '${c.roleLabel} · ${c.transport.label}'),
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 11.5,

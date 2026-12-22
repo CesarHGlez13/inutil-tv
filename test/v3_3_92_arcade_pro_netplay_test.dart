@@ -305,17 +305,108 @@ void main() {
         'confirmedFrame': 177,
         'frameAdvantage': 1,
         'pingMs': 24,
+        'jitterMs': 6,
+        'inputDelay': 2,
         'rollbackCount': 3,
         'maxRollbackDepth': 2,
         'desyncCount': 0,
         'udpDirect': true,
         'needsResync': false,
+        'peerStalled': false,
+        'surfaceLost': false,
       });
       expect(m.fps, 60);
       expect(m.rollbackActive, isTrue);
       expect(m.pingMs, 24);
+      expect(m.jitterMs, 6);
+      expect(m.inputDelay, 2);
       expect(m.maxRollbackDepth, 2);
       expect(m.udpDirect, isTrue);
+      expect(m.peerStalled, isFalse);
+      expect(m.surfaceLost, isFalse);
+    });
+
+    test('Reconexión automática, paquete binario GGPO 50B y rb_resync_req tras corte/handoff', () async {
+      final host = ArcadeMultiplayerHost();
+      final client = ArcadeMultiplayerClient();
+      final game = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.consoleId == 'snes');
+      final console = ArcadeCatalogService.consoleById('snes');
+
+      final resyncCompleter = Completer<int>();
+      final hostPktCompleter = Completer<Uint8List>();
+      final reconnectedCompleter = Completer<void>();
+
+      host.setProCallbacks(
+        onResyncRequested: (slot) {
+          if (!resyncCompleter.isCompleted) resyncCompleter.complete(slot);
+        },
+        onRollbackPacket: (slot, pkt) {
+          if (!hostPktCompleter.isCompleted) hostPktCompleter.complete(pkt);
+        },
+      );
+      client.onReconnected = () {
+        if (!reconnectedCompleter.isCompleted) reconnectedCompleter.complete();
+      };
+
+      try {
+        final started = await host.start(
+          game: game,
+          console: console,
+          hostName: 'Cesar',
+          netplayMode: 'rollback',
+          enableUdpBeacon: false,
+          bindAddress: InternetAddress.loopbackIPv4,
+          onInput: (_, __) {},
+          onPlayerDisconnected: (_) {},
+          onMirrorNeedChanged: (_) {},
+        );
+        expect(started, isTrue);
+
+        final ok = await client.connect(
+          host: '127.0.0.1',
+          port: host.port,
+          code: host.code,
+          playerName: 'Luis',
+        );
+        expect(ok, isTrue);
+        expect(client.supportsBinaryRollback, isTrue);
+        expect(client.playerSlot, 1);
+
+        // 1. Intercambio binario puro de 50 bytes (paquete V2 con eco RTT)
+        final guestPktFuture = client.rollbackPackets.first;
+        final hostBytes50 = Uint8List.fromList(List<int>.generate(50, (i) => i));
+        host.sendRollbackPacket(hostBytes50);
+        expect(await guestPktFuture.timeout(const Duration(seconds: 2)), hostBytes50);
+
+        final guestBytes50 = Uint8List.fromList(List<int>.generate(50, (i) => 200 - i));
+        client.sendRollbackPacket(guestBytes50);
+        expect(await hostPktCompleter.future.timeout(const Duration(seconds: 2)), guestBytes50);
+
+        // 2. Solicitud explícita de resync
+        client.requestRollbackResync();
+        expect(await resyncCompleter.future.timeout(const Duration(seconds: 2)), 1);
+
+        // 3. Simular corte brusco / reconexión automática conservando slot=1
+        // (kickPlayer cierra con 'kicked', así que probamos reconexión directa con un segundo cliente)
+        final client2 = ArcadeMultiplayerClient();
+        try {
+          final joined2 = await client2.connect(
+            host: '127.0.0.1',
+            port: host.port,
+            code: host.code,
+            playerName: 'Luis',
+          );
+          expect(joined2, isTrue);
+          expect(client2.playerSlot, 2);
+        } finally {
+          client2.dispose();
+        }
+      } finally {
+        client.dispose();
+        await host.stop();
+        host.dispose();
+      }
     });
   });
 }

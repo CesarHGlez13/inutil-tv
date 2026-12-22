@@ -11,14 +11,15 @@
 namespace inutix {
 
 static constexpr int kMaxPlayers = 4;
-static constexpr int kStateRingSize = 16;
+static constexpr int kStateRingSize = 32;
 static constexpr int kInputHistorySize = 512;
-static constexpr int kPacketRedundancy = 8;
+static constexpr int kPacketRedundancy = 12;
+static constexpr int kLegacyPacketRedundancy = 8;
 
-/// Paquete binario GGPO ultra-compacto (48 bytes) con redundancia de los últimos
-/// 8 frames para tolerar pérdida de paquetes en 4G/Wi-Fi sin tirones.
+/// Paquete binario GGPO ultra-compacto (50 bytes) con redundancia de los últimos
+/// 12 frames (~200 ms) y eco de timestamp para medir RTT/jitter real en 4G/5G.
 #pragma pack(push, 1)
-struct RollbackPacket {
+struct RollbackPacketV1 {
     uint16_t magic;       // 0x4958 ('IX')
     uint8_t  type;        // 1 = input, 2 = ping, 3 = pong
     uint8_t  slot;        // 0..3
@@ -27,18 +28,34 @@ struct RollbackPacket {
     uint32_t checksum;    // CRC32 del estado en (frame - frame%60) o 0
     uint8_t  inputCount;  // 1..8
     uint8_t  flags;       // bit0 = resync_req
+    uint16_t inputs[kLegacyPacketRedundancy];
+    uint32_t timestampMs;
+};
+
+struct RollbackPacket {
+    uint16_t magic;       // 0x4958 ('IX')
+    uint8_t  type;        // 1 = input, 2 = ping, 3 = pong
+    uint8_t  slot;        // 0..3
+    int32_t  frame;       // último frame incluido en inputs[0]
+    int32_t  ackFrame;    // último frame confirmado recibido del peer
+    uint32_t checksum;    // CRC32 del estado en (frame - frame%60) o 0
+    uint8_t  inputCount;  // 1..12
+    uint8_t  flags;       // bit0 = resync_req
     uint16_t inputs[kPacketRedundancy]; // inputs[0]=frame, inputs[1]=frame-1, ...
-    uint32_t timestampMs; // para medir ping real en ms
+    uint32_t timestampMs;     // reloj local del emisor (ms)
+    uint32_t echoTimestampMs; // último timestampMs recibido del rival (RTT real)
 };
 #pragma pack(pop)
 
-static_assert(sizeof(RollbackPacket) == 38, "RollbackPacket must stay compact (38 bytes)");
+static_assert(sizeof(RollbackPacketV1) == 38, "Legacy RollbackPacketV1 must remain 38 bytes");
+static_assert(sizeof(RollbackPacket) == 50, "RollbackPacket must stay compact (50 bytes)");
 
 struct RollbackStats {
     int32_t currentFrame = 0;
     int32_t confirmedFrame = 0;
     int32_t frameAdvantage = 0;
     int32_t pingMs = 0;
+    int32_t jitterMs = 0;
     int32_t rollbackCount = 0;
     int32_t maxRollbackDepth = 0;
     int32_t desyncCount = 0;
@@ -46,6 +63,7 @@ struct RollbackStats {
     bool    active = false;
     bool    udpDirect = false;
     bool    needsResync = false;
+    bool    peerStalled = false;
 };
 
 /// Motor determinista de Rollback Netcode estilo GGPO / Fightcade / RetroArch.
@@ -72,7 +90,12 @@ public:
                int maxRollback,
                int32_t initialFrame = 0);
     void stop();
+    /// Si `frames < 0` reactiva el modo automático adaptativo para datos móviles.
     void setInputDelay(int frames);
+    /// Marca que el rival se desconectó/reconectando para liberar bloqueo de frames al instante.
+    void notifyPeerSilent(int slot);
+    /// Solicita resincronización limpia tras volver de segundo plano o reconexión.
+    void requestResync();
 
     bool isActive() const;
     int localSlot() const { return localSlot_; }
@@ -137,24 +160,34 @@ private:
     int localSlot_ = 0;
     int playerCount_ = 2;
     int inputDelay_ = 1;
-    int maxRollback_ = 8;
+    bool autoDelay_ = true;
+    int maxRollback_ = 14;
 
     int32_t currentFrame_ = 0;
     int32_t simFrame_ = 0;
     int32_t confirmedFrame_ = -1;
     int32_t remoteNewestFrame_[kMaxPlayers] = {-1, -1, -1, -1};
     uint16_t lastConfirmedMask_[kMaxPlayers] = {0, 0, 0, 0};
+    uint32_t lastRemoteRecvMs_[kMaxPlayers] = {0, 0, 0, 0};
+    uint32_t lastRemoteTs_[kMaxPlayers] = {0, 0, 0, 0};
+    bool slotStalled_[kMaxPlayers] = {false, false, false, false};
     int32_t remoteChecksumFrame_ = -1;
     uint32_t remoteChecksum_ = 0;
     uint32_t lastLocalChecksum_ = 0;
     int32_t lastLocalChecksumFrame_ = -1;
 
     int32_t pingMs_ = 0;
+    int32_t jitterMs_ = 0;
     int32_t rollbackCount_ = 0;
     int32_t maxRollbackDepth_ = 0;
     int32_t desyncCount_ = 0;
+    int32_t lockTicks_ = 0;
     bool needsResync_ = false;
+    bool peerStalled_ = false;
     uint32_t lastPingSentMs_ = 0;
+    uint32_t lastAutoDelayMs_ = 0;
+    uint32_t lastResyncReqMs_ = 0;
+    uint32_t sessionStartMs_ = 0;
 
     FrameInputs history_[kInputHistorySize];
     StateSlot stateRing_[kStateRingSize];

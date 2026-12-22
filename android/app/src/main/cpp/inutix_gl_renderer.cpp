@@ -144,8 +144,43 @@ bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     ready_ = true;
+    surfaceLost_ = false;
     LOGI("EGL/GLES initialized (GLES%d, EGL %d.%d)", isGles3_ ? 3 : 2, major, minor);
     return true;
+}
+
+int GlRenderer::recoverSurface(ANativeWindow* newWindow) {
+    ANativeWindow* target = newWindow ? newWindow : window_;
+    if (!target) return 0;
+    window_ = target;
+
+    if (display_ != EGL_NO_DISPLAY && context_ != EGL_NO_CONTEXT && config_ != nullptr) {
+        eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (surface_ != EGL_NO_SURFACE) {
+            eglDestroySurface(display_, surface_);
+            surface_ = EGL_NO_SURFACE;
+        }
+        surface_ = eglCreateWindowSurface(display_, config_, window_, nullptr);
+        if (surface_ != EGL_NO_SURFACE &&
+            eglMakeCurrent(display_, surface_, surface_, context_)) {
+            eglSwapInterval(display_, 0);
+            EGLint qW = 0, qH = 0;
+            eglQuerySurface(display_, surface_, EGL_WIDTH, &qW);
+            eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH);
+            surfaceW_ = qW > 16 ? static_cast<unsigned>(qW) : 960;
+            surfaceH_ = qH > 16 ? static_cast<unsigned>(qH) : 720;
+            ready_ = true;
+            surfaceLost_ = false;
+            LOGI("EGL surface recovered seamlessly (%ux%u)", surfaceW_, surfaceH_);
+            return 1;
+        }
+    }
+    LOGI("EGL context lost on resume; performing full GL re-init");
+    const bool wantGles3 = isGles3_;
+    if (init(target, wantGles3)) {
+        return 2;
+    }
+    return 0;
 }
 
 static GLuint compileShader(GLenum type, const char* src) {
@@ -298,7 +333,13 @@ void GlRenderer::drawTexture(GLuint tex,
     glDisableVertexAttribArray(static_cast<GLuint>(locPos_));
     glDisableVertexAttribArray(static_cast<GLuint>(locUv_));
 
-    eglSwapBuffers(display_, surface_);
+    if (!eglSwapBuffers(display_, surface_)) {
+        EGLint err = eglGetError();
+        if (err == EGL_BAD_SURFACE || err == EGL_CONTEXT_LOST || err == EGL_BAD_NATIVE_WINDOW) {
+            surfaceLost_ = true;
+            LOGE("eglSwapBuffers failed (0x%x); scheduling surface recovery", err);
+        }
+    }
 }
 
 void GlRenderer::presentHwFrame(unsigned width, unsigned height, bool bottomLeftOrigin) {
