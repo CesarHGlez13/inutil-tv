@@ -1841,7 +1841,7 @@ class _ArcadeJoinMultiplayerSheetState
       if (!await romFile.exists()) {
         if (mounted) {
           setState(() {
-            _error = 'Descargando ROM para Modo GGPO Rollback (0 lag)…';
+            _error = 'Preparando el juego para unirte…';
           });
         }
         final downloaded = await ArcadeCatalogService.instance.downloadRom(game);

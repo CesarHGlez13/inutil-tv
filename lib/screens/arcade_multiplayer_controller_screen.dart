@@ -126,11 +126,13 @@ class _ArcadeMultiplayerControllerScreenState
     HapticFeedback.selectionClick();
     final next = (widget.client.inputDelayFrames + 1) % 4;
     widget.client.setInputDelayFrames(next);
-    _showToast(
-      next == 0
-          ? 'Input Delay: 0f (Instantáneo)'
-          : 'Input Delay: ${next}f (${next * 16} ms suave)',
-    );
+    final label = switch (next) {
+      0 => 'Instantánea',
+      1 => 'Equilibrada',
+      2 => 'Suave',
+      _ => 'Muy suave',
+    };
+    _showToast('Respuesta del control: $label');
   }
 
   void _cycleScale() {
@@ -467,8 +469,10 @@ class _ArcadeMultiplayerControllerScreenState
                                 ),
                                 if (!isSpectator) ...[
                                   _MiniActionPill(
-                                    icon: Icons.speed_rounded,
-                                    label: 'Delay: ${c.inputDelayFrames}f',
+                                    icon: Icons.tune_rounded,
+                                    label: c.inputDelayFrames == 0
+                                        ? 'Respuesta: Rápida'
+                                        : 'Respuesta: Suave',
                                     active: c.inputDelayFrames > 0,
                                     accent: accent,
                                     onTap: _cycleInputDelay,

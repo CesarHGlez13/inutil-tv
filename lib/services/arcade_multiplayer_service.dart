@@ -87,11 +87,11 @@ const String kArcadeOnlineWsUrl = 'wss://api.inutix.com/v1/arcade/ws';
 /// Modo de transporte de una sala multijugador Arcade.
 enum ArcadeMultiplayerMode { lan, online }
 
-/// Perfil de calidad/ancho de banda de transmisión en vivo (estilo Parsec/RetroArch).
+/// Perfil de calidad/ancho de banda de transmisión en vivo.
 enum ArcadeStreamQuality {
-  low('low', 'Fluido (Gama baja / 4G)', '24 FPS · 380 kbps'),
-  auto('auto', 'Auto (Recomendado)', '30 FPS · Adaptativo'),
-  high('high', 'Alta calidad (Wi-Fi / 5G)', '60 FPS · 1.8 Mbps');
+  low('low', 'Ahorro de datos', 'Ideal en datos móviles'),
+  auto('auto', 'Automático', 'Se adapta a tu conexión'),
+  high('high', 'Alta calidad', 'Ideal en Wi-Fi rápido');
 
   final String id;
   final String label;
@@ -102,10 +102,10 @@ enum ArcadeStreamQuality {
 /// Estado real del transporte de red entre invitado y anfitrión.
 enum ArcadeNetTransport {
   connecting('Conectando…'),
-  ggpoRollback('GGPO Rollback'),
-  webrtcP2P('P2P Directo'),
-  relay('Relay Fluido'),
-  lan('Wi-Fi Local');
+  ggpoRollback('En línea'),
+  webrtcP2P('En línea'),
+  relay('En línea'),
+  lan('Wi-Fi');
 
   final String label;
   const ArcadeNetTransport(this.label);

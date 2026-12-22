@@ -63,7 +63,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   final Map<int, int> _lastSentInputs = {};
   WebViewController? _controller;
   ArcadeNativeSessionInfo? _nativeSession;
-  bool _preferNativeEngine = true;
   bool _rollbackActive = false;
   int _rollbackDelay = 1;
   Timer? _nativeMetricsTimer;
@@ -122,7 +121,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     final c = widget.rollbackClient;
     if (c != null && !c.isConnected) {
       _stopRollbackTimers();
-      _showToast(c.disconnectReason ?? 'Conexión GGPO finalizada');
+      _showToast(c.disconnectReason ?? 'La partida en línea finalizó');
     }
     setState(() {});
   }
@@ -239,33 +238,29 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       // ── LIGA 2: Motor Nativo C++ Libretro (Android NDK + GGPO Rollback) ──
       // Arranque <250 ms, 60 FPS bloqueados en MediaTek/Mali, audio OpenSL ES
       // de baja latencia y rollback real <0.3 ms por estado.
-      if (_preferNativeEngine || _isRollbackGuest) {
-        final supported =
-            await ArcadeNativeRetroService.isCoreSupported(widget.game.consoleId);
-        if (supported && mounted) {
-          await _server.stop();
-          final sramPath = '${saveFile.path}.srm';
-          final session = await _nativeRetro.startSession(
-            consoleId: widget.game.consoleId,
-            romPath: widget.romFile.path,
-            sramPath: sramPath,
-          );
-          if (session != null && mounted) {
-            setState(() {
-              _nativeSession = session;
-              _controller = null;
-              _ready = true;
-              _bootError = null;
-            });
-            _startNativeMetricsLoop();
-            await ArcadeCatalogService.instance.markPlayed(widget.game);
-            if (_isRollbackGuest) {
-              _attachGuestRollbackSession();
-            } else {
-              _showToast('⚡ Motor Nativo C++ 60 FPS · GGPO listo');
-            }
-            return;
+      final supported =
+          await ArcadeNativeRetroService.isCoreSupported(widget.game.consoleId);
+      if (supported && mounted) {
+        await _server.stop();
+        final sramPath = '${saveFile.path}.srm';
+        final session = await _nativeRetro.startSession(
+          consoleId: widget.game.consoleId,
+          romPath: widget.romFile.path,
+          sramPath: sramPath,
+        );
+        if (session != null && mounted) {
+          setState(() {
+            _nativeSession = session;
+            _controller = null;
+            _ready = true;
+            _bootError = null;
+          });
+          _startNativeMetricsLoop();
+          await ArcadeCatalogService.instance.markPlayed(widget.game);
+          if (_isRollbackGuest) {
+            _attachGuestRollbackSession();
           }
+          return;
         }
       }
 
@@ -331,8 +326,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                 final slot = int.tryParse(parts[0]) ?? 1;
                 final st = parts[1];
                 if (st == 'connected') {
-                  final label = slot >= 100 ? 'Espectador' : 'J${slot + 1}';
-                  _showToast('⚡ $label en P2P Directo (baja latencia)');
+                  final label = slot >= 100 ? 'Espectador' : 'Jugador ${slot + 1}';
+                  _showToast('$label conectado');
                 }
               }
             } else if (m == 'gamepad:connected') {
@@ -396,14 +391,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         final ping = m.pingMs > 0
             ? m.pingMs
             : (widget.rollbackClient?.latencyMs ?? 0);
-        final modeTag = m.udpDirect ? 'UDP' : 'GGPO';
         _perfBadgeNotifier.value =
-            '⚡ $modeTag · ${ping}ms · RB ${m.maxRollbackDepth}f · ${m.fps} FPS';
+            ping > 0 ? '$ping ms · ${m.fps} FPS' : 'En línea · ${m.fps} FPS';
         if (m.needsResync && !_isRollbackGuest && _mpHost.isRunning && !_resyncInFlight) {
           unawaited(_triggerManualResync(silent: true));
         }
       } else {
-        _perfBadgeNotifier.value = '${m.fps} FPS · Nativo C++';
+        _perfBadgeNotifier.value = '${m.fps} FPS';
       }
     });
   }
@@ -458,15 +452,15 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         _startRollbackPacketPump();
         c.reportTransport(ArcadeNetTransport.ggpoRollback);
         if (mounted) {
-          _showToast('⚡ GGPO Rollback sincronizado (0 lag · 60 FPS)');
+          _showToast('¡Conectado a la partida!');
           setState(() {});
         }
       } else if (mounted) {
-        _showToast('🔄 Estado resincronizado (frame ${snap.frame})');
+        _showToast('Partida sincronizada');
       }
     });
     c.sendRollbackReady();
-    _showToast('Sincronizando estado inicial con anfitrión…');
+    _showToast('Uniéndote a la partida…');
   }
 
   Future<void> _handleHostRollbackReady(int slot, int udpPort) async {
@@ -490,7 +484,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       targetSlot: slot,
     );
     if (mounted) {
-      _showToast('⚡ GGPO Rollback activo con J${slot + 1} (38B/frame)');
+      _showToast('Jugador ${slot + 1} se unió a la partida');
       setState(() {});
     }
   }
@@ -513,7 +507,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
           delay: _rollbackDelay,
         );
         if (!silent && mounted) {
-          _showToast('🔄 Estado GGPO resincronizado con todos');
+          _showToast('Partida sincronizada con todos');
         }
       }
     } finally {
@@ -523,28 +517,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   Future<void> _cycleRollbackDelay() async {
     HapticFeedback.selectionClick();
-    final next = (_rollbackDelay + 1) % 5;
+    final next = (_rollbackDelay + 1) % 4;
     setState(() => _rollbackDelay = next);
     await _nativeRetro.setRollbackDelay(next);
-    _showToast(
-      next == 0
-          ? 'GGPO Delay: 0f (Rollback puro instantáneo)'
-          : 'GGPO Delay: ${next}f (${next * 16} ms)',
-    );
-  }
-
-  Future<void> _toggleNativeEngine() async {
-    HapticFeedback.selectionClick();
-    setState(() {
-      _preferNativeEngine = !_preferNativeEngine;
-      _menuOpen = false;
-      _ready = false;
-    });
-    _stopRollbackTimers();
-    _nativeMetricsTimer?.cancel();
-    await _nativeRetro.stopSession();
-    _nativeSession = null;
-    await _bootEmulator();
+    final label = switch (next) {
+      0 => 'Instantánea',
+      1 => 'Equilibrada',
+      2 => 'Suave',
+      _ => 'Muy suave',
+    };
+    _showToast('Respuesta en línea: $label');
   }
 
   void _sendInputBatch(List<List<int>> batch) {
@@ -788,11 +770,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                         'No se pudo abrir la sala Multijugador';
                   }
                 } else {
-                  _showToast(
-                    _isNativeActive
-                        ? '⚡ Sala GGPO Rollback lista · Código ${_mpHost.code}'
-                        : 'Sala Multijugador lista · Código ${_mpHost.code}',
-                  );
+                  _showToast('Sala lista · Código ${_mpHost.code}');
                 }
               } else {
                 ok = await _mpHost.start(
@@ -1133,8 +1111,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                         ),
                                         Text(
                                           isOnline
-                                              ? 'Servidor: api.inutix.com (TLS 1.3)'
-                                              : 'Wi-Fi: ${_mpHost.addressLabel}',
+                                              ? 'En línea · Listo para jugar'
+                                              : 'Wi-Fi local · ${_mpHost.addressLabel}',
                                           style: const TextStyle(
                                             color: Colors.white70,
                                             fontSize: 11.5,
@@ -1160,7 +1138,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                           const SizedBox(height: 14),
                           // ── Opciones Pro de Red (estilo Parsec / GGPO / RetroArch) ──
                           const Text(
-                            'Transmisión y baja latencia',
+                            'Opciones de partida',
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 12.5,
@@ -1218,8 +1196,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                 ),
                                 label: Text(
                                   _mpHost.streamAudioEnabled
-                                      ? 'Audio P2P: Sí'
-                                      : 'Audio P2P: No',
+                                      ? 'Audio compartido: Sí'
+                                      : 'Audio compartido: No',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 11,
@@ -1422,24 +1400,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                 ),
                                 subtitle: Text(
                                   [
-                                    if (p.webrtcActive)
-                                      '⚡ P2P Directo'
-                                    else if (p.mirrorEnabled)
-                                      'Relay Fluido'
+                                    if (p.isSpectator)
+                                      'Viendo la partida'
                                     else if (isOnline)
-                                      'Mando En Línea'
+                                      'Conectado en línea'
                                     else
-                                      'Mando Wi-Fi (<8 ms)',
+                                      'Conectado por Wi-Fi',
                                     if (p.latencyMs > 0) '${p.latencyMs} ms',
                                   ].join(' · '),
-                                  style: TextStyle(
-                                    color: p.webrtcActive
-                                        ? const Color(0xFF34D399)
-                                        : const Color(0xFF94A3B8),
+                                  style: const TextStyle(
+                                    color: Color(0xFF94A3B8),
                                     fontSize: 11,
-                                    fontWeight: p.webrtcActive
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                                 trailing: Row(
@@ -1528,7 +1500,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       final saveFile =
           await ArcadeCatalogService.instance.saveStateFile(widget.game.id);
       final ok = await _nativeRetro.saveState('${saveFile.path}.native');
-      _showToast(ok ? 'Partida guardada (Nativo C++)' : 'No se pudo guardar');
+      _showToast(ok ? 'Partida guardada' : 'No se pudo guardar');
       if (mounted) setState(() => _menuOpen = false);
       return;
     }
@@ -1938,32 +1910,21 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                           ),
                         if (_rollbackActive) ...[
                           _HudActionChip(
-                            icon: Icons.bolt_rounded,
-                            label: 'GGPO Delay: ${_rollbackDelay}f',
+                            icon: Icons.tune_rounded,
+                            label: _rollbackDelay <= 1
+                                ? 'Respuesta: Rápida'
+                                : 'Respuesta: Suave',
                             accent: const Color(0xFF10B981),
                             onTap: _cycleRollbackDelay,
                           ),
                           if (!_isRollbackGuest)
                             _HudActionChip(
                               icon: Icons.sync_rounded,
-                              label: 'Resync GGPO',
+                              label: 'Sincronizar',
                               accent: const Color(0xFF38BDF8),
                               onTap: () => unawaited(_triggerManualResync()),
                             ),
                         ],
-                        if (!_isRollbackGuest &&
-                            ArcadeNativeRetroService.nativeConsoleIds
-                                .contains(widget.game.consoleId))
-                          _HudActionChip(
-                            icon: Icons.memory_rounded,
-                            label: _isNativeActive
-                                ? 'Motor: Nativo C++'
-                                : 'Motor: WebView',
-                            accent: _isNativeActive
-                                ? const Color(0xFF10B981)
-                                : accent,
-                            onTap: _toggleNativeEngine,
-                          ),
                         if (!_isNativeActive)
                           _HudActionChip(
                             icon: Icons.speed_rounded,

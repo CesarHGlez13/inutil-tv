@@ -293,8 +293,8 @@ class _ArcadeGuestStreamViewState extends State<ArcadeGuestStreamView> {
                           const SizedBox(height: 10),
                           Text(
                             _canUseWebRtc && !_rtcFailed
-                                ? 'Conectando video P2P ultra-rápido…'
-                                : 'Recibiendo pantalla del anfitrión…',
+                                ? 'Conectando con la partida…'
+                                : 'Cargando pantalla de la partida…',
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
