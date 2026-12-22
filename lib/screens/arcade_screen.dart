@@ -1712,6 +1712,7 @@ class _ArcadeJoinMultiplayerSheetState
   final _discovery = ArcadeLanDiscovery();
   final _codeCtrl = TextEditingController();
   bool _connecting = false;
+  bool _joinAsSpectator = false;
   String? _error;
 
   @override
@@ -1797,6 +1798,7 @@ class _ArcadeJoinMultiplayerSheetState
       code: code,
       playerName: playerName,
       autoMirror: true,
+      spectator: _joinAsSpectator,
     );
     if (!mounted) {
       client.dispose();
@@ -2035,6 +2037,41 @@ class _ArcadeJoinMultiplayerSheetState
                           ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilterChip(
+                  selected: _joinAsSpectator,
+                  avatar: Icon(
+                    _joinAsSpectator
+                        ? Icons.visibility_rounded
+                        : Icons.sports_esports_rounded,
+                    size: 16,
+                    color: _joinAsSpectator ? accent : sub,
+                  ),
+                  label: Text(
+                    _joinAsSpectator
+                        ? 'Entrar como Espectador (solo ver partida)'
+                        : 'Entrar como Jugador (toca para modo Espectador)',
+                    style: TextStyle(
+                      color: _joinAsSpectator ? heading : sub,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  selectedColor: accent.withValues(alpha: 0.18),
+                  backgroundColor: cardBg,
+                  side: BorderSide(
+                    color: _joinAsSpectator
+                        ? accent.withValues(alpha: 0.65)
+                        : border,
+                  ),
+                  onSelected: (v) {
+                    HapticFeedback.selectionClick();
+                    setState(() => _joinAsSpectator = v);
+                  },
+                ),
               ),
 
               if (_error != null) ...[

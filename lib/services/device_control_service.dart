@@ -43,6 +43,18 @@ class DeviceControlService {
     } catch (_) {}
   }
 
+  /// Fuerza la orientación nativa de la Activity en Android ignorando el
+  /// bloqueo de rotación del sistema (MIUI/HyperOS/ColorOS):
+  /// - `'landscape'`: `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` (horizontal real).
+  /// - `'portrait'`: `SCREEN_ORIENTATION_PORTRAIT` (vertical portátil).
+  /// - `'auto'`: `SCREEN_ORIENTATION_UNSPECIFIED` (restaura rotación normal).
+  static Future<void> setScreenOrientation(String mode) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<bool>('setScreenOrientation', {'mode': mode});
+    } catch (_) {}
+  }
+
   static Future<double> getBrightness() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return 0.5;
     try {

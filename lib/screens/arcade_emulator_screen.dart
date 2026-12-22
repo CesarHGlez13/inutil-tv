@@ -10,6 +10,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_local_server.dart';
 import '../services/arcade_multiplayer_service.dart';
+import '../services/device_control_service.dart';
 import '../services/error_telemetry_service.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
@@ -57,6 +58,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   bool _menuOpen = false;
   bool _landscape = true;
   bool _muted = false;
+  bool _paused = false;
   bool _showTouchControls = true;
   bool _useAnalogStick = false;
   bool _hapticsEnabled = true;
@@ -75,7 +77,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     _showTouchControls = !TvModeService.instance.isTv;
     _useAnalogStick = widget.game.consoleId == 'n64';
     _mpHost.addListener(_onMultiplayerChanged);
-    _applyImmersiveAndOrientation(landscape: true);
+    _mpHost.setProCallbacks(
+      onRtcSignal: _handleHostRtcSignal,
+      onPeerMirrorChanged: _handlePeerMirrorChanged,
+      onMirrorAck: _handleHostMirrorAck,
+      onChatMessage: (msg) {
+        if (mounted) _showToast('💬 ${msg.from}: ${msg.text}');
+      },
+    );
+    unawaited(DeviceControlService.setKeepScreenOn(true));
+    unawaited(_applyImmersiveAndOrientation(landscape: true));
     WidgetsBinding.instance.addPostFrameCallback((_) => _initAndBoot());
   }
 
@@ -129,55 +140,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
 
   Future<void> _applyImmersiveAndOrientation({required bool landscape}) async {
     try {
+      // Fuerza la orientación nativa de Android (`SENSOR_LANDSCAPE` / `PORTRAIT`)
+      // ignorando el bloqueo de rotación del sistema (MIUI/HyperOS/ColorOS).
+      await DeviceControlService.setScreenOrientation(
+        landscape ? 'landscape' : 'portrait',
+      );
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       if (landscape) {
-        await SystemChrome.setPreferredOrientations([
+        await SystemChrome.setPreferredOrientations(const [
           DeviceOrientation.landscapeLeft,
           DeviceOrientation.landscapeRight,
         ]);
       } else {
-        await SystemChrome.setPreferredOrientations([
+        await SystemChrome.setPreferredOrientations(const [
           DeviceOrientation.portraitUp,
           DeviceOrientation.portraitDown,
         ]);
       }
     } catch (_) {}
-    // Verificación real: si el sistema ignora la orientación (bloqueo de rotación
-    // de MIUI/HyperOS), reintenta una vez y avisa al usuario con un toast claro
-    // en vez de dejarlo en vertical sin saberlo.
-    Future.delayed(const Duration(milliseconds: 450), () async {
+    // Reajusta el canvas WebView tras completar la transición de Activity.
+    Future.delayed(const Duration(milliseconds: 240), () {
       if (!mounted) return;
-      final current = MediaQuery.of(context).orientation;
-      final wantLandscape = current == Orientation.landscape;
-      if (wantLandscape != landscape) {
-        try {
-          await SystemChrome.setPreferredOrientations(
-            landscape
-                ? const [
-                    DeviceOrientation.landscapeLeft,
-                    DeviceOrientation.landscapeRight,
-                  ]
-                : const [
-                    DeviceOrientation.portraitUp,
-                    DeviceOrientation.portraitDown,
-                  ],
-          );
-        } catch (_) {}
-        if (mounted &&
-            MediaQuery.of(context).orientation !=
-                (landscape ? Orientation.landscape : Orientation.portrait)) {
-          _showToast(
-            landscape
-                ? 'Desactiva el bloqueo de rotación de tu teléfono para jugar en horizontal'
-                : 'El teléfono sigue en horizontal; gira o desbloquea la rotación',
-          );
-        }
+      final ctrl = _controller;
+      if (ctrl != null) {
+        unawaited(ctrl.runJavaScript('window.inutixResize && window.inutixResize();'));
       }
     });
   }
 
   Future<void> _restoreSystemUi() async {
     try {
+      await DeviceControlService.setKeepScreenOn(false);
+      await DeviceControlService.setScreenOrientation('auto');
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     } catch (_) {}
@@ -229,8 +223,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                 final tier = parts[1] == 'low' ? 'Fluido' : 'Calidad';
                 _perfBadgeNotifier.value = '$fps FPS · $tier';
               }
+            } else if (m.startsWith('mirror2:')) {
+              final raw = m.substring(8);
+              final p1 = raw.indexOf('|');
+              final p2 = p1 == -1 ? -1 : raw.indexOf('|', p1 + 1);
+              if (p1 > 0 && p2 > p1) {
+                final seq = int.tryParse(raw.substring(0, p1)) ?? 0;
+                final mime = raw.substring(p1 + 1, p2);
+                final b64 = raw.substring(p2 + 1);
+                _mpHost.broadcastMirrorFrame(b64, seq: seq, mime: mime);
+              }
             } else if (m.startsWith('mirror:')) {
               _mpHost.broadcastMirrorFrame(m.substring(7));
+            } else if (m.startsWith('rtc_sig:')) {
+              try {
+                final map = jsonDecode(m.substring(8));
+                if (map is Map<String, dynamic>) {
+                  final slot = (map['slot'] as num?)?.toInt();
+                  if (slot != null) {
+                    _mpHost.sendRtcSignal(slot, map);
+                  }
+                }
+              } catch (_) {}
+            } else if (m.startsWith('rtc_state:')) {
+              final parts = m.substring(10).split('|');
+              if (parts.length >= 2) {
+                final slot = int.tryParse(parts[0]) ?? 1;
+                final st = parts[1];
+                if (st == 'connected') {
+                  final label = slot >= 100 ? 'Espectador' : 'J${slot + 1}';
+                  _showToast('⚡ $label en P2P Directo (baja latencia)');
+                }
+              }
             } else if (m == 'gamepad:connected') {
               setState(() => _showTouchControls = false);
               _showToast('Mando físico conectado · Táctil oculto');
@@ -317,9 +341,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   void _releaseRemotePlayer(int playerSlot) {
     final ctrl = _controller;
     if (ctrl != null) {
-      unawaited(ctrl.runJavaScript('window.inutixReleasePlayer($playerSlot);'));
+      if (playerSlot < 100) {
+        unawaited(ctrl.runJavaScript('window.inutixReleasePlayer($playerSlot);'));
+      }
+      unawaited(ctrl.runJavaScript('window.inutixRtcClosePeer($playerSlot);'));
     }
-    _showToast('Jugador ${playerSlot + 1} desconectado');
+    final label = playerSlot >= 100 ? 'Espectador' : 'Jugador ${playerSlot + 1}';
+    _showToast('$label desconectado');
   }
 
   void _setMirrorActive(bool active) {
@@ -328,6 +356,85 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
     unawaited(
       ctrl.runJavaScript('window.inutixSetMirror(${active ? 'true' : 'false'});'),
     );
+  }
+
+  void _handlePeerMirrorChanged(int slot, bool enabled) {
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    if (enabled && _mpHost.supportsWebRtcSignaling) {
+      unawaited(
+        ctrl.runJavaScript(
+          'window.inutixConfigureStream(${jsonEncode(_mpHost.streamQuality.id)}, ${_mpHost.streamAudioEnabled ? 'true' : 'false'});'
+          'window.inutixRtcStartPeer($slot);',
+        ),
+      );
+    } else if (!enabled) {
+      unawaited(ctrl.runJavaScript('window.inutixRtcClosePeer($slot);'));
+    }
+  }
+
+  void _handleHostRtcSignal(int slot, Map<String, dynamic> sig) {
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    final t = sig['t'];
+    if (t == 'rtc_answer') {
+      final sdp = (sig['sdp'] ?? '').toString();
+      if (sdp.isNotEmpty) {
+        unawaited(
+          ctrl.runJavaScript(
+            'window.inutixRtcHandleAnswer($slot, ${jsonEncode(sdp)});',
+          ),
+        );
+      }
+    } else if (t == 'rtc_ice') {
+      final cand = {
+        'candidate': sig['candidate'],
+        'sdpMid': sig['sdpMid'],
+        'sdpMLineIndex': sig['sdpMLineIndex'],
+      };
+      unawaited(
+        ctrl.runJavaScript(
+          'window.inutixRtcHandleIce($slot, ${jsonEncode(cand)});',
+        ),
+      );
+    }
+  }
+
+  void _handleHostMirrorAck(int seq) {
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    unawaited(ctrl.runJavaScript('window.inutixMirrorAck($seq);'));
+  }
+
+  void _applyHostStreamSettings({
+    ArcadeStreamQuality? quality,
+    bool? audioEnabled,
+  }) {
+    _mpHost.configureStream(quality: quality, audioEnabled: audioEnabled);
+    final ctrl = _controller;
+    if (ctrl != null) {
+      unawaited(
+        ctrl.runJavaScript(
+          'window.inutixConfigureStream(${jsonEncode(_mpHost.streamQuality.id)}, ${_mpHost.streamAudioEnabled ? 'true' : 'false'});',
+        ),
+      );
+    }
+    _mpHost.sendRoomEvent('quality', value: _mpHost.streamQuality.id);
+  }
+
+  Future<void> _togglePause() async {
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    HapticFeedback.selectionClick();
+    final next = !_paused;
+    try {
+      await ctrl.runJavaScript('window.inutixSetPaused(${next ? 'true' : 'false'});');
+      setState(() => _paused = next);
+      if (_mpHost.isRunning) {
+        _mpHost.sendRoomEvent(next ? 'pause' : 'resume');
+      }
+      _showToast(next ? 'Partida en pausa' : 'Partida reanudada');
+    } catch (_) {}
   }
 
   Future<void> _cyclePerfMode() async {
@@ -509,6 +616,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                             if (_mpHost.isRunning)
                               TextButton(
                                 onPressed: () async {
+                                  final ctrl = _controller;
+                                  if (ctrl != null) {
+                                    unawaited(ctrl.runJavaScript(
+                                      'window.inutixRtcCloseAll && window.inutixRtcCloseAll();'
+                                      'window.inutixSetMirror && window.inutixSetMirror(false);',
+                                    ));
+                                  }
                                   await _mpHost.stop();
                                   if (sheetCtx.mounted) {
                                     Navigator.of(sheetCtx).pop();
@@ -768,9 +882,185 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                               ),
                             ),
                           const SizedBox(height: 14),
+                          // ── Opciones Pro de Red (estilo Parsec / GGPO / RetroArch) ──
                           const Text(
-                            'Jugadores conectados',
+                            'Transmisión y baja latencia',
                             style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final q in ArcadeStreamQuality.values)
+                                ChoiceChip(
+                                  selected: _mpHost.streamQuality == q,
+                                  label: Text(
+                                    q.label,
+                                    style: TextStyle(
+                                      color: _mpHost.streamQuality == q
+                                          ? Colors.white
+                                          : const Color(0xFFCBD5E1),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  selectedColor: accent.withValues(alpha: 0.35),
+                                  backgroundColor:
+                                      Colors.white.withValues(alpha: 0.06),
+                                  side: BorderSide(
+                                    color: _mpHost.streamQuality == q
+                                        ? accent
+                                        : Colors.white.withValues(alpha: 0.14),
+                                  ),
+                                  onSelected: (_) {
+                                    HapticFeedback.selectionClick();
+                                    _applyHostStreamSettings(quality: q);
+                                    _showToast('Calidad: ${q.label} (${q.detail})');
+                                  },
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              ActionChip(
+                                avatar: Icon(
+                                  _mpHost.streamAudioEnabled
+                                      ? Icons.volume_up_rounded
+                                      : Icons.volume_off_rounded,
+                                  size: 15,
+                                  color: _mpHost.streamAudioEnabled
+                                      ? const Color(0xFF10B981)
+                                      : Colors.white54,
+                                ),
+                                label: Text(
+                                  _mpHost.streamAudioEnabled
+                                      ? 'Audio P2P: Sí'
+                                      : 'Audio P2P: No',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.07),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                                onPressed: () {
+                                  HapticFeedback.selectionClick();
+                                  _applyHostStreamSettings(
+                                    audioEnabled: !_mpHost.streamAudioEnabled,
+                                  );
+                                },
+                              ),
+                              ActionChip(
+                                avatar: Icon(
+                                  _paused
+                                      ? Icons.play_arrow_rounded
+                                      : Icons.pause_rounded,
+                                  size: 15,
+                                  color: accent,
+                                ),
+                                label: Text(
+                                  _paused ? 'Reanudar' : 'Pausar',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.07),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                                onPressed: () async {
+                                  await _togglePause();
+                                  if (sheetCtx.mounted) setSheetState(() {});
+                                },
+                              ),
+                              ActionChip(
+                                avatar: const Icon(
+                                  Icons.replay_rounded,
+                                  size: 15,
+                                  color: Color(0xFFFBBF24),
+                                ),
+                                label: const Text(
+                                  'Revancha',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.07),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                                onPressed: () async {
+                                  await _restartGame();
+                                  _mpHost.sendRoomEvent('rematch');
+                                  _mpHost.sendChat('🔄 ¡Revancha iniciada!');
+                                  if (sheetCtx.mounted) {
+                                    Navigator.of(sheetCtx).pop();
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final quick in const [
+                                  '¡Listo!',
+                                  'GG! 🔥',
+                                  '¡Revancha!',
+                                  'Espera 1s',
+                                ])
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ActionChip(
+                                      label: Text(
+                                        quick,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      backgroundColor:
+                                          Colors.white.withValues(alpha: 0.05),
+                                      side: BorderSide(
+                                        color:
+                                            Colors.white.withValues(alpha: 0.12),
+                                      ),
+                                      onPressed: () {
+                                        HapticFeedback.selectionClick();
+                                        _mpHost.sendChat(quick);
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            _mpHost.spectatorCount > 0
+                                ? 'Jugadores (${_mpHost.totalPlayers}/4) · Espectadores (${_mpHost.spectatorCount})'
+                                : 'Jugadores conectados',
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 13,
                               fontWeight: FontWeight.w800,
@@ -831,13 +1121,17 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                     const EdgeInsets.symmetric(horizontal: 8),
                                 leading: CircleAvatar(
                                   radius: 15,
-                                  backgroundColor: const Color(0xFF10B981)
+                                  backgroundColor: (p.isSpectator
+                                          ? const Color(0xFF818CF8)
+                                          : const Color(0xFF10B981))
                                       .withValues(alpha: 0.22),
                                   child: Text(
-                                    'J${p.playerNumber}',
-                                    style: const TextStyle(
-                                      color: Color(0xFF10B981),
-                                      fontSize: 11,
+                                    p.roleLabel,
+                                    style: TextStyle(
+                                      color: p.isSpectator
+                                          ? const Color(0xFFA5B4FC)
+                                          : const Color(0xFF10B981),
+                                      fontSize: 10,
                                       fontWeight: FontWeight.w900,
                                     ),
                                   ),
@@ -851,24 +1145,79 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                   ),
                                 ),
                                 subtitle: Text(
-                                  p.mirrorEnabled
-                                      ? 'Mando + Pantalla espejo en vivo'
-                                      : (isOnline
-                                          ? 'Mando En Línea'
-                                          : 'Mando inalámbrico TV (<8 ms)'),
-                                  style: const TextStyle(
-                                    color: Color(0xFF94A3B8),
+                                  [
+                                    if (p.webrtcActive)
+                                      '⚡ P2P Directo'
+                                    else if (p.mirrorEnabled)
+                                      'Relay Fluido'
+                                    else if (isOnline)
+                                      'Mando En Línea'
+                                    else
+                                      'Mando Wi-Fi (<8 ms)',
+                                    if (p.latencyMs > 0) '${p.latencyMs} ms',
+                                  ].join(' · '),
+                                  style: TextStyle(
+                                    color: p.webrtcActive
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFF94A3B8),
                                     fontSize: 11,
+                                    fontWeight: p.webrtcActive
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
                                   ),
                                 ),
-                                trailing: IconButton(
-                                  icon: const Icon(
-                                    Icons.person_remove_rounded,
-                                    color: AppColors.liveRed,
-                                    size: 18,
-                                  ),
-                                  onPressed: () =>
-                                      unawaited(_mpHost.kickPlayer(p.slot)),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    PopupMenuButton<int>(
+                                      tooltip: 'Cambiar puerto/rol',
+                                      color: const Color(0xFF1A1D26),
+                                      icon: const Icon(
+                                        Icons.swap_horiz_rounded,
+                                        color: Colors.white70,
+                                        size: 18,
+                                      ),
+                                      onSelected: (targetSlot) {
+                                        _mpHost.swapPlayerSlot(
+                                            p.slot, targetSlot);
+                                      },
+                                      itemBuilder: (_) => const [
+                                        PopupMenuItem(
+                                          value: 1,
+                                          child: Text('Jugador 2 (J2)',
+                                              style: TextStyle(
+                                                  color: Colors.white)),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 2,
+                                          child: Text('Jugador 3 (J3)',
+                                              style: TextStyle(
+                                                  color: Colors.white)),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 3,
+                                          child: Text('Jugador 4 (J4)',
+                                              style: TextStyle(
+                                                  color: Colors.white)),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 100,
+                                          child: Text('Mover a Espectador',
+                                              style: TextStyle(
+                                                  color: Color(0xFFA5B4FC))),
+                                        ),
+                                      ],
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.person_remove_rounded,
+                                        color: AppColors.liveRed,
+                                        size: 18,
+                                      ),
+                                      onPressed: () =>
+                                          unawaited(_mpHost.kickPlayer(p.slot)),
+                                    ),
+                                  ],
                                 ),
                               ),
                         ],
@@ -882,6 +1231,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
         );
       },
     );
+    // Reafirma la orientación nativa al cerrar el sheet (MIUI/HyperOS puede
+    // intentar volver a vertical tras mostrar un modal).
+    if (mounted) {
+      unawaited(_applyImmersiveAndOrientation(landscape: _landscape));
+    }
   }
 
   void _showToast(String text) {
@@ -959,13 +1313,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       _menuOpen = false;
     });
     await _applyImmersiveAndOrientation(landscape: next);
-    Future.delayed(const Duration(milliseconds: 280), () {
-      if (!mounted) return;
-      final ctrl = _controller;
-      if (ctrl != null) {
-        unawaited(ctrl.runJavaScript("window.dispatchEvent(new Event('resize'));"));
-      }
-    });
   }
 
   void _cycleScale() {

@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ContentValues
 import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -237,6 +238,17 @@ class MainActivity : FlutterActivity() {
                 "getSpatialAudioStatus" -> result.success(readSpatialAudioStatus())
                 "openSoundSettings" -> {
                     result.success(openSystemSoundSettings())
+                }
+                "setScreenOrientation" -> {
+                    val mode = (call.argument<String>("mode") ?: "auto").lowercase()
+                    runOnUiThread {
+                        requestedOrientation = when (mode) {
+                            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+                    }
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }

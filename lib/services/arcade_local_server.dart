@@ -510,7 +510,7 @@ class ArcadeLocalServer {
         });
       } catch (e) {}
 
-      // Asegura preserveDrawingBuffer ligero solo cuando el espejo multijugador está activo
+      // Asegura preserveDrawingBuffer ligero para captura de video WebRTC / espejo
       var origGetContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function(type, attrs) {
         var opts = Object.assign({}, attrs || {});
@@ -524,6 +524,29 @@ class ArcadeLocalServer {
         }
         return origGetContext.call(this, type, opts);
       };
+
+      // Captura pasiva del audio WebAudio de EmulatorJS para enviarlo por WebRTC
+      // (Opus) a los invitados sin alterar el audio local del anfitrión.
+      window.__inutixAudioStreams = [];
+      try {
+        var origAudioConnect = AudioNode.prototype.connect;
+        AudioNode.prototype.connect = function(dest) {
+          var res = origAudioConnect.apply(this, arguments);
+          try {
+            if (dest && this.context && dest === this.context.destination &&
+                typeof this.context.createMediaStreamDestination === 'function') {
+              if (!this.context.__inutixRtcAudioDest) {
+                this.context.__inutixRtcAudioDest = this.context.createMediaStreamDestination();
+                window.__inutixAudioStreams.push(this.context.__inutixRtcAudioDest.stream);
+              }
+              if (this !== this.context.__inutixRtcAudioDest) {
+                origAudioConnect.call(this, this.context.__inutixRtcAudioDest);
+              }
+            }
+          } catch (e) {}
+          return res;
+        };
+      } catch (e) {}
     })();
 
     window.EJS_pathtodata = 'http://127.0.0.1:$_port/ejs/';
@@ -577,50 +600,370 @@ class ArcadeLocalServer {
       } catch (e) {}
     }
 
-    // Monitor FPS ligero (1 mensaje/seg, cero sobrecarga) + espejo opcional para J2-J4
+    // Monitor FPS ligero + Motor Multijugador Híbrido:
+    // 1) WebRTC P2P Directo (Parsec/Moonlight): canvas.captureStream + Opus Audio
+    //    + UDP RTCDataChannel ({ordered:false, maxRetransmits:0}) para <35ms real.
+    // 2) Respaldo Relay Cero-Bufferbloat: WebP/JPEG asíncrono (canvas.toBlob)
+    //    con control de ventana 1-frame-in-flight (ACK + watchdog) y calidad adaptativa.
     var __inutixFpsFrames = 0;
     var __inutixFpsLast = performance.now();
     var __inutixMirrorEnabled = false;
     var __inutixMirrorLastSent = 0;
+    var __inutixMirrorEncoding = false;
+    var __inutixMirrorInFlightSeq = 0;
+    var __inutixMirrorInFlightAt = 0;
+    var __inutixMirrorSeq = 0;
     var __inutixMirrorLastHash = -1;
     var __inutixMirrorCanvas = null;
     var __inutixMirrorCtx = null;
+    var __inutixStreamQuality = 'auto'; // 'low' | 'auto' | 'high'
+    var __inutixStreamAudio = true;
+    var __inutixWebpSupported = null;
+
+    var __inutixRtcPeers = {};
+    var __inutixRtcStream = null;
+    var __inutixRtcIceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:global.stun.twilio.com:3478' }
+    ];
+
+    function __inutixGetStreamProfile() {
+      var q = __inutixStreamQuality;
+      if (q === 'low' || (q === 'auto' && __inutixUseLowEnd)) {
+        return {
+          rtcFps: 24, rtcBitrate: 380000,
+          relayW: 256, relayH: 192, relayQ: 0.48, relayIntervalMs: 66
+        };
+      }
+      if (q === 'high') {
+        return {
+          rtcFps: 60, rtcBitrate: 1800000,
+          relayW: 416, relayH: 312, relayQ: 0.62, relayIntervalMs: 38
+        };
+      }
+      return {
+        rtcFps: 30, rtcBitrate: 850000,
+        relayW: 320, relayH: 240, relayQ: 0.54, relayIntervalMs: 48
+      };
+    }
+
+    function __inutixCheckWebpSupport() {
+      if (__inutixWebpSupported !== null) return __inutixWebpSupported;
+      try {
+        var c = document.createElement('canvas');
+        c.width = 4; c.height = 4;
+        __inutixWebpSupported = c.toDataURL('image/webp').indexOf('data:image/webp') === 0;
+      } catch (e) {
+        __inutixWebpSupported = false;
+      }
+      return __inutixWebpSupported;
+    }
+
+    window.inutixConfigureStream = function(quality, audioEnabled) {
+      if (quality === 'low' || quality === 'auto' || quality === 'high') {
+        __inutixStreamQuality = quality;
+      }
+      if (typeof audioEnabled === 'boolean') {
+        __inutixStreamAudio = audioEnabled;
+      }
+      __inutixMirrorCanvas = null;
+      __inutixMirrorCtx = null;
+      var prof = __inutixGetStreamProfile();
+      Object.keys(__inutixRtcPeers).forEach(function(slot) {
+        var entry = __inutixRtcPeers[slot];
+        if (!entry || !entry.pc) return;
+        try {
+          entry.pc.getSenders().forEach(function(sender) {
+            if (!sender.track) return;
+            if (sender.track.kind === 'video') {
+              var params = sender.getParameters() || {};
+              if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+              params.encodings[0].maxBitrate = prof.rtcBitrate;
+              params.encodings[0].maxFramerate = prof.rtcFps;
+              params.degradationPreference = 'maintain-framerate';
+              sender.setParameters(params).catch(function() {});
+            } else if (sender.track.kind === 'audio') {
+              sender.track.enabled = __inutixStreamAudio;
+            }
+          });
+        } catch (e) {}
+      });
+      return 'ok';
+    };
+
+    function __inutixEnsureRtcMediaStream() {
+      var src = document.querySelector('#game canvas');
+      if (!src || typeof src.captureStream !== 'function') return null;
+      var prof = __inutixGetStreamProfile();
+      if (__inutixRtcStream) {
+        var vt = __inutixRtcStream.getVideoTracks()[0];
+        if (vt && vt.readyState === 'live') return __inutixRtcStream;
+      }
+      var stream = src.captureStream(prof.rtcFps);
+      try {
+        if (window.__inutixAudioStreams && window.__inutixAudioStreams.length > 0) {
+          var aStream = window.__inutixAudioStreams[window.__inutixAudioStreams.length - 1];
+          var aTracks = aStream.getAudioTracks();
+          if (aTracks && aTracks.length > 0) {
+            aTracks[0].enabled = __inutixStreamAudio;
+            stream.addTrack(aTracks[0]);
+          }
+        }
+      } catch (e) {}
+      __inutixRtcStream = stream;
+      return stream;
+    }
+
+    window.inutixRtcStartPeer = async function(slot) {
+      try {
+        if (typeof RTCPeerConnection === 'undefined') {
+          notifyBridge('rtc_state:' + slot + '|unsupported');
+          return 'unsupported';
+        }
+        window.inutixRtcClosePeer(slot);
+        var stream = __inutixEnsureRtcMediaStream();
+        if (!stream) {
+          notifyBridge('rtc_state:' + slot + '|no_canvas');
+          return 'no_canvas';
+        }
+        var pc = new RTCPeerConnection({
+          iceServers: __inutixRtcIceServers,
+          bundlePolicy: 'max-bundle',
+          rtcpMuxPolicy: 'require'
+        });
+        var prof = __inutixGetStreamProfile();
+        stream.getTracks().forEach(function(track) {
+          var sender = pc.addTrack(track, stream);
+          if (track.kind === 'video') {
+            try {
+              var params = sender.getParameters() || {};
+              if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+              params.encodings[0].maxBitrate = prof.rtcBitrate;
+              params.encodings[0].maxFramerate = prof.rtcFps;
+              params.degradationPreference = 'maintain-framerate';
+              sender.setParameters(params).catch(function() {});
+            } catch (e) {}
+          }
+        });
+
+        // Canal UDP no ordenado / sin retransmisión para mandos instantáneos (Parsec/GGPO)
+        var dc = pc.createDataChannel('inutix-ctrl', {
+          ordered: false,
+          maxRetransmits: 0
+        });
+        dc.onmessage = function(ev) {
+          try {
+            var m = JSON.parse(ev.data);
+            if (!m) return;
+            if (m.t === 'in' && Array.isArray(m.b)) {
+              window.inutixPlayerBatch(slot, m.b);
+            } else if (m.t === 'p') {
+              if (dc.readyState === 'open') {
+                dc.send(JSON.stringify({ t: 'q', ts: m.ts }));
+              }
+            }
+          } catch (e) {}
+        };
+        dc.onopen = function() {
+          notifyBridge('rtc_state:' + slot + '|dc_open');
+        };
+
+        pc.onicecandidate = function(ev) {
+          if (ev.candidate) {
+            notifyBridge('rtc_sig:' + JSON.stringify({
+              t: 'rtc_ice',
+              slot: slot,
+              candidate: ev.candidate.candidate,
+              sdpMid: ev.candidate.sdpMid,
+              sdpMLineIndex: ev.candidate.sdpMLineIndex
+            }));
+          }
+        };
+        pc.onconnectionstatechange = function() {
+          var st = pc.connectionState || pc.iceConnectionState || 'unknown';
+          notifyBridge('rtc_state:' + slot + '|' + st);
+          if (st === 'failed' || st === 'closed') {
+            window.inutixRtcClosePeer(slot);
+          }
+        };
+        pc.oniceconnectionstatechange = function() {
+          var st = pc.iceConnectionState;
+          if (st === 'connected' || st === 'completed') {
+            notifyBridge('rtc_state:' + slot + '|connected');
+          } else if (st === 'failed') {
+            notifyBridge('rtc_state:' + slot + '|failed');
+          }
+        };
+
+        __inutixRtcPeers[slot] = { pc: pc, dc: dc };
+        var offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        notifyBridge('rtc_sig:' + JSON.stringify({
+          t: 'rtc_offer',
+          slot: slot,
+          sdp: offer.sdp
+        }));
+        return 'ok';
+      } catch (e) {
+        notifyBridge('rtc_state:' + slot + '|failed');
+        return 'err:' + e;
+      }
+    };
+
+    window.inutixRtcHandleAnswer = async function(slot, sdp) {
+      try {
+        var entry = __inutixRtcPeers[slot];
+        if (!entry || !entry.pc) return 'no_peer';
+        await entry.pc.setRemoteDescription({ type: 'answer', sdp: sdp });
+        return 'ok';
+      } catch (e) {
+        return 'err:' + e;
+      }
+    };
+
+    window.inutixRtcHandleIce = async function(slot, candObj) {
+      try {
+        var entry = __inutixRtcPeers[slot];
+        if (!entry || !entry.pc || !candObj) return 'no_peer';
+        await entry.pc.addIceCandidate(candObj);
+        return 'ok';
+      } catch (e) {
+        return 'err:' + e;
+      }
+    };
+
+    window.inutixRtcClosePeer = function(slot) {
+      var entry = __inutixRtcPeers[slot];
+      if (!entry) return;
+      delete __inutixRtcPeers[slot];
+      try { if (entry.dc) entry.dc.close(); } catch (e) {}
+      try { if (entry.pc) entry.pc.close(); } catch (e) {}
+      if (Object.keys(__inutixRtcPeers).length === 0 && __inutixRtcStream) {
+        try {
+          __inutixRtcStream.getVideoTracks().forEach(function(t) { t.stop(); });
+        } catch (e) {}
+        __inutixRtcStream = null;
+      }
+    };
+
+    window.inutixRtcCloseAll = function() {
+      Object.keys(__inutixRtcPeers).forEach(function(slot) {
+        window.inutixRtcClosePeer(Number(slot));
+      });
+    };
 
     window.inutixSetMirror = function(enabled) {
       __inutixMirrorEnabled = !!enabled;
+      if (!__inutixMirrorEnabled) {
+        __inutixMirrorInFlightSeq = 0;
+        __inutixMirrorEncoding = false;
+      }
       return __inutixMirrorEnabled ? 'on' : 'off';
     };
 
+    window.inutixMirrorAck = function(seq) {
+      if (seq >= __inutixMirrorInFlightSeq) {
+        __inutixMirrorInFlightSeq = 0;
+      }
+    };
+
     function __inutixCaptureMirrorFrame(now) {
-      if (!__inutixMirrorEnabled) return;
-      // ~20 fps (cada 50 ms) a 400x300 JPEG 0.55 con deduplicación por hash: la
-      // pantalla espejo del invitado se ve nítida y responde rápido sin saturar al anfitrión.
-      if (now - __inutixMirrorLastSent < 50) return;
+      if (!__inutixMirrorEnabled || __inutixMirrorEncoding) return;
+      var prof = __inutixGetStreamProfile();
+      if (now - __inutixMirrorLastSent < prof.relayIntervalMs) return;
+      // Control de congestión 1-frame-in-flight (watchdog 220ms si un ACK se pierde)
+      if (__inutixMirrorInFlightSeq > 0 && (now - __inutixMirrorInFlightAt) < 220) {
+        return;
+      }
       __inutixMirrorLastSent = now;
       try {
         var src = document.querySelector('#game canvas');
         if (!src || src.width < 16 || src.height < 16) return;
-        if (!__inutixMirrorCanvas) {
+        if (!__inutixMirrorCanvas ||
+            __inutixMirrorCanvas.width !== prof.relayW ||
+            __inutixMirrorCanvas.height !== prof.relayH) {
           __inutixMirrorCanvas = document.createElement('canvas');
-          __inutixMirrorCanvas.width = 400;
-          __inutixMirrorCanvas.height = 300;
+          __inutixMirrorCanvas.width = prof.relayW;
+          __inutixMirrorCanvas.height = prof.relayH;
           __inutixMirrorCtx = __inutixMirrorCanvas.getContext('2d', { alpha: false });
         }
         if (!__inutixMirrorCtx) return;
-        __inutixMirrorCtx.drawImage(src, 0, 0, 400, 300);
-        var dataUrl = __inutixMirrorCanvas.toDataURL('image/jpeg', 0.55);
-        var hash = 0;
-        for (var i = 4; i < dataUrl.length; i += 7) {
-          hash = ((hash << 5) - hash + dataUrl.charCodeAt(i)) | 0;
+        __inutixMirrorCtx.drawImage(src, 0, 0, prof.relayW, prof.relayH);
+
+        var mime = __inutixCheckWebpSupport() ? 'image/webp' : 'image/jpeg';
+        var shortMime = mime === 'image/webp' ? 'webp' : 'jpeg';
+        if (typeof __inutixMirrorCanvas.toBlob === 'function') {
+          __inutixMirrorEncoding = true;
+          __inutixMirrorCanvas.toBlob(function(blob) {
+            if (!blob || !__inutixMirrorEnabled) {
+              __inutixMirrorEncoding = false;
+              return;
+            }
+            var reader = new FileReader();
+            reader.onloadend = function() {
+              __inutixMirrorEncoding = false;
+              try {
+                var dataUrl = reader.result;
+                if (typeof dataUrl !== 'string') return;
+                var comma = dataUrl.indexOf(',');
+                if (comma === -1) return;
+                var b64 = dataUrl.substring(comma + 1);
+                var hash = 0;
+                for (var i = 0; i < b64.length; i += 11) {
+                  hash = ((hash << 5) - hash + b64.charCodeAt(i)) | 0;
+                }
+                if (hash === __inutixMirrorLastHash) return;
+                __inutixMirrorLastHash = hash;
+                __inutixMirrorSeq++;
+                __inutixMirrorInFlightSeq = __inutixMirrorSeq;
+                __inutixMirrorInFlightAt = performance.now();
+                notifyBridge('mirror2:' + __inutixMirrorSeq + '|' + shortMime + '|' + b64);
+              } catch (e) {}
+            };
+            reader.onerror = function() { __inutixMirrorEncoding = false; };
+            reader.readAsDataURL(blob);
+          }, mime, prof.relayQ);
+        } else {
+          var dataUrl = __inutixMirrorCanvas.toDataURL('image/jpeg', prof.relayQ);
+          var comma = dataUrl.indexOf(',');
+          if (comma !== -1) {
+            __inutixMirrorSeq++;
+            __inutixMirrorInFlightSeq = __inutixMirrorSeq;
+            __inutixMirrorInFlightAt = performance.now();
+            notifyBridge('mirror2:' + __inutixMirrorSeq + '|jpeg|' + dataUrl.substring(comma + 1));
+          }
         }
-        if (hash === __inutixMirrorLastHash) return;
-        __inutixMirrorLastHash = hash;
-        var comma = dataUrl.indexOf(',');
-        if (comma !== -1) {
-          notifyBridge('mirror:' + dataUrl.substring(comma + 1));
+      } catch (e) {
+        __inutixMirrorEncoding = false;
+      }
+    }
+
+    window.inutixSetPaused = function(paused) {
+      try {
+        if (window.EJS_emulator) {
+          if (paused && typeof window.EJS_emulator.pause === 'function') {
+            window.EJS_emulator.pause();
+            return 'paused';
+          }
+          if (!paused && typeof window.EJS_emulator.play === 'function') {
+            window.EJS_emulator.play();
+            return 'playing';
+          }
         }
       } catch (e) {}
-    }
+      return 'err';
+    };
+
+    window.inutixResize = function() {
+      try {
+        window.dispatchEvent(new Event('resize'));
+        if (window.EJS_emulator && typeof window.EJS_emulator.handleResize === 'function') {
+          window.EJS_emulator.handleResize();
+        }
+      } catch (e) {}
+    };
 
     function __inutixPerfLoop(now) {
       __inutixFpsFrames++;
