@@ -242,6 +242,44 @@ void RollbackEngine::setUdpPeers(const std::string& publicHost, int publicPort,
     lastPunchMs_ = 0; // disparar UDP hole-punching de inmediato
 }
 
+void RollbackEngine::setUdpRelay(const std::string& relayHost, int relayPort, uint32_t roomToken) {
+    if (relayHost.empty() || relayPort <= 0 || roomToken == 0) {
+        std::lock_guard<std::mutex> lk(mu_);
+        udpRelayIp_.clear();
+        udpRelayPort_ = 0;
+        udpRelayToken_ = 0;
+        udpRelayActive_ = false;
+        return;
+    }
+    std::string resolvedIp;
+    in_addr directAddr{};
+    if (::inet_pton(AF_INET, relayHost.c_str(), &directAddr) == 1) {
+        resolvedIp = relayHost;
+    } else {
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        addrinfo* res = nullptr;
+        if (::getaddrinfo(relayHost.c_str(), nullptr, &hints, &res) == 0 && res) {
+            auto* sin = reinterpret_cast<sockaddr_in*>(res->ai_addr);
+            char ipBuf[INET_ADDRSTRLEN]{};
+            if (::inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                resolvedIp = ipBuf;
+            }
+            ::freeaddrinfo(res);
+        }
+    }
+    if (resolvedIp.empty()) return;
+
+    std::lock_guard<std::mutex> lk(mu_);
+    udpRelayIp_ = resolvedIp;
+    udpRelayPort_ = relayPort;
+    udpRelayToken_ = roomToken;
+    udpRelayActive_ = false;
+    lastUdpRelayRecvMs_ = 0;
+    lastUdpRelayKeepaliveMs_ = 0;
+}
+
 std::string RollbackEngine::discoveredPublicEndpoint() const {
     std::lock_guard<std::mutex> lk(mu_);
     if (discoveredPubHost_.empty() || discoveredPubPort_ <= 0) return "";
@@ -287,6 +325,10 @@ void RollbackEngine::closeUdpSocket() {
     }
     udpBoundPort_ = 0;
     udpDirect_ = false;
+    udpRelayActive_ = false;
+    udpRelayIp_.clear();
+    udpRelayPort_ = 0;
+    udpRelayToken_ = 0;
     discoveredPubHost_.clear();
     discoveredPubPort_ = 0;
     learnedPeerHost_.clear();
@@ -336,8 +378,10 @@ void RollbackEngine::pollUdp() {
     uint32_t now = nowMs();
     bool needStun = false;
     bool needPunch = false;
-    std::string pHost, lHost;
-    int pPort = 0, lPort = 0;
+    bool needRelayPing = false;
+    std::string pHost, lHost, rIp;
+    int pPort = 0, lPort = 0, rPort = 0;
+    uint32_t rTok = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (discoveredPubHost_.empty() && (now - lastStunProbeMs_ > 2500)) {
@@ -352,8 +396,34 @@ void RollbackEngine::pollUdp() {
             lHost = peerLocalHost_;
             lPort = peerLocalPort_;
         }
+        if (!udpDirect_ && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0 &&
+            (!udpRelayActive_ && (now - lastUdpRelayKeepaliveMs_ > 400))) {
+            needRelayPing = true;
+            lastUdpRelayKeepaliveMs_ = now;
+            rIp = udpRelayIp_;
+            rPort = udpRelayPort_;
+            rTok = udpRelayToken_;
+        }
     }
     if (needStun) sendStunProbes();
+    if (needRelayPing) {
+        uint8_t wrap[8 + sizeof(RollbackPacket)]{};
+        wrap[0] = 'I'; wrap[1] = 'X'; wrap[2] = 'U'; wrap[3] = 1;
+        std::memcpy(wrap + 4, &rTok, 4);
+        RollbackPacket ping{};
+        ping.magic = kPacketMagic;
+        ping.type = kTypePing;
+        ping.slot = static_cast<uint8_t>(localSlot_);
+        ping.timestampMs = now;
+        std::memcpy(wrap + 8, &ping, sizeof(ping));
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(static_cast<uint16_t>(rPort));
+        if (::inet_pton(AF_INET, rIp.c_str(), &dst.sin_addr) == 1) {
+            ::sendto(udpFd_, wrap, sizeof(wrap), 0,
+                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+        }
+    }
     if (needPunch) {
         RollbackPacket ping{};
         ping.magic = kPacketMagic;
@@ -398,6 +468,29 @@ void RollbackEngine::pollUdp() {
             std::lock_guard<std::mutex> lk(mu_);
             discoveredPubHost_ = stunIp;
             discoveredPubPort_ = stunPort;
+            continue;
+        }
+
+        // 1b. Paquete desde Direct UDP Relay ("IXU\x01" + token 4B + RollbackPacket)
+        if (n >= static_cast<ssize_t>(8 + sizeof(RollbackPacketV1)) &&
+            buf[0] == 'I' && buf[1] == 'X' && buf[2] == 'U' && buf[3] == 1) {
+            uint32_t rxTok = 0;
+            std::memcpy(&rxTok, buf + 4, 4);
+            bool tokOk = false;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (udpRelayToken_ != 0 && rxTok == udpRelayToken_) {
+                    tokOk = true;
+                    // Solo marcar activo para tráfico real del rival (type=1), no solo pong propio
+                    if (buf[10] == kTypeInput) {
+                        udpRelayActive_ = true;
+                        lastUdpRelayRecvMs_ = nowMs();
+                    }
+                }
+            }
+            if (tokOk) {
+                ingestRemotePacket(buf + 8, static_cast<size_t>(n - 8));
+            }
             continue;
         }
 
@@ -692,6 +785,7 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
     pkt.inputCount = std::max<uint8_t>(1, count);
 
     bool sentUdp = false;
+    bool sentRelayUdp = false;
     if (udpFd_ >= 0) {
         auto trySendUdp = [&](const std::string& h, int p) -> bool {
             if (h.empty() || p <= 0) return false;
@@ -711,16 +805,33 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
             if (trySendUdp(peerHost_, peerPort_)) sentUdp = true;
             if (trySendUdp(peerLocalHost_, peerLocalPort_)) sentUdp = true;
         }
+        // Nivel 2: Direct UDP Relay del servidor (60B, 0 Cloudflare / 0 TCP HOL) cuando no hay P2P directo
+        if (!udpDirect_ && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0) {
+            uint8_t wrap[8 + sizeof(RollbackPacket)]{};
+            wrap[0] = 'I'; wrap[1] = 'X'; wrap[2] = 'U'; wrap[3] = 1;
+            std::memcpy(wrap + 4, &udpRelayToken_, 4);
+            std::memcpy(wrap + 8, &pkt, sizeof(pkt));
+            sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(static_cast<uint16_t>(udpRelayPort_));
+            if (::inet_pton(AF_INET, udpRelayIp_.c_str(), &dst.sin_addr) == 1) {
+                ssize_t w = ::sendto(udpFd_, wrap, sizeof(wrap), 0,
+                                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                sentRelayUdp = (w == static_cast<ssize_t>(sizeof(wrap)));
+            }
+        }
     }
 
-    // Si UDP directo está confirmado activo (<2.5s), CERO tráfico TCP Relay (0 HOL blocking!).
-    // Si estamos en respaldo TCP Relay con datos móviles (>90 ms), enviamos al instante cuando
-    // cambia cualquier botón y a 30 Hz (cada 2 frames) en reposo: -50% carga TCP sin latencia extra.
+    // Nivel 1 (P2P UDP) o Nivel 2 (Direct UDP Relay) activos -> CERO tráfico TCP WebSocket!
     uint32_t now = nowMs();
     if (udpDirect_ && (now - lastUdpRecvMs_ > 2500)) {
         udpDirect_ = false;
     }
-    if (!sentUdp || !udpDirect_) {
+    if (udpRelayActive_ && (now - lastUdpRelayRecvMs_ > 2500)) {
+        udpRelayActive_ = false;
+    }
+    const bool anyUdpActive = (sentUdp && udpDirect_) || (sentRelayUdp && udpRelayActive_);
+    if (!anyUdpActive) {
         const uint16_t curMask = pkt.inputs[0];
         const bool inputChanged = (curMask != lastSentLocalMask_);
         const bool throttleTcp = (pingMs_ >= 90) && !inputChanged &&
@@ -951,7 +1062,7 @@ RollbackStats RollbackEngine::getStats() const {
     s.desyncCount = desyncCount_;
     s.inputDelay = inputDelay_;
     s.active = active_;
-    s.udpDirect = udpDirect_;
+    s.udpDirect = udpDirect_ || udpRelayActive_;
     s.needsResync = needsResync_;
     s.peerStalled = peerStalled_;
     return s;

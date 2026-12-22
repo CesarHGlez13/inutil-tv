@@ -109,6 +109,8 @@ public:
     bool bindUdpSocket(int localPort, const std::string& peerHost, int peerPort);
     void setUdpPeers(const std::string& publicHost, int publicPort,
                      const std::string& localHost, int localPort);
+    /// Configura el Relay UDP directo del servidor (`huawei-edge:41237`, 0 Cloudflare / 0 TCP HOL).
+    void setUdpRelay(const std::string& relayHost, int relayPort, uint32_t roomToken);
     void sendStunProbes();
     std::string discoveredPublicEndpoint() const;
     void closeUdpSocket();
@@ -220,6 +222,14 @@ private:
     int peerLocalPort_ = 0;
     std::string learnedPeerHost_;
     int learnedPeerPort_ = 0;
+
+    // Direct Server UDP Relay (60B: "IXU\x01" + uint32 token + RollbackPacket, 0 Cloudflare / 0 TCP)
+    std::string udpRelayIp_;
+    int udpRelayPort_ = 0;
+    uint32_t udpRelayToken_ = 0;
+    bool udpRelayActive_ = false;
+    uint32_t lastUdpRelayRecvMs_ = 0;
+    uint32_t lastUdpRelayKeepaliveMs_ = 0;
 };
 
 } // namespace inutix

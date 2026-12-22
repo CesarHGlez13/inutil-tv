@@ -428,6 +428,23 @@ class ArcadeNativeRetroService {
     }
   }
 
+  /// Configura el Direct UDP Relay del servidor (`huawei-edge:41237`) para
+  /// evadir Cloudflare Tunnel y TCP HOL blocking con 0 cuota de Cloudflare.
+  Future<void> setUdpRelay({
+    required String host,
+    required int port,
+    required int token,
+  }) async {
+    if (!_isAndroid || host.isEmpty || port <= 0 || token == 0) return;
+    try {
+      await _ch.invokeMethod<bool>('setUdpRelay', {
+        'host': host,
+        'port': port,
+        'token': token,
+      });
+    } catch (_) {}
+  }
+
   /// Recrea el `SurfaceTexture` y lo reenlaza al hilo GL sin reiniciar el juego.
   Future<int?> rebindSurface() async {
     if (!_isAndroid) return null;

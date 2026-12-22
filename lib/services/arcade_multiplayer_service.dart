@@ -391,6 +391,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   ArcadeStreamQuality _streamQuality = ArcadeStreamQuality.auto;
   bool _streamAudioEnabled = true;
   Set<String> _serverFeatures = const {};
+  String _udpRelayHost = '';
+  int _udpRelayPort = 0;
+  int _udpToken = 0;
 
   void _safeNotify() {
     if (!_disposed) notifyListeners();
@@ -410,6 +413,11 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   ArcadeStreamQuality get streamQuality => _streamQuality;
   bool get streamAudioEnabled => _streamAudioEnabled;
   Set<String> get serverFeatures => _serverFeatures;
+  String get udpRelayHost => _udpRelayHost;
+  int get udpRelayPort => _udpRelayPort;
+  int get udpToken => _udpToken;
+  bool get hasUdpRelay =>
+      _udpRelayHost.isNotEmpty && _udpRelayPort > 0 && _udpToken != 0;
   bool get supportsWebRtcSignaling =>
       !isOnline || _serverFeatures.contains('webrtc');
   List<ArcadeChatMessage> get chatLog => List.unmodifiable(_chatLog);
@@ -1091,6 +1099,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
               } else {
                 _serverFeatures = const {};
               }
+              _udpRelayHost = (msg['udpRelayHost'] ?? '').toString().trim();
+              _udpRelayPort = (msg['udpRelayPort'] as num?)?.toInt() ?? 0;
+              _udpToken = (msg['udpToken'] as num?)?.toInt() ?? 0;
               if (!hostedCompleter.isCompleted) {
                 hostedCompleter.complete(_running);
               }
@@ -1640,6 +1651,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _httpServer = null;
     _lastMirrorNeeded = false;
     _serverFeatures = const {};
+    _udpRelayHost = '';
+    _udpRelayPort = 0;
+    _udpToken = 0;
     _chatLog.clear();
     if (notify) _safeNotify();
   }
@@ -1795,6 +1809,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   int _inputDelayFrames = 0;
   ArcadeNetTransport _transport = ArcadeNetTransport.connecting;
   Set<String> _serverFeatures = const {};
+  String _udpRelayHost = '';
+  int _udpRelayPort = 0;
+  int _udpToken = 0;
   String? _lastRoomEvent;
   String? _disconnectReason;
 
@@ -1847,6 +1864,11 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   int get inputDelayFrames => _inputDelayFrames;
   ArcadeNetTransport get transport => _transport;
   Set<String> get serverFeatures => _serverFeatures;
+  String get udpRelayHost => _udpRelayHost;
+  int get udpRelayPort => _udpRelayPort;
+  int get udpToken => _udpToken;
+  bool get hasUdpRelay =>
+      _udpRelayHost.isNotEmpty && _udpRelayPort > 0 && _udpToken != 0;
   bool get supportsWebRtcSignaling =>
       _isLan || _serverFeatures.contains('webrtc');
   List<ArcadeChatMessage> get chatLog => List.unmodifiable(_chatLog);
@@ -2283,6 +2305,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
               } else {
                 _serverFeatures = const {};
               }
+              _udpRelayHost = (msg['udpRelayHost'] ?? '').toString().trim();
+              _udpRelayPort = (msg['udpRelayPort'] as num?)?.toInt() ?? 0;
+              _udpToken = (msg['udpToken'] as num?)?.toInt() ?? 0;
               if (!isLan && !_serverFeatures.contains('webrtc')) {
                 _transport = ArcadeNetTransport.relay;
               }
@@ -2547,6 +2572,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     _lastSentValues.clear();
     _chatLog.clear();
     _serverFeatures = const {};
+    _udpRelayHost = '';
+    _udpRelayPort = 0;
+    _udpToken = 0;
     _transport = ArcadeNetTransport.connecting;
     if (!_disposed) {
       mirrorFrameNotifier.value = null;

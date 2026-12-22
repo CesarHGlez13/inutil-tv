@@ -760,6 +760,15 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeGetPublicUdpEndpoint(JNIEnv* env, 
     return env->NewStringUTF(ep.c_str());
 }
 
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetUdpRelay(
+    JNIEnv* env, jobject, jstring hostJ, jint port, jlong token) {
+    const char* hostC = hostJ ? env->GetStringUTFChars(hostJ, nullptr) : nullptr;
+    std::string host = hostC ? hostC : "";
+    if (hostC) env->ReleaseStringUTFChars(hostJ, hostC);
+    gEngine.rollback.setUdpRelay(host, port, static_cast<uint32_t>(token & 0xFFFFFFFFLL));
+}
+
 JNIEXPORT jboolean JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     JNIEnv* env,

@@ -72,6 +72,7 @@ object InutixRetroNative {
     external fun nativeRequestResync()
     external fun nativeSetUdpPeers(pubHost: String?, pubPort: Int, localHost: String?, localPort: Int)
     external fun nativeGetPublicUdpEndpoint(): String
+    external fun nativeSetUdpRelay(host: String?, port: Int, token: Long)
 }
 
 class InutixRetroPlugin(
@@ -438,6 +439,15 @@ class InutixRetroPlugin(
                     ""
                 }
                 result.success(ep)
+            }
+            "setUdpRelay" -> {
+                val host = call.argument<String>("host") ?: ""
+                val port = call.argument<Int>("port") ?: 0
+                val token = (call.argument<Number>("token")?.toLong()) ?: 0L
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetUdpRelay(host, port, token)
+                }
+                result.success(true)
             }
             "rebindSurface" -> {
                 if (!InutixRetroNative.ensureLoaded()) {

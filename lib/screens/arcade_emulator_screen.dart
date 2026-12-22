@@ -717,6 +717,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         );
         _localUdpPort = boundPort;
         _rollbackActive = true;
+        if (c.hasUdpRelay) {
+          unawaited(_nativeRetro.setUdpRelay(
+            host: c.udpRelayHost,
+            port: c.udpRelayPort,
+            token: c.udpToken,
+          ));
+        }
         _startRollbackPacketPump();
         _scheduleUdpEndpointBroadcast();
         c.reportTransport(ArcadeNetTransport.ggpoRollback);
@@ -760,6 +767,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     );
     _localUdpPort = boundPort;
     _rollbackActive = true;
+    if (_mpHost.hasUdpRelay) {
+      unawaited(_nativeRetro.setUdpRelay(
+        host: _mpHost.udpRelayHost,
+        port: _mpHost.udpRelayPort,
+        token: _mpHost.udpToken,
+      ));
+    }
     _startRollbackPacketPump();
     _mpHost.sendRollbackState(
       snap,
