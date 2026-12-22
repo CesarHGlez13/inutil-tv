@@ -370,6 +370,37 @@ class _ArcadePosterCardState extends State<ArcadePosterCard> {
                 ),
               ),
 
+            // Badge discreto "ESP" arriba-izquierda en títulos disponibles en Español
+            if (widget.game.isSpanish)
+              Positioned(
+                left: 6,
+                top: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5.5,
+                    vertical: 2.2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9059669),
+                    borderRadius: BorderRadius.circular(5.5),
+                    border: Border.all(
+                      color: const Color(0x996EE7B7),
+                      width: 0.6,
+                    ),
+                  ),
+                  child: const Text(
+                    'ESP',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 8.2,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.3,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+              ),
+
             // Badge sobrio de consola abajo-izquierda (igual que "ANIME" en PosterCard)
             Positioned(
               left: 6,

@@ -46,6 +46,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   static const _genres = [
     'Todos',
+    'Español',
     'Destacados',
     'Plataformas',
     'Aventura / RPG',
@@ -131,13 +132,33 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _selectedConsole = consoleId;
-      if (_selectedGenre == 'Multijugador') {
+      if (_selectedGenre == 'Multijugador' ||
+          (consoleId == 'all' && _selectedGenre == 'Español')) {
         _selectedGenre = 'Todos';
       }
       _visibleLimit = 60;
     });
     if (consoleId != 'all') {
       unawaited(_service.loadConsoleCatalog(consoleId));
+    }
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _selectSpanishSection() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _selectedConsole = 'all';
+      _selectedGenre = 'Español';
+      _visibleLimit = 60;
+    });
+    for (final cid in const ['snes', 'gba', 'nds', 'psp', 'gbc', 'nes']) {
+      unawaited(_service.loadConsoleCatalog(cid));
     }
     if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
       _scrollCtrl.animateTo(
@@ -198,9 +219,11 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       if (!_matchesConsoleAndQuery(g)) return;
       if (_selectedGenre == 'Destacados' && !g.isFeatured) return;
       if (_selectedGenre == 'Multijugador' && !g.isMultiplayer) return;
+      if (_selectedGenre == 'Español' && !g.isSpanish) return;
       if (_selectedGenre != 'Todos' &&
           _selectedGenre != 'Destacados' &&
           _selectedGenre != 'Multijugador' &&
+          _selectedGenre != 'Español' &&
           g.genre != _selectedGenre) {
         return;
       }
@@ -615,8 +638,16 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         context,
                         label: 'Todo',
                         selected: _selectedConsole == 'all' &&
-                            _selectedGenre != 'Multijugador',
+                            _selectedGenre != 'Multijugador' &&
+                            _selectedGenre != 'Español',
                         onTap: () => _selectConsole('all'),
+                      ),
+                      _editorialChip(
+                        context,
+                        label: 'Español',
+                        selected: _selectedConsole == 'all' &&
+                            _selectedGenre == 'Español',
+                        onTap: _selectSpanishSection,
                       ),
                       _editorialChip(
                         context,

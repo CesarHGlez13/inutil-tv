@@ -236,6 +236,13 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                 fg: subtitle,
                                 border: border,
                               ),
+                              if (game.isSpanish)
+                                const _MetaPill(
+                                  label: 'Español',
+                                  bg: Color(0x28059669),
+                                  fg: Color(0xFF6EE7B7),
+                                  border: Color(0x66059669),
+                                ),
                               _MetaPill(
                                 label: game.isMultiplayer
                                     ? (game.multiplayerNote.isNotEmpty

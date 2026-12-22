@@ -69,6 +69,7 @@ class ArcadeGame {
   });
 
   bool get isMultiplayer => maxPlayers >= 2;
+  bool get isSpanish => region == 'Español';
 
   String get playersBadge => maxPlayers >= 2 ? '${maxPlayers}J' : '1J';
 
@@ -366,13 +367,29 @@ class ArcadeCatalogService extends ChangeNotifier {
     return s;
   }
 
+  static final RegExp _spanishMultiLangRe = RegExp(
+    r'\([^)]*(?:\bEs\b|\bSpa\b|\bSpanish\b|\bEspanol\b|\bEspañol\b)[^)]*\)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _spanishTagRe = RegExp(
+    r'\((?:spain|spanish|español|espanol|es|mexico|latino|t[-+]spa[^)]*)\)|\[t[-+]spa[^\]]*\]',
+    caseSensitive: false,
+  );
+
+  /// Detecta si el archivo ROM está en Español (edición España, Multi-idioma con `Es` o traducción `T+Spa`/`T-Spa`).
+  static bool isSpanishRomName(String rawFileName) {
+    if (_spanishTagRe.hasMatch(rawFileName)) return true;
+    return _spanishMultiLangRe.hasMatch(rawFileName);
+  }
+
   static String extractRegion(String rawFileName) {
+    if (isSpanishRomName(rawFileName)) return 'Español';
     final lower = rawFileName.toLowerCase();
     if (lower.contains('(world)') || lower.contains('(w)')) return 'Mundo';
     if (lower.contains('(usa, europe)') || lower.contains('(usa)')) return 'USA';
     if (lower.contains('(u)')) return 'USA';
     if (lower.contains('(europe)') || lower.contains('(e)')) return 'Europa';
-    if (lower.contains('(spain)') || lower.contains('(es)')) return 'Español';
     if (lower.contains('(japan)') || lower.contains('(j)')) return 'Japón';
     return 'Global';
   }
@@ -410,7 +427,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         sizeBytes: sizeKb * 1024,
         genre: genre,
         year: year,
-        region: extractRegion(boxartOverrideName ?? fileName),
+        region: extractRegion(fileName),
         description: desc,
         boxartUrl: buildLibretroBoxartUrl(
           c.libretroRepo,
@@ -423,36 +440,42 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
 
     return [
-      // SNES
+      // SNES (versiones en Español verificadas en Archive.org)
       g(
         id: 'snes_smw',
         title: 'Super Mario World',
         consoleId: 'snes',
-        fileName: 'Super Mario World (USA).zip',
-        sizeKb: 340,
+        fileName: 'Super Mario World (U) [T+Spa1.0vDefinitive_Logarithmika Magus].zip',
+        archiveIdOverride: 'romhackingespanasnes-spa',
+        boxartOverrideName: 'Super Mario World (USA)',
+        sizeKb: 360,
         genre: 'Plataformas',
         year: '1990',
-        desc: 'La aventura definitiva de Mario y Yoshi en Dinosaur Land con 96 salidas secretas.',
+        desc: 'La aventura definitiva de Mario y Yoshi en Dinosaur Land con 96 salidas secretas, en español.',
       ),
       g(
         id: 'snes_zelda_alttp',
         title: 'The Legend of Zelda: A Link to the Past',
         consoleId: 'snes',
-        fileName: 'Legend of Zelda, The - A Link to the Past (USA).zip',
-        sizeKb: 680,
+        fileName: 'Legend of Zelda, The - A Link to the Past (U) [T+Spa1.0_Drapos].zip',
+        archiveIdOverride: 'romhackingespanasnes-spa',
+        boxartOverrideName: 'Legend of Zelda, The - A Link to the Past (USA)',
+        sizeKb: 720,
         genre: 'Aventura / RPG',
         year: '1991',
-        desc: 'Explora el Mundo de la Luz y el Mundo Oscuro para rescatar a los siete sabios de Hyrule.',
+        desc: 'Explora el Mundo de la Luz y el Mundo Oscuro para rescatar a los siete sabios de Hyrule, en español.',
       ),
       g(
         id: 'snes_dkc',
         title: 'Donkey Kong Country',
         consoleId: 'snes',
-        fileName: 'Donkey Kong Country (USA).zip',
+        fileName: 'Donkey Kong Country (U) (Rev 2) [T-Spa1.0v_Wave].zip',
+        archiveIdOverride: 'romhackingespanasnes-spa',
+        boxartOverrideName: 'Donkey Kong Country (USA)',
         sizeKb: 2800,
         genre: 'Plataformas',
         year: '1994',
-        desc: 'Donkey y Diddy Kong recorren la jungla para recuperar su tesoro de bananas del Rey K. Rool.',
+        desc: 'Donkey y Diddy Kong recorren la jungla para recuperar su tesoro de bananas del Rey K. Rool, en español.',
       ),
       g(
         id: 'snes_chrono',
@@ -468,21 +491,37 @@ class ArcadeCatalogService extends ChangeNotifier {
         id: 'snes_metroid',
         title: 'Super Metroid',
         consoleId: 'snes',
-        fileName: 'Super Metroid (Japan, USA) (En,Ja).zip',
+        fileName: 'Super Metroid (JU) (M2) [T+Spa100_lichoxxx].zip',
+        archiveIdOverride: 'romhackingespanasnes-spa',
+        boxartOverrideName: 'Super Metroid (Japan, USA) (En,Ja)',
         sizeKb: 2100,
         genre: 'Acción',
         year: '1994',
-        desc: 'Samus Aran regresa al planeta Zebes en el clásico que definió el género Metroidvania.',
+        desc: 'Samus Aran regresa al planeta Zebes en el clásico que definió el género Metroidvania, en español.',
       ),
       g(
         id: 'snes_mmx',
         title: 'Mega Man X',
         consoleId: 'snes',
-        fileName: 'Mega Man X (USA).zip',
+        fileName: 'Mega Man X (U) [T-Spa1.2v_Max1323].zip',
+        archiveIdOverride: 'romhackingespanasnes-spa',
+        boxartOverrideName: 'Mega Man X (USA)',
         sizeKb: 1050,
         genre: 'Acción',
         year: '1993',
-        desc: 'Acción futurista rápida con armaduras ocultas y ocho Mavericks por derrotar.',
+        desc: 'Acción futurista rápida con armaduras ocultas y ocho Mavericks por derrotar, en español.',
+      ),
+      g(
+        id: 'snes_smrpg',
+        title: 'Super Mario RPG',
+        consoleId: 'snes',
+        fileName: 'Super Mario RPG - Legend of the Seven Stars (U) [T+Spa1.01_Magno].zip',
+        archiveIdOverride: 'romhackingespanasnes-spa',
+        boxartOverrideName: 'Super Mario RPG - Legend of the Seven Stars (USA)',
+        sizeKb: 2800,
+        genre: 'Aventura / RPG',
+        year: '1996',
+        desc: 'El legendario RPG de Mario desarrollado por Square, completamente traducido al español.',
       ),
       g(
         id: 'snes_smk',
@@ -505,36 +544,39 @@ class ArcadeCatalogService extends ChangeNotifier {
         desc: 'Combates arcade icónicos con Ryu, Ken, Chun-Li y los doce guerreros mundiales.',
       ),
 
-      // GBA
+      // GBA (ediciones oficiales en Español verificadas en Archive.org)
       g(
         id: 'gba_emerald',
-        title: 'Pokémon Emerald',
+        title: 'Pokémon Edición Esmeralda',
         consoleId: 'gba',
-        fileName: 'Pokemon - Emerald Version (USA, Europe).zip',
+        fileName: 'Pokemon - Edicion Esmeralda (Spain).zip',
+        boxartOverrideName: 'Pokemon - Emerald Version (USA, Europe)',
         sizeKb: 6900,
         genre: 'Aventura / RPG',
         year: '2004',
-        desc: 'La edición definitiva de la región Hoenn con Rayquaza y el Frente de Batalla.',
+        desc: 'La edición definitiva de la región Hoenn con Rayquaza y el Frente de Batalla, 100% en español.',
       ),
       g(
         id: 'gba_firered',
-        title: 'Pokémon FireRed',
+        title: 'Pokémon Edición Rojo Fuego',
         consoleId: 'gba',
-        fileName: 'Pokemon - FireRed Version (USA, Europe).zip',
+        fileName: 'Pokemon - Edicion Rojo Fuego (Spain).zip',
+        boxartOverrideName: 'Pokemon - FireRed Version (USA, Europe)',
         sizeKb: 5300,
         genre: 'Aventura / RPG',
         year: '2004',
-        desc: 'Revive la aventura clásica de Kanto con gráficos mejorados y las Islas Sete.',
+        desc: 'Revive la aventura clásica de Kanto con gráficos mejorados y las Islas Sete, 100% en español.',
       ),
       g(
         id: 'gba_metroid_fusion',
         title: 'Metroid Fusion',
         consoleId: 'gba',
-        fileName: 'Metroid Fusion (USA).zip',
+        fileName: 'Metroid Fusion (Europe) (En,Fr,De,Es,It).zip',
+        boxartOverrideName: 'Metroid Fusion (USA)',
         sizeKb: 4600,
         genre: 'Acción',
         year: '2002',
-        desc: 'Sobrevive al parásito X a bordo de la estación espacial BSL.',
+        desc: 'Sobrevive al parásito X a bordo de la estación espacial BSL, con textos en español.',
       ),
       g(
         id: 'gba_castlevania_aos',
@@ -550,11 +592,23 @@ class ArcadeCatalogService extends ChangeNotifier {
         id: 'gba_minish',
         title: 'The Legend of Zelda: The Minish Cap',
         consoleId: 'gba',
-        fileName: 'Legend of Zelda, The - The Minish Cap (USA).zip',
+        fileName: 'Legend of Zelda, The - The Minish Cap (Europe) (En,Fr,De,Es,It).zip',
+        boxartOverrideName: 'Legend of Zelda, The - The Minish Cap (USA)',
         sizeKb: 8900,
         genre: 'Aventura / RPG',
         year: '2004',
-        desc: 'Encoge al tamaño de los Minish junto a Ezlo para restaurar la Espada Cuádruple.',
+        desc: 'Encoge al tamaño de los Minish junto a Ezlo para restaurar la Espada Cuádruple, en español.',
+      ),
+      g(
+        id: 'gba_golden_sun',
+        title: 'Golden Sun',
+        consoleId: 'gba',
+        fileName: 'Golden Sun (Spain).zip',
+        boxartOverrideName: 'Golden Sun (USA, Europe)',
+        sizeKb: 5200,
+        genre: 'Aventura / RPG',
+        year: '2001',
+        desc: 'Uno de los mejores RPG de Game Boy Advance, oficialmente en español.',
       ),
       g(
         id: 'gba_mksc',
@@ -568,13 +622,14 @@ class ArcadeCatalogService extends ChangeNotifier {
       ),
       g(
         id: 'gba_kirby',
-        title: 'Kirby: Nightmare in Dream Land',
+        title: 'Kirby: Pesadilla en Dream Land',
         consoleId: 'gba',
-        fileName: 'Kirby - Nightmare in Dream Land (USA).zip',
+        fileName: 'Kirby - Nightmare in Dream Land (Europe) (En,Fr,De,Es,It).zip',
+        boxartOverrideName: 'Kirby - Nightmare in Dream Land (USA)',
         sizeKb: 4800,
         genre: 'Plataformas',
         year: '2002',
-        desc: 'Colorida aventura de plataformas perfecta también para jugar en Perfil Niños.',
+        desc: 'Colorida aventura de plataformas en español, perfecta también para Perfil Niños.',
       ),
 
       // N64
@@ -1498,7 +1553,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       await ArcadeBoxartIndex.instance.ensureLoaded();
       final console = consoleById(consoleId);
       final cacheFile =
-          File(p.join(_baseDir!.path, 'index', '${console.id}_v2.json'));
+          File(p.join(_baseDir!.path, 'index', '${console.id}_v3_es.json'));
 
       // 1) Índice en disco (válido 7 días -> carga en <30ms)
       if (!forceRefresh && await cacheFile.exists()) {
@@ -1550,7 +1605,64 @@ class ArcadeCatalogService extends ChangeNotifier {
             .get(uri, headers: const {'User-Agent': _ua})
             .timeout(const Duration(seconds: 22));
         if (res.statusCode == 200) {
-          final games = parseArchiveFilesJson(res.body, console);
+          var games = parseArchiveFilesJson(res.body, console);
+          // En SNES fusionamos la compilación pública de 600+ traducciones al Español
+          // (HTTP 200 directo) reemplazando duplicados en inglés y preservando carátulas HD.
+          if (console.id == 'snes') {
+            try {
+              final esUri = Uri.parse(
+                'https://archive.org/metadata/romhackingespanasnes-spa/files',
+              );
+              final esRes = await http
+                  .get(esUri, headers: const {'User-Agent': _ua})
+                  .timeout(const Duration(seconds: 15));
+              if (esRes.statusCode == 200) {
+                final esGames = parseArchiveFilesJson(
+                  esRes.body,
+                  console,
+                  archiveIdOverride: 'romhackingespanasnes-spa',
+                  forceSpanish: true,
+                );
+                if (esGames.isNotEmpty) {
+                  final byKey = <String, ArcadeGame>{
+                    for (final g in games) g.title.toLowerCase(): g,
+                  };
+                  for (final es in esGames) {
+                    final k = es.title.toLowerCase();
+                    final existing = byKey[k];
+                    byKey[k] = existing != null
+                        ? ArcadeGame(
+                            id: es.id,
+                            title: es.title,
+                            consoleId: es.consoleId,
+                            fileName: es.fileName,
+                            archiveId: es.archiveId,
+                            sizeBytes: es.sizeBytes,
+                            genre: es.genre,
+                            year: existing.year,
+                            region: 'Español',
+                            description: existing.description,
+                            boxartUrl: existing.boxartUrl,
+                            maxPlayers: es.maxPlayers,
+                            multiplayerNote: es.multiplayerNote,
+                          )
+                        : es;
+                  }
+                  games = byKey.values.toList()
+                    ..sort((a, b) {
+                      final ra = a.isSpanish
+                          ? 0
+                          : (a.region == 'USA' || a.region == 'Mundo' ? 1 : 2);
+                      final rb = b.isSpanish
+                          ? 0
+                          : (b.region == 'USA' || b.region == 'Mundo' ? 1 : 2);
+                      if (ra != rb) return ra.compareTo(rb);
+                      return a.title.compareTo(b.title);
+                    });
+                }
+              }
+            } catch (_) {}
+          }
           _consoleCatalogs[consoleId] = games;
           try {
             await cacheFile.writeAsString(
@@ -1572,11 +1684,13 @@ class ArcadeCatalogService extends ChangeNotifier {
   }
 
   /// Parsea la lista de archivos de Archive.org, filtra betas/protos/basura
-  /// y deduplica revisiones priorizando USA/World/Europe.
+  /// y deduplica revisiones priorizando Español > World/USA > Europe.
   static List<ArcadeGame> parseArchiveFilesJson(
     String rawJson,
-    ArcadeConsole console,
-  ) {
+    ArcadeConsole console, {
+    String? archiveIdOverride,
+    bool forceSpanish = false,
+  }) {
     final decoded = jsonDecode(rawJson);
     if (decoded is! Map<String, dynamic>) return const [];
     final files = decoded['result'];
@@ -1639,16 +1753,20 @@ class ArcadeCatalogService extends ChangeNotifier {
       }
       if (cleanTitle.length < 2) continue;
 
-      // Prioridad regional: World/USA > Europe > Spain > otros > Japan
+      // Prioridad regional: Español nativo > Multi-idioma con Español > World/USA > Europe > Japan
       int priority = 5;
-      if (lower.contains('(usa, europe)') || lower.contains('(world)')) {
+      final hasExactEs = forceSpanish || _spanishTagRe.hasMatch(name);
+      final hasMultiEs = !hasExactEs && _spanishMultiLangRe.hasMatch(name);
+      if (hasExactEs) {
         priority = 0;
-      } else if (lower.contains('(usa)') || lower.contains('(u)')) {
+      } else if (hasMultiEs) {
         priority = 1;
-      } else if (lower.contains('(spain)') || lower.contains('(es)')) {
+      } else if (lower.contains('(usa, europe)') || lower.contains('(world)')) {
         priority = 2;
-      } else if (lower.contains('(europe)') || lower.contains('(e)')) {
+      } else if (lower.contains('(usa)') || lower.contains('(u)')) {
         priority = 3;
+      } else if (lower.contains('(europe)') || lower.contains('(e)')) {
+        priority = 4;
       } else if (lower.contains('(japan)') || lower.contains('(j)')) {
         priority = 6;
       }
@@ -1662,6 +1780,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       final inferredGenre = inferGenre(cleanTitle);
       final inferredPlayers =
           inferMaxPlayers(console.id, cleanTitle, inferredGenre);
+      final resolvedRegion = forceSpanish ? 'Español' : extractRegion(name);
+      final boxartBase = forceSpanish
+          ? '$cleanTitle (USA)'
+          : (arcadeExactBoxart ?? name);
       bestByTitle[key] = (
         priority,
         ArcadeGame(
@@ -1669,13 +1791,13 @@ class ArcadeCatalogService extends ChangeNotifier {
           title: cleanTitle,
           consoleId: console.id,
           fileName: name,
-          archiveId: console.archiveId,
+          archiveId: archiveIdOverride ?? console.archiveId,
           sizeBytes: size,
           genre: inferredGenre,
-          region: extractRegion(name),
+          region: resolvedRegion,
           boxartUrl: buildLibretroBoxartUrl(
             console.libretroRepo,
-            arcadeExactBoxart ?? name,
+            boxartBase,
           ),
           maxPlayers: inferredPlayers,
           multiplayerNote: inferMultiplayerNote(
@@ -1690,8 +1812,12 @@ class ArcadeCatalogService extends ChangeNotifier {
 
     final list = bestByTitle.values.map((e) => e.$2).toList()
       ..sort((a, b) {
-        final ra = a.region == 'USA' || a.region == 'Mundo' ? 0 : 1;
-        final rb = b.region == 'USA' || b.region == 'Mundo' ? 0 : 1;
+        final ra = a.isSpanish
+            ? 0
+            : (a.region == 'USA' || a.region == 'Mundo' ? 1 : 2);
+        final rb = b.isSpanish
+            ? 0
+            : (b.region == 'USA' || b.region == 'Mundo' ? 1 : 2);
         if (ra != rb) return ra.compareTo(rb);
         return a.title.compareTo(b.title);
       });

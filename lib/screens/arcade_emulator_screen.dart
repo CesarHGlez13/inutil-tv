@@ -57,6 +57,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   static const _kHapticsKey = 'inutix_arcade_pad_haptics_v1';
   static const _kAnalogKey = 'inutix_arcade_pad_analog_v1';
   static const _kPerfModeKey = 'inutix_arcade_perf_mode_v1';
+  static const _kControlConfigKey = 'inutix_arcade_ctrl_cfg_v2';
 
   final _server = ArcadeLocalServer();
   final _mpHost = ArcadeMultiplayerHost();
@@ -92,6 +93,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool _hapticsEnabled = true;
   double _controlScale = 1.0;
   double _controlOpacity = 0.72;
+  ArcadeControlConfig _ctrlCfg = const ArcadeControlConfig();
+  bool _editingControls = false;
+  int _saveSlot = 1;
   ArcadePerfMode _perfMode = ArcadePerfMode.auto;
   final ValueNotifier<String?> _toastNotifier = ValueNotifier<String?>(null);
   final ValueNotifier<String?> _perfBadgeNotifier = ValueNotifier<String?>(null);
@@ -142,7 +146,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     }
     unawaited(DeviceControlService.setKeepScreenOn(true));
     unawaited(_applyImmersiveAndOrientation(landscape: true));
+    _nativeRetro.setGamepadEventHandler(_handleNativeGamepadEvent);
     WidgetsBinding.instance.addPostFrameCallback((_) => _initAndBoot());
+  }
+
+  void _handleNativeGamepadEvent(String type, int count) {
+    if (!mounted) return;
+    if (type == 'connected') {
+      if (_showTouchControls) {
+        setState(() => _showTouchControls = false);
+      }
+      _showToast(
+        count > 1
+            ? '$count mandos físicos conectados'
+            : 'Mando físico conectado · Controles táctiles ocultos',
+      );
+    } else if (type == 'menu_toggle') {
+      final next = !_menuOpen;
+      setState(() => _menuOpen = next);
+      _syncNativeGamepadConfig();
+    }
+  }
+
+  void _syncNativeGamepadConfig({bool? forceCapture}) {
+    if (!_isNativeActive) return;
+    final capture = forceCapture ?? (!_menuOpen && !_editingControls);
+    unawaited(
+      _nativeRetro.setGamepadConfig(
+        swapAB: _ctrlCfg.swapAB,
+        deadzone: _ctrlCfg.deadzone,
+        captureInput: capture,
+      ),
+    );
   }
 
   @override
@@ -307,29 +342,60 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     try {
       final sp = await SharedPreferences.getInstance();
       if (!mounted) return;
+      final rawCfg = sp.getString(_kControlConfigKey);
+      final legacyScale = (sp.getDouble(_kScaleKey) ?? 1.0).clamp(0.75, 1.35);
+      final legacyOpacity =
+          (sp.getDouble(_kOpacityKey) ?? 0.72).clamp(0.18, 1.0);
+      final legacyHaptics = sp.getBool(_kHapticsKey) ?? true;
+      final loaded = rawCfg != null && rawCfg.isNotEmpty
+          ? ArcadeControlConfig.decode(rawCfg)
+          : ArcadeControlConfig(
+              padScale: legacyScale,
+              faceScale: legacyScale,
+              opacity: legacyOpacity,
+              hapticLevel: legacyHaptics ? 1 : 0,
+            );
       setState(() {
-        _controlScale = (sp.getDouble(_kScaleKey) ?? 1.0).clamp(0.85, 1.2);
-        _controlOpacity = (sp.getDouble(_kOpacityKey) ?? 0.72).clamp(0.38, 0.92);
-        _hapticsEnabled = sp.getBool(_kHapticsKey) ?? true;
+        _ctrlCfg = loaded;
+        _controlScale = loaded.padScale;
+        _controlOpacity = loaded.opacity;
+        _hapticsEnabled = loaded.hapticsEnabled;
         _perfMode = ArcadePerfMode.fromId(sp.getString(_kPerfModeKey));
         if (widget.game.consoleId != 'n64') {
           _useAnalogStick = sp.getBool(_kAnalogKey) ?? false;
         }
       });
+      _syncNativeGamepadConfig();
     } catch (_) {}
   }
 
   Future<void> _savePadPrefs() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      await sp.setDouble(_kScaleKey, _controlScale);
-      await sp.setDouble(_kOpacityKey, _controlOpacity);
-      await sp.setBool(_kHapticsKey, _hapticsEnabled);
+      await sp.setString(_kControlConfigKey, _ctrlCfg.encode());
+      await sp.setDouble(_kScaleKey, _ctrlCfg.padScale);
+      await sp.setDouble(_kOpacityKey, _ctrlCfg.opacity);
+      await sp.setBool(_kHapticsKey, _ctrlCfg.hapticsEnabled);
       await sp.setString(_kPerfModeKey, _perfMode.id);
       if (widget.game.consoleId != 'n64') {
         await sp.setBool(_kAnalogKey, _useAnalogStick);
       }
+      _syncNativeGamepadConfig();
     } catch (_) {}
+  }
+
+  void _updateControlConfig(ArcadeControlConfig next, {bool persist = true}) {
+    setState(() {
+      _ctrlCfg = next;
+      _controlScale = next.padScale;
+      _controlOpacity = next.opacity;
+      _hapticsEnabled = next.hapticsEnabled;
+    });
+    if (persist) {
+      unawaited(_savePadPrefs());
+    } else {
+      _syncNativeGamepadConfig();
+    }
   }
 
   Future<void> _applyImmersiveAndOrientation({required bool landscape}) async {
@@ -410,6 +476,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
             _ready = true;
             _bootError = null;
           });
+          _syncNativeGamepadConfig();
           _startNativeMetricsLoop();
           await ArcadeCatalogService.instance.markPlayed(widget.game);
           if (_isRollbackGuest) {
@@ -1871,14 +1938,28 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     });
   }
 
+  String _nativeSlotPath(String basePath) =>
+      _saveSlot == 1 ? '$basePath.native' : '$basePath.slot$_saveSlot.native';
+
+  void _cycleSaveSlot() {
+    HapticFeedback.selectionClick();
+    setState(() => _saveSlot = (_saveSlot % 3) + 1);
+    _showToast('Ranura de guardado $_saveSlot seleccionada');
+  }
+
   Future<void> _saveState() async {
     HapticFeedback.lightImpact();
     if (_isNativeActive) {
       final saveFile =
           await ArcadeCatalogService.instance.saveStateFile(widget.game.id);
-      final ok = await _nativeRetro.saveState('${saveFile.path}.native');
-      _showToast(ok ? 'Partida guardada' : 'No se pudo guardar');
-      if (mounted) setState(() => _menuOpen = false);
+      final ok = await _nativeRetro.saveState(_nativeSlotPath(saveFile.path));
+      _showToast(ok
+          ? 'Partida guardada (Ranura $_saveSlot)'
+          : 'No se pudo guardar');
+      if (mounted) {
+        setState(() => _menuOpen = false);
+        _syncNativeGamepadConfig();
+      }
       return;
     }
     final ctrl = _controller;
@@ -1901,14 +1982,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     if (_isNativeActive) {
       final saveFile =
           await ArcadeCatalogService.instance.saveStateFile(widget.game.id);
-      final f = File('${saveFile.path}.native');
+      final f = File(_nativeSlotPath(saveFile.path));
       if (!await f.exists()) {
-        _showToast('Aún no tienes una partida guardada de este juego');
+        _showToast('No hay partida guardada en la Ranura $_saveSlot');
       } else {
         final ok = await _nativeRetro.loadState(f.path);
-        _showToast(ok ? 'Partida cargada' : 'No se pudo cargar la partida');
+        _showToast(ok
+            ? 'Partida cargada (Ranura $_saveSlot)'
+            : 'No se pudo cargar la partida');
       }
-      if (mounted) setState(() => _menuOpen = false);
+      if (mounted) {
+        setState(() => _menuOpen = false);
+        _syncNativeGamepadConfig();
+      }
       return;
     }
     final ctrl = _controller;
@@ -1981,39 +2067,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     await _applyImmersiveAndOrientation(landscape: next);
   }
 
-  void _cycleScale() {
-    HapticFeedback.selectionClick();
-    setState(() {
-      if (_controlScale < 0.95) {
-        _controlScale = 1.0;
-      } else if (_controlScale < 1.1) {
-        _controlScale = 1.16;
-      } else {
-        _controlScale = 0.86;
-      }
-    });
-    unawaited(_savePadPrefs());
-    final label = _controlScale < 0.95
-        ? 'Compacto'
-        : (_controlScale > 1.1 ? 'Grande' : 'Normal');
-    _showToast('Tamaño de controles: $label');
-  }
-
-  void _cycleOpacity() {
-    HapticFeedback.selectionClick();
-    setState(() {
-      if (_controlOpacity < 0.5) {
-        _controlOpacity = 0.72;
-      } else if (_controlOpacity < 0.8) {
-        _controlOpacity = 0.90;
-      } else {
-        _controlOpacity = 0.42;
-      }
-    });
-    unawaited(_savePadPrefs());
-    _showToast('Opacidad: ${(_controlOpacity * 100).round()}%');
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -2032,10 +2085,544 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _mpHost.removeListener(_onMultiplayerChanged);
     unawaited(_mpHost.stop());
     _mpHost.dispose();
+    _nativeRetro.setGamepadEventHandler(null);
     unawaited(_nativeRetro.stopSession());
     unawaited(_server.stop());
     unawaited(_restoreSystemUi());
     super.dispose();
+  }
+
+  void _enterControlEditor() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _menuOpen = false;
+      _showTouchControls = true;
+      _editingControls = true;
+    });
+    if (_isNativeActive && !_rollbackActive) {
+      unawaited(_nativeRetro.setPaused(true));
+    }
+    _syncNativeGamepadConfig(forceCapture: false);
+  }
+
+  void _exitControlEditor({bool save = true}) {
+    HapticFeedback.lightImpact();
+    setState(() => _editingControls = false);
+    if (save) {
+      unawaited(_savePadPrefs());
+      _showToast('Diseño de controles guardado');
+    }
+    if (_isNativeActive && !_rollbackActive && !_paused) {
+      unawaited(_nativeRetro.setPaused(false));
+    }
+    _syncNativeGamepadConfig();
+  }
+
+  Future<void> _openControlsCustomizerSheet() async {
+    HapticFeedback.selectionClick();
+    final accent = AppColors.accentFor(context);
+    final onAccent =
+        accent.computeLuminance() > 0.55 ? Colors.black : Colors.white;
+    setState(() => _menuOpen = false);
+    _syncNativeGamepadConfig(forceCapture: false);
+    if (_isNativeActive && !_rollbackActive) {
+      unawaited(_nativeRetro.setPaused(true));
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            void applyCfg(ArcadeControlConfig next) {
+              _updateControlConfig(next, persist: true);
+              setSheetState(() {});
+            }
+
+            Widget presetChip(String label, ArcadeControlConfig preset, bool active) {
+              return GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  applyCfg(
+                    preset.copyWith(
+                      showTurboButton: _ctrlCfg.showTurboButton,
+                      showMacroAB: _ctrlCfg.showMacroAB,
+                      swapAB: _ctrlCfg.swapAB,
+                      aspectMode: _ctrlCfg.aspectMode,
+                      hapticLevel: _ctrlCfg.hapticLevel,
+                    ),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: active
+                        ? accent.withValues(alpha: 0.24)
+                        : Colors.white.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: active ? accent : Colors.white.withValues(alpha: 0.14),
+                    ),
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: active ? Colors.white : const Color(0xFFD0D5E0),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            Widget sliderRow({
+              required String title,
+              required String valueText,
+              required double value,
+              required double min,
+              required double max,
+              required ValueChanged<double> onChanged,
+            }) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        valueText,
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(ctx).copyWith(
+                      activeTrackColor: accent,
+                      inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
+                      thumbColor: Colors.white,
+                      overlayColor: accent.withValues(alpha: 0.18),
+                      trackHeight: 3.5,
+                    ),
+                    child: Slider(
+                      value: value.clamp(min, max),
+                      min: min,
+                      max: max,
+                      onChanged: onChanged,
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            Widget toggleRow({
+              required IconData icon,
+              required String title,
+              required String subtitle,
+              required bool value,
+              required ValueChanged<bool> onChanged,
+            }) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 18, color: accent),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            subtitle,
+                            style: const TextStyle(
+                              color: Color(0xFF8F96A3),
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: value,
+                      activeThumbColor: onAccent,
+                      activeTrackColor: accent,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        onChanged(v);
+                      },
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final maxH = MediaQuery.sizeOf(ctx).height * 0.84;
+            return Container(
+              constraints: BoxConstraints(maxHeight: maxH),
+              decoration: BoxDecoration(
+                color: const Color(0xF511131B),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.24),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 12, 12, 8),
+                      child: Row(
+                        children: [
+                          Icon(Icons.tune_rounded, color: accent, size: 20),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              'Personalizar controles y pantalla',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              applyCfg(const ArcadeControlConfig());
+                              _showToast('Controles restablecidos');
+                            },
+                            child: const Text(
+                              'Restablecer',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Botón principal: Editor visual arrastrable
+                            if (_landscape)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: accent,
+                                      foregroundColor: onAccent,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 11,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                    onPressed: () {
+                                      Navigator.of(sheetCtx).pop();
+                                      _enterControlEditor();
+                                    },
+                                    icon: const Icon(
+                                      Icons.open_with_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text(
+                                      'Mover botones libremente en pantalla',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+
+                            // Presets rápidos
+                            const Text(
+                              'Diseños rápidos',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                presetChip(
+                                  'Estándar',
+                                  ArcadeControlConfig.standard,
+                                  !_ctrlCfg.leftHanded &&
+                                      (_ctrlCfg.padScale - 1.0).abs() < 0.05 &&
+                                      !_ctrlCfg.hasCustomOffsets,
+                                ),
+                                presetChip(
+                                  'Compacto',
+                                  ArcadeControlConfig.compact,
+                                  (_ctrlCfg.padScale - 0.85).abs() < 0.05,
+                                ),
+                                presetChip(
+                                  'Dedos grandes',
+                                  ArcadeControlConfig.large,
+                                  (_ctrlCfg.padScale - 1.22).abs() < 0.05,
+                                ),
+                                presetChip(
+                                  'Modo Zurdo',
+                                  ArcadeControlConfig.leftHandedPreset,
+                                  _ctrlCfg.leftHanded,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+
+                            // Sliders continuos
+                            sliderRow(
+                              title: 'Tamaño D-Pad / Stick',
+                              valueText: '${(_ctrlCfg.padScale * 100).round()}%',
+                              value: _ctrlCfg.padScale,
+                              min: 0.75,
+                              max: 1.35,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(padScale: v)),
+                            ),
+                            sliderRow(
+                              title: 'Tamaño Botones A/B/X/Y',
+                              valueText: '${(_ctrlCfg.faceScale * 100).round()}%',
+                              value: _ctrlCfg.faceScale,
+                              min: 0.75,
+                              max: 1.35,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(faceScale: v)),
+                            ),
+                            sliderRow(
+                              title: 'Transparencia / Opacidad',
+                              valueText: '${(_ctrlCfg.opacity * 100).round()}%',
+                              value: _ctrlCfg.opacity,
+                              min: 0.18,
+                              max: 1.0,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(opacity: v)),
+                            ),
+                            sliderRow(
+                              title: 'Zona muerta del Stick / D-Pad',
+                              valueText: '${(_ctrlCfg.deadzone * 100).round()}%',
+                              value: _ctrlCfg.deadzone,
+                              min: 0.08,
+                              max: 0.35,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(deadzone: v)),
+                            ),
+                            const SizedBox(height: 8),
+
+                            // Vibración graduada
+                            const Text(
+                              'Intensidad de vibración',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                for (final entry in const [
+                                  (0, 'Apagada'),
+                                  (1, 'Suave'),
+                                  (2, 'Fuerte'),
+                                ])
+                                  ChoiceChip(
+                                    label: Text(entry.$2),
+                                    selected: _ctrlCfg.hapticLevel == entry.$1,
+                                    selectedColor: accent.withValues(alpha: 0.28),
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.06),
+                                    labelStyle: TextStyle(
+                                      color: _ctrlCfg.hapticLevel == entry.$1
+                                          ? Colors.white
+                                          : const Color(0xFFCBD5E1),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    onSelected: (_) {
+                                      HapticFeedback.selectionClick();
+                                      applyCfg(_ctrlCfg.copyWith(
+                                          hapticLevel: entry.$1));
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+
+                            // Relación de pantalla
+                            const Text(
+                              'Relación de pantalla',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                for (final entry in const [
+                                  ('original', 'Original (4:3)'),
+                                  ('wide', 'Ancha (16:9)'),
+                                  ('stretch', 'Pantalla completa'),
+                                ])
+                                  ChoiceChip(
+                                    label: Text(entry.$2),
+                                    selected: _ctrlCfg.aspectMode == entry.$1,
+                                    selectedColor: accent.withValues(alpha: 0.28),
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.06),
+                                    labelStyle: TextStyle(
+                                      color: _ctrlCfg.aspectMode == entry.$1
+                                          ? Colors.white
+                                          : const Color(0xFFCBD5E1),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    onSelected: (_) {
+                                      HapticFeedback.selectionClick();
+                                      applyCfg(_ctrlCfg.copyWith(
+                                          aspectMode: entry.$1));
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Switches avanzados
+                            toggleRow(
+                              icon: Icons.bolt_rounded,
+                              title: 'Botón TURBO (Disparo rápido)',
+                              subtitle:
+                                  'Mantén pulsado para disparar automáticamente a 15 Hz',
+                              value: _ctrlCfg.showTurboButton,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(showTurboButton: v)),
+                            ),
+                            toggleRow(
+                              icon: Icons.layers_rounded,
+                              title: 'Botón combo A+B',
+                              subtitle:
+                                  'Presiona A y B al mismo tiempo con un solo dedo',
+                              value: _ctrlCfg.showMacroAB,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(showMacroAB: v)),
+                            ),
+                            toggleRow(
+                              icon: Icons.swap_horiz_rounded,
+                              title: 'Modo Zurdo',
+                              subtitle:
+                                  'Coloca el D-Pad/Stick a la derecha y botones a la izquierda',
+                              value: _ctrlCfg.leftHanded,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(leftHanded: v)),
+                            ),
+                            toggleRow(
+                              icon: Icons.sports_esports_rounded,
+                              title: 'Invertir botones A ↔ B / X ↔ Y',
+                              subtitle:
+                                  'Aplica al mando táctil y a controles Bluetooth/USB (Xbox/PS)',
+                              value: _ctrlCfg.swapAB,
+                              onChanged: (v) =>
+                                  applyCfg(_ctrlCfg.copyWith(swapAB: v)),
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.04),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                ),
+                              ),
+                              child: const Row(
+                                children: [
+                                  Icon(
+                                    Icons.tv_rounded,
+                                    size: 16,
+                                    color: Color(0xFF38BDF8),
+                                  ),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Mandos Bluetooth/USB y Android TV activos (hasta 4 jugadores). Pulsa SELECT + START o botón Menú para abrir este menú.',
+                                      style: TextStyle(
+                                        color: Color(0xFF94A3B8),
+                                        fontSize: 11,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (!mounted) return;
+    if (!_editingControls) {
+      if (_isNativeActive && !_rollbackActive && !_paused) {
+        unawaited(_nativeRetro.setPaused(false));
+      }
+      _syncNativeGamepadConfig();
+    }
   }
 
   Widget _buildGameCanvas(Color accent, ArcadeConsole console) {
@@ -2066,65 +2653,71 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     }
     if (_nativeSession != null) {
       final isTouchConsole = widget.game.consoleId == 'nds';
+      final Widget textureBody = LayoutBuilder(
+        builder: (context, constraints) {
+          Widget view = RepaintBoundary(
+            child: Texture(
+              textureId: _nativeSession!.textureId,
+              filterQuality: FilterQuality.none,
+            ),
+          );
+          if (isTouchConsole) {
+            view = Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (ev) {
+                final w = constraints.maxWidth;
+                final h = constraints.maxHeight;
+                if (w > 0 && h > 0) {
+                  _nativeRetro.setPointer(
+                    ev.localPosition.dx / w,
+                    ev.localPosition.dy / h,
+                    pressed: true,
+                  );
+                }
+              },
+              onPointerMove: (ev) {
+                final w = constraints.maxWidth;
+                final h = constraints.maxHeight;
+                if (w > 0 && h > 0) {
+                  _nativeRetro.setPointer(
+                    ev.localPosition.dx / w,
+                    ev.localPosition.dy / h,
+                    pressed: true,
+                  );
+                }
+              },
+              onPointerUp: (ev) {
+                final w = constraints.maxWidth;
+                final h = constraints.maxHeight;
+                if (w > 0 && h > 0) {
+                  _nativeRetro.setPointer(
+                    ev.localPosition.dx / w,
+                    ev.localPosition.dy / h,
+                    pressed: false,
+                  );
+                }
+              },
+              onPointerCancel: (_) {
+                _nativeRetro.setPointer(0.5, 0.5, pressed: false);
+              },
+              child: view,
+            );
+          }
+          return view;
+        },
+      );
+      final aspect = _ctrlCfg.aspectMode;
+      final Widget framed = aspect == 'stretch'
+          ? SizedBox.expand(child: textureBody)
+          : AspectRatio(
+              aspectRatio:
+                  aspect == 'wide' ? (16.0 / 9.0) : _nativeSession!.aspectRatio,
+              child: textureBody,
+            );
       return Container(
         color: Colors.black,
         alignment: Alignment.center,
-        child: AspectRatio(
-          aspectRatio: _nativeSession!.aspectRatio,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              Widget view = RepaintBoundary(
-                child: Texture(
-                  textureId: _nativeSession!.textureId,
-                  filterQuality: FilterQuality.none,
-                ),
-              );
-              if (isTouchConsole) {
-                view = Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: (ev) {
-                    final w = constraints.maxWidth;
-                    final h = constraints.maxHeight;
-                    if (w > 0 && h > 0) {
-                      _nativeRetro.setPointer(
-                        ev.localPosition.dx / w,
-                        ev.localPosition.dy / h,
-                        pressed: true,
-                      );
-                    }
-                  },
-                  onPointerMove: (ev) {
-                    final w = constraints.maxWidth;
-                    final h = constraints.maxHeight;
-                    if (w > 0 && h > 0) {
-                      _nativeRetro.setPointer(
-                        ev.localPosition.dx / w,
-                        ev.localPosition.dy / h,
-                        pressed: true,
-                      );
-                    }
-                  },
-                  onPointerUp: (ev) {
-                    final w = constraints.maxWidth;
-                    final h = constraints.maxHeight;
-                    if (w > 0 && h > 0) {
-                      _nativeRetro.setPointer(
-                        ev.localPosition.dx / w,
-                        ev.localPosition.dy / h,
-                        pressed: false,
-                      );
-                    }
-                  },
-                  onPointerCancel: (_) {
-                    _nativeRetro.setPointer(0.5, 0.5, pressed: false);
-                  },
-                  child: view,
-                );
-              }
-              return view;
-            },
-          ),
-        ),
+        child: framed,
       );
     }
     if (_controller != null) {
@@ -2214,6 +2807,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                         controlScale: _controlScale,
                         opacity: _controlOpacity,
                         hapticsEnabled: _hapticsEnabled,
+                        config: _ctrlCfg,
                         onInputBatch: _sendInputBatch,
                       ),
                     ),
@@ -2230,18 +2824,92 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       controlScale: _controlScale,
                       opacity: _controlOpacity,
                       hapticsEnabled: _hapticsEnabled,
+                      config: _ctrlCfg,
+                      editMode: _editingControls,
+                      onEditConfigChanged: (next) =>
+                          _updateControlConfig(next, persist: false),
                       onInputBatch: _sendInputBatch,
                     ),
                   ),
 
+                // ── Barra flotante del Editor Visual de Controles ─────────────
+                if (_editingControls)
+                  Positioned(
+                    top: 10,
+                    left: 0,
+                    right: 0,
+                    child: SafeArea(
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xEB10121A),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.open_with_rounded,
+                                  size: 16, color: accent),
+                              const SizedBox(width: 8),
+                              const Text(
+                                'Arrastra los controles',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  foregroundColor: const Color(0xFFCBD5E1),
+                                ),
+                                onPressed: () => _updateControlConfig(
+                                  _ctrlCfg.resetOffsets(),
+                                  persist: false,
+                                ),
+                                child: const Text('Restablecer'),
+                              ),
+                              const SizedBox(width: 4),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  backgroundColor: accent,
+                                  foregroundColor:
+                                      accent.computeLuminance() > 0.55
+                                          ? Colors.black
+                                          : Colors.white,
+                                ),
+                                onPressed: () => _exitControlEditor(save: true),
+                                child: const Text('Guardar'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
             // ── Botón discreto HUD superior ───────────────────────────────
+            if (!_editingControls)
             Positioned(
               top: 8,
               left: 12,
               child: SafeArea(
                 child: TvFocusable(
                   borderRadius: BorderRadius.circular(20),
-                  onTap: () => setState(() => _menuOpen = !_menuOpen),
+                  onTap: () {
+                    setState(() => _menuOpen = !_menuOpen);
+                    _syncNativeGamepadConfig();
+                  },
                   child: Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -2379,6 +3047,26 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             onTap: _cyclePerfMode,
                           ),
                         _HudActionChip(
+                          icon: Icons.tune_rounded,
+                          label: 'Controles',
+                          accent: const Color(0xFF38BDF8),
+                          onTap: _openControlsCustomizerSheet,
+                        ),
+                        if (_landscape)
+                          _HudActionChip(
+                            icon: Icons.open_with_rounded,
+                            label: 'Mover botones',
+                            accent: accent,
+                            onTap: _enterControlEditor,
+                          ),
+                        if (_isNativeActive)
+                          _HudActionChip(
+                            icon: Icons.bookmark_rounded,
+                            label: 'Ranura $_saveSlot',
+                            accent: accent,
+                            onTap: _cycleSaveSlot,
+                          ),
+                        _HudActionChip(
                           icon: Icons.save_rounded,
                           label: 'Guardar',
                           accent: accent,
@@ -2403,27 +3091,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             _showToast(_useAnalogStick
                                 ? 'Joystick analógico activado'
                                 : 'D-Pad Pro 8 direcciones activado');
-                          },
-                        ),
-                        _HudActionChip(
-                          icon: Icons.photo_size_select_large_rounded,
-                          label: 'Tamaño',
-                          accent: accent,
-                          onTap: _cycleScale,
-                        ),
-                        _HudActionChip(
-                          icon: Icons.opacity_rounded,
-                          label: 'Opacidad',
-                          accent: accent,
-                          onTap: _cycleOpacity,
-                        ),
-                        _HudActionChip(
-                          icon: Icons.vibration_rounded,
-                          label: _hapticsEnabled ? 'Vibración: Sí' : 'Vibración: No',
-                          accent: accent,
-                          onTap: () {
-                            setState(() => _hapticsEnabled = !_hapticsEnabled);
-                            unawaited(_savePadPrefs());
                           },
                         ),
                         _HudActionChip(

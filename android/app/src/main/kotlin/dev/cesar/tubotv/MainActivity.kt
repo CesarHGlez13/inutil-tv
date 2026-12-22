@@ -31,6 +31,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.util.Rational
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -53,6 +55,7 @@ class MainActivity : FlutterActivity() {
     private var deviceChannel: MethodChannel? = null
     private var networkChannel: MethodChannel? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var retroPlugin: InutixRetroPlugin? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingNetworkDispatch: Runnable? = null
     private var lastEmittedTransport: String = ""
@@ -72,6 +75,20 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (retroPlugin?.handleHardwareKeyEvent(event) == true) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (retroPlugin?.handleGenericMotionEvent(event) == true) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -101,7 +118,7 @@ class MainActivity : FlutterActivity() {
             { this },
         )
 
-        InutixRetroPlugin.register(
+        retroPlugin = InutixRetroPlugin.register(
             flutterEngine.dartExecutor.binaryMessenger,
             applicationContext,
             flutterEngine.renderer,

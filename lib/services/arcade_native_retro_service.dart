@@ -455,6 +455,43 @@ class ArcadeNativeRetroService {
     }
   }
 
+  /// Configura el puente nativo de mandos físicos Bluetooth/USB y control TV.
+  Future<void> setGamepadConfig({
+    bool? swapAB,
+    double? deadzone,
+    bool? captureInput,
+  }) async {
+    if (!_isAndroid) return;
+    final args = <String, dynamic>{};
+    if (swapAB != null) args['swapAB'] = swapAB;
+    if (deadzone != null) args['deadzone'] = deadzone;
+    if (captureInput != null) args['captureInput'] = captureInput;
+    if (args.isEmpty) return;
+    try {
+      await _ch.invokeMethod<bool>('setGamepadConfig', args);
+    } catch (_) {}
+  }
+
+  /// Escucha eventos de mandos físicos (`connected`, `menu_toggle`) enviados por
+  /// `InutixRetroPlugin` desde `MainActivity`.
+  void setGamepadEventHandler(void Function(String type, int count)? handler) {
+    if (!_isAndroid) return;
+    if (handler == null) {
+      _ch.setMethodCallHandler(null);
+      return;
+    }
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'onGamepadEvent') {
+        final args = call.arguments;
+        if (args is Map) {
+          final type = (args['type'] ?? '').toString();
+          final count = (args['count'] as num?)?.toInt() ?? 0;
+          handler(type, count);
+        }
+      }
+    });
+  }
+
   Future<void> feedRollbackPacket(Uint8List packet) async {
     if (!_isAndroid || packet.isEmpty) return;
     try {

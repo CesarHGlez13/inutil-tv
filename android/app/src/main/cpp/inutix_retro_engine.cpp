@@ -253,6 +253,11 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
             if (data) *static_cast<const char**>(data) = gEngine.saveDir.c_str();
             return true;
         }
+        case RETRO_ENVIRONMENT_GET_LANGUAGE: {
+            // 3 = RETRO_LANGUAGE_SPANISH: fuerza idioma Español en ROMs multi-idioma (NDS/GBA/PSP/PS1)
+            if (data) *static_cast<unsigned*>(data) = 3u;
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto* var = static_cast<struct retro_variable*>(data);
             if (var && var->key) {
@@ -827,6 +832,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["melonds_screen_layout"] = "Top/Bottom";
     gEngine.coreVars["melonds_touch_mode"] = "Touch";
     gEngine.coreVars["melonds_jit_enable"] = "enabled";
+    gEngine.coreVars["melonds_language"] = "Spanish";
+    gEngine.coreVars["melonds_boot_directly"] = "enabled";
     // 2D / Arcade
     gEngine.coreVars["snes9x_frameskip"] = "disabled";
     gEngine.coreVars["mgba_frameskip"] = "0";

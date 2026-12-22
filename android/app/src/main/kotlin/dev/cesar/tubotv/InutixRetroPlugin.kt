@@ -3,6 +3,9 @@ package dev.cesar.tubotv
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import androidx.annotation.Keep
 import io.flutter.plugin.common.BinaryMessenger
@@ -13,6 +16,8 @@ import io.flutter.view.TextureRegistry
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 object InutixRetroNative {
     @Volatile
@@ -114,18 +119,201 @@ class InutixRetroPlugin(
             textureRegistry: TextureRegistry,
         ): InutixRetroPlugin {
             val plugin = InutixRetroPlugin(context, textureRegistry)
-            MethodChannel(messenger, CHANNEL).setMethodCallHandler(plugin)
+            val channel = MethodChannel(messenger, CHANNEL)
+            plugin.methodChannel = channel
+            channel.setMethodCallHandler(plugin)
             EventChannel(messenger, PACKET_EVENT_CHANNEL).setStreamHandler(plugin)
             return plugin
         }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var methodChannel: MethodChannel? = null
     @Volatile
     private var packetSink: EventChannel.EventSink? = null
     private var surfaceEntry: TextureRegistry.SurfaceTextureEntry? = null
     private var activeSurface: Surface? = null
     private var lastConsoleId: String = "snes"
+
+    // ── Soporte nativo multi-mando Bluetooth/USB (1–4J) + Control Remoto Android TV ──
+    @Volatile
+    private var sessionActive: Boolean = false
+    @Volatile
+    private var captureHardwareInput: Boolean = true
+    @Volatile
+    private var swapAB: Boolean = false
+    @Volatile
+    private var analogDeadzone: Float = 0.16f
+    private val touchMasks = IntArray(4)
+    private val hwKeyMasks = IntArray(4)
+    private val hwHatMasks = IntArray(4)
+    private val hwTriggerMasks = IntArray(4)
+    private val deviceToSlot = linkedMapOf<Int, Int>()
+    private var announcedGamepadConnected: Boolean = false
+
+    private fun pushMergedMask(slot: Int) {
+        if (slot !in 0..3) return
+        val combined = touchMasks[slot] or hwKeyMasks[slot] or hwHatMasks[slot] or hwTriggerMasks[slot]
+        if (InutixRetroNative.ensureLoaded()) {
+            InutixRetroNative.nativeSetInputMask(slot, combined)
+        }
+    }
+
+    private fun slotForDevice(deviceId: Int, isGamepad: Boolean): Int {
+        if (!isGamepad) return 0
+        deviceToSlot[deviceId]?.let { return it }
+        val next = deviceToSlot.size.coerceAtMost(3)
+        deviceToSlot[deviceId] = next
+        if (!announcedGamepadConnected) {
+            announcedGamepadConnected = true
+            emitGamepadEvent("connected", deviceToSlot.size)
+        }
+        return next
+    }
+
+    private fun emitGamepadEvent(type: String, count: Int = deviceToSlot.size) {
+        mainHandler.post {
+            try {
+                methodChannel?.invokeMethod(
+                    "onGamepadEvent",
+                    mapOf("type" to type, "count" to count),
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun isGamepadSource(source: Int): Boolean {
+        return (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+    }
+
+    private fun keyCodeToRetroBit(keyCode: Int, isGamepad: Boolean): Int? {
+        // Libretro bits: 0=B, 1=Y, 2=SELECT, 3=START, 4=UP, 5=DOWN, 6=LEFT, 7=RIGHT,
+        // 8=A, 9=X, 10=L, 11=R, 12=L2, 13=R2, 14=L3, 15=R3
+        val bitA = if (swapAB) 0 else 8
+        val bitB = if (swapAB) 8 else 0
+        val bitX = if (swapAB) 1 else 9
+        val bitY = if (swapAB) 9 else 1
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> 4
+            KeyEvent.KEYCODE_DPAD_DOWN -> 5
+            KeyEvent.KEYCODE_DPAD_LEFT -> 6
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 7
+            KeyEvent.KEYCODE_BUTTON_A -> bitB // Xbox A (abajo) = B en SNES/NES/GBA por defecto
+            KeyEvent.KEYCODE_BUTTON_B -> bitA // Xbox B (derecha) = A en SNES/NES/GBA por defecto
+            KeyEvent.KEYCODE_BUTTON_X -> bitY
+            KeyEvent.KEYCODE_BUTTON_Y -> bitX
+            KeyEvent.KEYCODE_BUTTON_L1 -> 10
+            KeyEvent.KEYCODE_BUTTON_R1 -> 11
+            KeyEvent.KEYCODE_BUTTON_L2 -> 12
+            KeyEvent.KEYCODE_BUTTON_R2 -> 13
+            KeyEvent.KEYCODE_BUTTON_THUMBL -> 14
+            KeyEvent.KEYCODE_BUTTON_THUMBR -> 15
+            KeyEvent.KEYCODE_BUTTON_SELECT -> 2
+            KeyEvent.KEYCODE_BUTTON_START -> 3
+            // Control remoto Android TV (cuando no es gamepad dedicado)
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (!isGamepad) 8 else null
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> 3
+            else -> null
+        }
+    }
+
+    fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+        if (!sessionActive || !captureHardwareInput) return false
+        val keyCode = event.keyCode
+        // No robar volumen ni encendido ni Back del sistema
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
+            keyCode == KeyEvent.KEYCODE_POWER ||
+            keyCode == KeyEvent.KEYCODE_HOME
+        ) {
+            return false
+        }
+        val isGamepad = isGamepadSource(event.source)
+        // Botón Menú / Guía abre/cierra el menú HUD del emulador en TV y móvil
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE || keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                emitGamepadEvent("menu_toggle")
+            }
+            return true
+        }
+        val bit = keyCodeToRetroBit(keyCode, isGamepad) ?: return false
+        val slot = slotForDevice(event.deviceId, isGamepad)
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val prev = hwKeyMasks[slot]
+        val next = if (down) (prev or (1 shl bit)) else (prev and (1 shl bit).inv())
+        if (next != prev) {
+            hwKeyMasks[slot] = next
+            pushMergedMask(slot)
+            // Atajo universal de mando físico: SELECT + START simultáneos abre el menú HUD
+            if (down && (next and ((1 shl 2) or (1 shl 3))) == ((1 shl 2) or (1 shl 3))) {
+                hwKeyMasks[slot] = next and ((1 shl 2) or (1 shl 3)).inv()
+                pushMergedMask(slot)
+                emitGamepadEvent("menu_toggle")
+            }
+        }
+        return true
+    }
+
+    fun handleGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!sessionActive || !captureHardwareInput) return false
+        if (!isGamepadSource(event.source)) return false
+        if (event.action != MotionEvent.ACTION_MOVE) return false
+        val slot = slotForDevice(event.deviceId, true)
+        val dz = analogDeadzone.coerceIn(0.05f, 0.45f)
+
+        fun cleanAxis(v: Float): Float = if (abs(v) < dz) 0f else v.coerceIn(-1f, 1f)
+
+        val lx = cleanAxis(event.getAxisValue(MotionEvent.AXIS_X))
+        val ly = cleanAxis(event.getAxisValue(MotionEvent.AXIS_Y))
+        val rx = cleanAxis(event.getAxisValue(MotionEvent.AXIS_Z))
+        val ry = cleanAxis(event.getAxisValue(MotionEvent.AXIS_RZ))
+
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        var hatMask = 0
+        if (hatX < -0.5f) hatMask = hatMask or (1 shl 6)
+        if (hatX > 0.5f) hatMask = hatMask or (1 shl 7)
+        if (hatY < -0.5f) hatMask = hatMask or (1 shl 4)
+        if (hatY > 0.5f) hatMask = hatMask or (1 shl 5)
+        // En consolas 2D (sin stick analógico nativo), el stick izquierdo también mueve el D-Pad
+        if (lastConsoleId !in setOf("n64", "ps1", "psp")) {
+            if (lx < -0.45f) hatMask = hatMask or (1 shl 6)
+            if (lx > 0.45f) hatMask = hatMask or (1 shl 7)
+            if (ly < -0.45f) hatMask = hatMask or (1 shl 4)
+            if (ly > 0.45f) hatMask = hatMask or (1 shl 5)
+        }
+
+        val lTrig = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE),
+        )
+        val rTrig = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_GAS),
+        )
+        var trigMask = 0
+        if (lTrig > 0.35f) trigMask = trigMask or (1 shl 12)
+        if (rTrig > 0.35f) trigMask = trigMask or (1 shl 13)
+
+        if (hatMask != hwHatMasks[slot] || trigMask != hwTriggerMasks[slot]) {
+            hwHatMasks[slot] = hatMask
+            hwTriggerMasks[slot] = trigMask
+            pushMergedMask(slot)
+        }
+
+        if (InutixRetroNative.ensureLoaded()) {
+            InutixRetroNative.nativeSetAnalog(
+                slot,
+                (lx * 32767f).roundToInt(),
+                (ly * 32767f).roundToInt(),
+                (rx * 32767f).roundToInt(),
+                (ry * 32767f).roundToInt(),
+            )
+        }
+        return true
+    }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         packetSink = events
@@ -257,6 +445,14 @@ class InutixRetroPlugin(
                     result.error("boot_failed", "No se pudo arrancar el núcleo nativo $consoleId", null)
                     return
                 }
+                sessionActive = true
+                captureHardwareInput = true
+                announcedGamepadConnected = false
+                deviceToSlot.clear()
+                touchMasks.fill(0)
+                hwKeyMasks.fill(0)
+                hwHatMasks.fill(0)
+                hwTriggerMasks.fill(0)
                 val metrics = InutixRetroNative.nativeGetMetrics()
                 result.success(
                     mapOf(
@@ -269,6 +465,13 @@ class InutixRetroPlugin(
                 )
             }
             "stopSession" -> {
+                sessionActive = false
+                captureHardwareInput = false
+                deviceToSlot.clear()
+                touchMasks.fill(0)
+                hwKeyMasks.fill(0)
+                hwHatMasks.fill(0)
+                hwTriggerMasks.fill(0)
                 if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeStop()
                 }
@@ -278,8 +481,25 @@ class InutixRetroPlugin(
             "setInputMask" -> {
                 val slot = call.argument<Int>("slot") ?: 0
                 val mask = call.argument<Int>("mask") ?: 0
-                if (InutixRetroNative.ensureLoaded()) {
+                if (slot in 0..3) {
+                    touchMasks[slot] = mask
+                    pushMergedMask(slot)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetInputMask(slot, mask)
+                }
+                result.success(true)
+            }
+            "setGamepadConfig" -> {
+                call.argument<Boolean>("swapAB")?.let { swapAB = it }
+                call.argument<Double>("deadzone")?.let { analogDeadzone = it.toFloat().coerceIn(0.05f, 0.45f) }
+                call.argument<Boolean>("captureInput")?.let {
+                    captureHardwareInput = it
+                    if (!it) {
+                        hwKeyMasks.fill(0)
+                        hwHatMasks.fill(0)
+                        hwTriggerMasks.fill(0)
+                        for (s in 0..3) pushMergedMask(s)
+                    }
                 }
                 result.success(true)
             }
