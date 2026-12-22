@@ -44,8 +44,3 @@ flutter:
     - assets/ai_microdramas.json
     - assets/ai_huangguo.json
     - assets/arcade_boxarts_index.json.gz
-    - assets/emulatorjs/
-    - assets/emulatorjs/localization/
-    - assets/emulatorjs/compression/
-    - assets/emulatorjs/cores/
-    - assets/emulatorjs/cores/reports/

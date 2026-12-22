@@ -158,11 +158,16 @@ void main() {
         expect(playRes.body, contains('.ejs_virtualGamepad_parent'));
         expect(playRes.body, contains('gamepadconnected'));
 
-        // 1b) /ejs/ sirve assets locales reales (GET + HEAD), rechaza traversal y devuelve 404 limpio
-        server.assetLoaderOverride = (assetKey) async {
-          final f = File(assetKey);
-          return await f.exists() ? await f.readAsBytes() : null;
+        // 1b) /ejs/ sirve assets locales (GET + HEAD), rechaza traversal y devuelve 404 limpio
+        final mockAssets = <String, Uint8List>{
+          'assets/emulatorjs/loader.js': Uint8List.fromList(
+            List<int>.filled(2048, 65),
+          ),
+          'assets/emulatorjs/cores/snes9x-legacy-wasm.data': Uint8List.fromList(
+            List<int>.filled(512, 7),
+          ),
         };
+        server.assetLoaderOverride = (assetKey) async => mockAssets[assetKey];
         final loaderRes = await http.get(playUri.replace(path: '/ejs/loader.js'));
         expect(loaderRes.statusCode, 200);
         expect(loaderRes.headers['content-type'], contains('javascript'));
@@ -173,7 +178,7 @@ void main() {
         expect(headRes.statusCode, 200);
         expect(headRes.bodyBytes, isEmpty);
 
-        // Respaldo inteligente WebGL2 -> legacy si EmulatorJS pide snes9x-wasm.data
+        // Respaldo inteligente WebGL2 -> legacy si el cliente pide snes9x-wasm.data
         final fallbackRes = await http.head(
             playUri.replace(path: '/ejs/cores/snes9x-wasm.data'));
         expect(fallbackRes.statusCode, 200);
@@ -212,31 +217,10 @@ void main() {
     });
 
     test(
-        'todas las 8 consolas (incl. PS1) tienen núcleo WASM, reporte JSON y base EmulatorJS empaquetados offline',
+        'todas las 11 consolas (hasta PSP, Maquinitas y NDS) tienen núcleo nativo C++ ARM64 empaquetado offline y cero WASM obsoleto',
         () {
-      const coreFileByEjsCore = {
-        'snes': 'snes9x',
-        'psx': 'pcsx_rearmed',
-        'gba': 'mgba',
-        'n64': 'mupen64plus_next',
-        'nes': 'fceumm',
-        'segaMD': 'genesis_plus_gx',
-        'gb': 'gambatte',
-      };
-
-      for (final baseFile in [
-        'assets/emulatorjs/loader.js',
-        'assets/emulatorjs/emulator.min.js',
-        'assets/emulatorjs/emulator.min.css',
-        'assets/emulatorjs/version.json',
-        'assets/emulatorjs/localization/es-ES.json',
-        'assets/emulatorjs/compression/extractzip.js',
-        'assets/emulatorjs/compression/extract7z.js',
-      ]) {
-        expect(File(baseFile).existsSync(), isTrue, reason: 'Falta $baseFile');
-        expect(File(baseFile).lengthSync(), greaterThan(0),
-            reason: 'Vacío: $baseFile');
-      }
+      expect(Directory('assets/emulatorjs').existsSync(), isFalse,
+          reason: 'Los núcleos WASM obsoletos ya fueron eliminados del APK');
 
       const nativeCoreByConsole = {
         'psp': 'libretro_ppsspp.so',
@@ -260,24 +244,8 @@ void main() {
             File('android/app/src/main/jniLibs/arm64-v8a/$nativeSo');
         expect(arm64File.existsSync(), isTrue,
             reason: 'Falta núcleo nativo ARM64 ${arm64File.path}');
-        final coreName = coreFileByEjsCore[console.ejsCore];
-        if (coreName != null) {
-          final legacyWasm =
-              File('assets/emulatorjs/cores/$coreName-legacy-wasm.data');
-          final report = File('assets/emulatorjs/cores/reports/$coreName.json');
-          expect(legacyWasm.existsSync(), isTrue,
-              reason: 'Falta núcleo legacy ${legacyWasm.path} para ${console.id}');
-          expect(legacyWasm.lengthSync(), greaterThan(100000));
-          expect(report.existsSync(), isTrue,
-              reason: 'Falta reporte ${report.path} para ${console.id}');
-        }
-      }
-
-      // N64 y PS1 (defaultWebGL2: true) incluyen también variante WebGL2 dedicada
-      for (final webgl2Core in ['mupen64plus_next', 'pcsx_rearmed']) {
-        final f = File('assets/emulatorjs/cores/$webgl2Core-wasm.data');
-        expect(f.existsSync(), isTrue, reason: 'Falta ${f.path}');
-        expect(f.lengthSync(), greaterThan(100000));
+        expect(arm64File.lengthSync(), greaterThan(500000),
+            reason: 'Núcleo nativo demasiado pequeño: ${arm64File.path}');
       }
     });
 

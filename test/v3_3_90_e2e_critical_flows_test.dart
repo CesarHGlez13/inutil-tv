@@ -72,19 +72,23 @@ void main() {
       final game = ArcadeCatalogService.featuredClassics.first;
       final console = ArcadeCatalogService.consoleById(game.consoleId);
 
-      // Verifica núcleo WASM local empaquetado para la consola del juego seleccionado
-      const coreMap = {
-        'snes': 'snes9x',
-        'gba': 'mgba',
-        'n64': 'mupen64plus_next',
-        'nes': 'fceumm',
-        'segaMD': 'genesis_plus_gx',
-        'gb': 'gambatte',
+      // Verifica núcleo nativo C++ ARM64 empaquetado para la consola del juego seleccionado
+      const nativeCoreMap = {
+        'psp': 'libretro_ppsspp.so',
+        'arcade': 'libretro_fbalpha2012.so',
+        'ps1': 'libretro_pcsx_rearmed.so',
+        'n64': 'libretro_mupen64plus_next_gles3.so',
+        'snes': 'libretro_snes9x.so',
+        'nds': 'libretro_melonds.so',
+        'gba': 'libretro_mgba.so',
+        'md': 'libretro_genesis_plus_gx.so',
+        'nes': 'libretro_fceumm.so',
+        'gbc': 'libretro_gambatte.so',
+        'gb': 'libretro_gambatte.so',
       };
-      final coreName = coreMap[console.ejsCore]!;
+      final nativeSo = nativeCoreMap[console.id]!;
       expect(
-          File('assets/emulatorjs/cores/$coreName-legacy-wasm.data')
-              .existsSync(),
+          File('android/app/src/main/jniLibs/arm64-v8a/$nativeSo').existsSync(),
           isTrue);
 
       final dispatched = <List<List<int>>>[];

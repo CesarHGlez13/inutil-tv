@@ -268,6 +268,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
           }
           return;
         }
+        if (mounted) {
+          setState(() {
+            _bootError =
+                'No se pudo abrir este juego. Intenta volver a descargarlo.';
+          });
+        }
+        return;
       }
 
       final accentCss = _colorToHexCss(AppColors.accentFor(context));
