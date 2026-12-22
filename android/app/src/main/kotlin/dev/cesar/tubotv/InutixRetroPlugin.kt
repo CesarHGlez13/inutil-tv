@@ -82,7 +82,7 @@ class InutixRetroPlugin(
             "ps1" to "libretro_pcsx_rearmed.so",
             "arcade" to "libretro_fbalpha2012.so",
             "nds" to "libretro_melonds.so",
-            "n64" to "libretro_mupen64plus_next_gles3.so",
+            "n64" to "libretro_parallel_n64.so",
             "psp" to "libretro_ppsspp.so",
         )
 

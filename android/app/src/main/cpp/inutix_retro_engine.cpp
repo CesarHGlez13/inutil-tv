@@ -607,12 +607,13 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["ppsspp_frameskip"] = "1";
     gEngine.coreVars["ppsspp_fast_memory"] = "enabled";
     gEngine.coreVars["ppsspp_language"] = "spanish";
-    // Nintendo 64 (Mupen64Plus-Next GLES3 — cached_interpreter evita corrupción Scudo en Android 15)
-    gEngine.coreVars["mupen64plus-cpucore"] = "cached_interpreter";
-    gEngine.coreVars["mupen64plus-43screensize"] = "640x480";
-    gEngine.coreVars["mupen64plus-BilinearMode"] = "standard";
-    gEngine.coreVars["mupen64plus-EnableFBEmulation"] = "False";
-    gEngine.coreVars["mupen64plus-EnableShadersStorage"] = "False";
+    // Nintendo 64 (ParaLLEl N64 — estable en Android 11–16 con OpenGL ES)
+    gEngine.coreVars["parallel-n64-cpucore"] = "dynamic_recompiler";
+    gEngine.coreVars["parallel-n64-gfxplugin"] = "gln64";
+    gEngine.coreVars["parallel-n64-rspplugin"] = "hle";
+    gEngine.coreVars["parallel-n64-screensize"] = "640x480";
+    gEngine.coreVars["parallel-n64-filtering"] = "automatic";
+    gEngine.coreVars["parallel-n64-framerate"] = "original";
     // Nintendo DS (melonDS)
     gEngine.coreVars["melonds_screen_layout"] = "Top/Bottom";
     gEngine.coreVars["melonds_touch_mode"] = "Touch";

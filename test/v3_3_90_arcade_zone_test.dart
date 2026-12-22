@@ -226,7 +226,7 @@ void main() {
         'psp': 'libretro_ppsspp.so',
         'arcade': 'libretro_fbalpha2012.so',
         'ps1': 'libretro_pcsx_rearmed.so',
-        'n64': 'libretro_mupen64plus_next_gles3.so',
+        'n64': 'libretro_parallel_n64.so',
         'snes': 'libretro_snes9x.so',
         'nds': 'libretro_melonds.so',
         'gba': 'libretro_mgba.so',

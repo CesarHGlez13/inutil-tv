@@ -19,7 +19,7 @@ CORES=(
   pcsx_rearmed
   fbalpha2012
   melonds
-  mupen64plus_next_gles3
+  parallel_n64
   ppsspp
 )
 
