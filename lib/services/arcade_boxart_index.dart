@@ -19,7 +19,7 @@ class ArcadeBoxartIndex extends ChangeNotifier {
   ArcadeBoxartIndex._();
   static final ArcadeBoxartIndex instance = ArcadeBoxartIndex._();
 
-  static const String assetPath = 'assets/arcade_boxarts_index.json.gz';
+  static const String assetPath = 'assets/arcade_boxarts_index.bin';
 
   bool _loaded = false;
   Future<void>? _loadingFuture;
@@ -30,6 +30,7 @@ class ArcadeBoxartIndex extends ChangeNotifier {
   final Map<String, String> _arcadeRoms = {};
 
   bool get isLoaded => _loaded;
+  bool get isLoading => _loadingFuture != null;
 
   int get totalEntries =>
       _exact.values.fold<int>(0, (sum, set) => sum + set.length);

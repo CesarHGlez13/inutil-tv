@@ -7,9 +7,9 @@ import 'package:tubotv/services/arcade_catalog_service.dart';
 void main() {
   group('v3.3.90 — ArcadeBoxartIndex (38,161 carátulas oficiales Libretro)', () {
     setUpAll(() {
-      final file = File('assets/arcade_boxarts_index.json.gz');
+      final file = File('assets/arcade_boxarts_index.bin');
       expect(file.existsSync(), isTrue,
-          reason: 'Debe existir assets/arcade_boxarts_index.json.gz');
+          reason: 'Debe existir assets/arcade_boxarts_index.bin');
       ArcadeBoxartIndex.instance.loadFromGzipBytesForTest(
         file.readAsBytesSync(),
       );

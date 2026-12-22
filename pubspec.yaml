@@ -43,4 +43,4 @@ flutter:
     - assets/ai_series_curated.json
     - assets/ai_microdramas.json
     - assets/ai_huangguo.json
-    - assets/arcade_boxarts_index.json.gz
+    - assets/arcade_boxarts_index.bin

@@ -1283,6 +1283,58 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                                   }
                                 },
                               ),
+                              ActionChip(
+                                avatar: Icon(
+                                  isOnline
+                                      ? Icons.wifi_rounded
+                                      : Icons.public_rounded,
+                                  size: 15,
+                                  color: const Color(0xFF38BDF8),
+                                ),
+                                label: Text(
+                                  isOnline ? 'Usar Wi-Fi local' : 'Usar En línea',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.07),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                                onPressed: () async {
+                                  HapticFeedback.selectionClick();
+                                  await _mpHost.stop();
+                                  await launchUnified(forceLan: isOnline);
+                                },
+                              ),
+                              if (_isNativeActive && _rollbackActive)
+                                ActionChip(
+                                  avatar: const Icon(
+                                    Icons.sync_rounded,
+                                    size: 15,
+                                    color: Color(0xFF34D399),
+                                  ),
+                                  label: const Text(
+                                    'Sincronizar',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  backgroundColor:
+                                      Colors.white.withValues(alpha: 0.07),
+                                  side: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                  ),
+                                  onPressed: () async {
+                                    HapticFeedback.selectionClick();
+                                    await _triggerManualResync();
+                                  },
+                                ),
                             ],
                           ),
                           const SizedBox(height: 8),

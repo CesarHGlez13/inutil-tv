@@ -73,10 +73,12 @@ class ArcadeBoxartCanvas extends StatelessWidget {
     final idx = ArcadeBoxartIndex.instance;
     // Espera ~20 ms a que el índice local comprimido cargue antes de disparar
     // peticiones de red con nombres sin resolver que generarían 404 innecesarios.
-    if (!idx.isLoaded) {
+    if (!idx.isLoaded && idx.isLoading) {
       return fallback;
     }
-    final boxartUrl = idx.resolveVerifiedBoxartUrl(game);
+    final boxartUrl = idx.isLoaded
+        ? idx.resolveVerifiedBoxartUrl(game)
+        : game.boxartUrl;
     final backdropUrl = boxartUrl.isNotEmpty
         ? boxartUrl.replaceFirst('/Named_Boxarts/', '/Named_Snaps/')
         : '';
