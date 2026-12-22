@@ -278,14 +278,28 @@ void main() {
       }
     });
 
-    test('ArcadeNativeRetroService declara los 6 núcleos nativos deterministas y parsea métricas GGPO', () {
+    test('ArcadeNativeRetroService declara los 10 núcleos nativos (hasta PSP/N64/NDS/Maquinitas) y parsea métricas', () {
       expect(ArcadeNativeRetroService.nativeConsoleIds, containsAll(const [
-        'snes', 'nes', 'md', 'gba', 'gbc', 'ps1',
+        'psp', 'arcade', 'ps1', 'n64', 'snes', 'nds', 'gba', 'md', 'nes', 'gbc',
       ]));
+      final kof = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.id == 'arc_kof98');
+      expect(ArcadeCatalogService.localRomFileName(kof), 'kof98.zip');
+      expect(kof.downloadUrl, contains('/Parent%20games/neogeo/kof98.zip'));
+      expect(kof.maxPlayers, 2);
+
+      final pspGame = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.consoleId == 'psp');
+      expect(pspGame.fileName.endsWith('.chd'), isTrue);
+
+      final ndsGame = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.consoleId == 'nds');
+      expect(ndsGame.fileName.endsWith('.nds'), isTrue);
+
       final m = ArcadeNativeMetrics.fromMap(const {
         'fps': 60,
-        'width': 256,
-        'height': 224,
+        'width': 480,
+        'height': 272,
         'rollbackActive': true,
         'currentFrame': 180,
         'confirmedFrame': 177,

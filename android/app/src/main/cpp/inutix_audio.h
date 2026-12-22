@@ -1,22 +1,28 @@
 #ifndef INUTIX_AUDIO_H
 #define INUTIX_AUDIO_H
 
-#include <SLES/OpenSLES.h>
-#include <SLES/OpenSLES_Android.h>
+#include <oboe/Oboe.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace inutix {
 
-/// Reproductor PCM estéreo nativo de ultra-baja latencia sobre OpenSL ES con
-/// ring-buffer SPSC lock-free (funciona en Android API 24..36 sin pausas de GC).
-class NativeAudioPlayer {
+/// Motor de audio profesional de baja latencia sobre Google Oboe 1.9.3:
+/// - Usa AAudio MMAP automático en Android 8.1+ (MediaTek / Xiaomi / Samsung)
+///   y OpenSL ES como respaldo en Android 7.
+/// - Conversión de frecuencia por hardware/Oboe (32040 Hz SNES, 32768 Hz GBA,
+///   44100 Hz PSP/PS1/Arcade, 48000 Hz N64) sin crujidos ni deriva.
+/// - Re-apertura automática ante conexión/desconexión de audífonos Bluetooth.
+class NativeAudioPlayer : public oboe::AudioStreamDataCallback,
+                          public oboe::AudioStreamErrorCallback {
 public:
     NativeAudioPlayer();
-    ~NativeAudioPlayer();
+    ~NativeAudioPlayer() override;
 
     bool start(int sampleRateHz);
     void stop();
@@ -26,20 +32,20 @@ public:
     /// Escribe `frames` fotogramas estéreo (2 * int16 por frame) desde el hilo del core.
     void writeFrames(const int16_t* stereoData, size_t frames);
 
+    oboe::DataCallbackResult onAudioReady(oboe::AudioStream* stream,
+                                          void* audioData,
+                                          int32_t numFrames) override;
+
+    void onErrorAfterClose(oboe::AudioStream* stream, oboe::Result error) override;
+
 private:
-    static void bqCallback(SLAndroidSimpleBufferQueueItf bq, void* context);
-    void fillNextBuffer();
+    bool openStreamLocked(int sampleRateHz);
 
-    static constexpr size_t kNumBuffers = 2;
-    static constexpr size_t kBufferFrames = 512; // ~10.6 ms a 48 kHz
-    static constexpr size_t kRingCapacitySamples = 32768; // potencia de 2
+    static constexpr size_t kRingCapacitySamples = 65536; // potencia de 2 (~0.7s a 44.1 kHz)
 
-    SLObjectItf engineObj_ = nullptr;
-    SLEngineItf engineItf_ = nullptr;
-    SLObjectItf outputMixObj_ = nullptr;
-    SLObjectItf playerObj_ = nullptr;
-    SLPlayItf playItf_ = nullptr;
-    SLAndroidSimpleBufferQueueItf bqItf_ = nullptr;
+    std::mutex streamMu_;
+    std::shared_ptr<oboe::AudioStream> stream_;
+    int sampleRateHz_ = 44100;
 
     std::vector<int16_t> ring_;
     std::atomic<size_t> readPos_{0};
@@ -47,9 +53,6 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> running_{false};
-
-    int16_t buffers_[kNumBuffers][kBufferFrames * 2];
-    int activeBuf_ = 0;
 };
 
 } // namespace inutix

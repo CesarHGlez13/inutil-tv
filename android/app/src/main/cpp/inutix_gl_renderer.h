@@ -1,0 +1,90 @@
+#ifndef INUTIX_GL_RENDERER_H
+#define INUTIX_GL_RENDERER_H
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <android/native_window.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "libretro.h"
+
+namespace inutix {
+
+/// Renderizador hardware unificado EGL 1.4 + OpenGL ES 3.0 (con fallback GLES 2.0):
+/// - Para núcleos 2D/PS1/Arcade/DS (software framebuffer): sube a textura GPU y
+///   dibuja un quad hardware con filtro nítido o scanlines CRT en vivo.
+/// - Para núcleos 3D hardware (PSP PPSSPP y Nintendo 64 Mupen64Plus-Next GLES3):
+///   provee contexto GLES3 real + FBO offscreen (`RETRO_ENVIRONMENT_SET_HW_RENDER`)
+///   con profundidad/stencil de 24 bits y blit directo a Flutter `SurfaceTexture`.
+class GlRenderer {
+public:
+    GlRenderer();
+    ~GlRenderer();
+
+    bool init(ANativeWindow* window, bool requestGles3);
+    void destroy();
+
+    bool isReady() const { return ready_; }
+    bool isGles3() const { return isGles3_; }
+
+    /// Configura/redimensiona el FBO offscreen para núcleos `HW_RENDER` (PSP / N64).
+    bool ensureHwFramebuffer(unsigned width, unsigned height, bool depth, bool stencil);
+    uintptr_t hwFramebufferId() const { return static_cast<uintptr_t>(hwFbo_); }
+
+    /// Activa o desactiva filtro visual CRT retro (scanlines sutiles).
+    void setCrtFilter(bool enabled) { crtFilter_ = enabled; }
+
+    /// Presenta un fotograma renderizado por GPU (`RETRO_HW_FRAME_BUFFER_VALID`).
+    void presentHwFrame(unsigned width, unsigned height, bool bottomLeftOrigin);
+
+    /// Sube y presenta un framebuffer software (`RGB565`, `XRGB8888`, `0RGB1555`).
+    void presentSoftwareFrame(const void* data,
+                              unsigned width,
+                              unsigned height,
+                              size_t pitch,
+                              enum retro_pixel_format fmt);
+
+    static retro_proc_address_t getProcAddress(const char* sym);
+
+private:
+    bool buildShaders();
+    void drawTexture(GLuint tex, unsigned texW, unsigned texH, bool flipY);
+
+    ANativeWindow* window_ = nullptr;
+    EGLDisplay display_ = EGL_NO_DISPLAY;
+    EGLConfig config_ = nullptr;
+    EGLContext context_ = EGL_NO_CONTEXT;
+    EGLSurface surface_ = EGL_NO_SURFACE;
+    bool ready_ = false;
+    bool isGles3_ = false;
+    bool crtFilter_ = false;
+
+    GLuint program_ = 0;
+    GLint locPos_ = -1;
+    GLint locUv_ = -1;
+    GLint locTex_ = -1;
+    GLint locCrt_ = -1;
+    GLint locTexSize_ = -1;
+
+    // Textura para núcleos software
+    GLuint swTex_ = 0;
+    unsigned swW_ = 0;
+    unsigned swH_ = 0;
+    std::vector<uint32_t> rgbaBuf_;
+
+    // FBO offscreen para núcleos 3D HW_RENDER (PSP / N64)
+    GLuint hwFbo_ = 0;
+    GLuint hwColorTex_ = 0;
+    GLuint hwDepthStencilRb_ = 0;
+    unsigned hwW_ = 0;
+    unsigned hwH_ = 0;
+    unsigned surfaceW_ = 0;
+    unsigned surfaceH_ = 0;
+};
+
+} // namespace inutix
+
+#endif // INUTIX_GL_RENDERER_H

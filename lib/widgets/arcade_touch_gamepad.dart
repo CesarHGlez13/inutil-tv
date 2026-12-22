@@ -184,6 +184,7 @@ class ArcadeTouchGamepad extends StatefulWidget {
           ),
         ];
       case 'ps1':
+      case 'psp':
         return const [
           ArcadeFaceButtonDef(
             label: '△',
@@ -208,6 +209,79 @@ class ArcadeTouchGamepad extends StatefulWidget {
             inputIndex: 0,
             normPos: Offset(0.50, 0.80),
             tint: Color(0xFF60A5FA),
+          ),
+        ];
+      case 'nds':
+        return const [
+          ArcadeFaceButtonDef(
+            label: 'X',
+            inputIndex: 9,
+            normPos: Offset(0.50, 0.16),
+            tint: Color(0xFF60A5FA),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'Y',
+            inputIndex: 1,
+            normPos: Offset(0.18, 0.48),
+            tint: Color(0xFF34D399),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'A',
+            inputIndex: 8,
+            normPos: Offset(0.82, 0.48),
+            tint: Color(0xFFF87171),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'B',
+            inputIndex: 0,
+            normPos: Offset(0.50, 0.80),
+            tint: Color(0xFFFBBF24),
+          ),
+        ];
+      case 'arcade':
+        // Layout 6 botones clásico de maquinitas (Neo Geo A/B/C/D + Capcom 6 botones)
+        return const [
+          ArcadeFaceButtonDef(
+            label: 'Y',
+            inputIndex: 1,
+            normPos: Offset(0.16, 0.24),
+            sizeFactor: 0.88,
+            tint: Color(0xFF60A5FA),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'X',
+            inputIndex: 9,
+            normPos: Offset(0.50, 0.18),
+            sizeFactor: 0.88,
+            tint: Color(0xFF34D399),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'L',
+            inputIndex: 10,
+            normPos: Offset(0.84, 0.24),
+            sizeFactor: 0.88,
+            tint: Color(0xFFA78BFA),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'B',
+            inputIndex: 0,
+            normPos: Offset(0.16, 0.68),
+            sizeFactor: 0.96,
+            tint: Color(0xFFFBBF24),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'A',
+            inputIndex: 8,
+            normPos: Offset(0.50, 0.62),
+            sizeFactor: 0.96,
+            tint: Color(0xFFF87171),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'R',
+            inputIndex: 11,
+            normPos: Offset(0.84, 0.68),
+            sizeFactor: 0.92,
+            tint: Color(0xFFFB923C),
           ),
         ];
       case 'gba':
@@ -238,7 +312,9 @@ class ArcadeTouchGamepad extends StatefulWidget {
       consoleId == 'snes' ||
       consoleId == 'gba' ||
       consoleId == 'n64' ||
-      consoleId == 'ps1';
+      consoleId == 'ps1' ||
+      consoleId == 'psp' ||
+      consoleId == 'nds';
 
   static bool hasDualTriggers(String consoleId) => consoleId == 'ps1';
 

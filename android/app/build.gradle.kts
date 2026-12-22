@@ -14,6 +14,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        prefab = true
+    }
+
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -39,6 +43,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        externalNativeBuild {
+            cmake {
+                arguments("-DANDROID_STL=c++_shared")
+            }
+        }
     }
 
     signingConfigs {
@@ -91,4 +101,6 @@ dependencies {
     implementation("org.chromium.net:cronet-embedded:143.7445.0")
     // Atestación Play Integrity (Fase 2.4) con degradación elegante en cajas TV sin GMS.
     implementation("com.google.android.play:integrity:1.4.0")
+    // Motor de audio profesional de baja latencia de Google (AAudio MMAP + fallback OpenSL ES).
+    implementation("com.google.oboe:oboe:1.9.3")
 }

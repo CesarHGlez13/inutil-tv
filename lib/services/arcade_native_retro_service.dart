@@ -81,19 +81,25 @@ class ArcadeNativeMetrics {
 class ArcadeNativeRetroService {
   static const MethodChannel _ch = MethodChannel('inutix_arcade/native_retro');
 
-  /// Consolas soportadas de forma 100% nativa en C++ (software framebuffer
-  /// determinista = 60 FPS en MediaTek + rollback real <0.3 ms por estado).
+  /// Las 10 consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
+  /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64 y PSP.
   static const Set<String> nativeConsoleIds = {
+    'psp',
+    'arcade',
+    'ps1',
+    'n64',
     'snes',
-    'nes',
-    'md',
+    'nds',
     'gba',
+    'md',
+    'nes',
     'gbc',
     'gb',
-    'ps1',
   };
 
   final List<int> _slotMasks = [0, 0, 0, 0];
+  final List<List<int>> _slotAxes = List.generate(4, (_) => [0, 0, 0, 0]);
+  final List<List<int>> _slotRawAxes = List.generate(4, (_) => [0, 0, 0, 0, 0, 0, 0, 0]);
 
   static bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -142,12 +148,14 @@ class ArcadeNativeRetroService {
     }
   }
 
-  /// Convierte un lote de entradas de `ArcadeTouchGamepad` en una máscara de
-  /// 16 bits exacta de Libretro (`RETRO_DEVICE_ID_JOYPAD_*`) y la envía por JNI
-  /// solo si cambió (cero overhead JSON).
+  /// Convierte un lote de entradas de `ArcadeTouchGamepad` en máscara digital de
+  /// 16 bits + ejes analógicos reales (`-32767..32767` para PSP/N64/PS1) y los
+  /// envía por JNI solo si cambiaron.
   void applyInputBatch(int slot, List<List<int>> batch) {
     if (!_isAndroid || slot < 0 || slot >= 4 || batch.isEmpty) return;
     var mask = _slotMasks[slot];
+    var analogDirty = false;
+    final raw = _slotRawAxes[slot];
     for (final pair in batch) {
       if (pair.length < 2) continue;
       final idx = pair[0];
@@ -158,48 +166,91 @@ class ArcadeNativeRetroService {
         } else {
           mask &= ~(1 << idx);
         }
-      } else if (idx == 16) {
-        // Analog derecha -> Joypad RIGHT (7)
-        if (val >= 10000) {
-          mask |= (1 << 7);
-        } else {
-          mask &= ~(1 << 7);
+      } else if (idx >= 16 && idx <= 23) {
+        final ai = idx - 16;
+        if (raw[ai] != val) {
+          raw[ai] = val;
+          analogDirty = true;
         }
-      } else if (idx == 17) {
-        // Analog izquierda -> Joypad LEFT (6)
-        if (val >= 10000) {
-          mask |= (1 << 6);
-        } else {
-          mask &= ~(1 << 6);
-        }
-      } else if (idx == 18) {
-        // Analog abajo -> Joypad DOWN (5)
-        if (val >= 10000) {
-          mask |= (1 << 5);
-        } else {
-          mask &= ~(1 << 5);
-        }
-      } else if (idx == 19) {
-        // Analog arriba -> Joypad UP (4)
-        if (val >= 10000) {
-          mask |= (1 << 4);
-        } else {
-          mask &= ~(1 << 4);
+        // También refleja stick izquierdo en D-Pad para consolas 2D que no leen ANALOG
+        if (idx == 16) {
+          mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
+        } else if (idx == 17) {
+          mask = val >= 10000 ? (mask | (1 << 6)) : (mask & ~(1 << 6));
+        } else if (idx == 18) {
+          mask = val >= 10000 ? (mask | (1 << 5)) : (mask & ~(1 << 5));
+        } else if (idx == 19) {
+          mask = val >= 10000 ? (mask | (1 << 4)) : (mask & ~(1 << 4));
         }
       }
     }
-    if (mask == _slotMasks[slot]) return;
-    _slotMasks[slot] = mask;
-    unawaited(_ch.invokeMethod<bool>('setInputMask', {
-      'slot': slot,
-      'mask': mask,
+    if (mask != _slotMasks[slot]) {
+      _slotMasks[slot] = mask;
+      unawaited(_ch.invokeMethod<bool>('setInputMask', {
+        'slot': slot,
+        'mask': mask,
+      }));
+    }
+    if (analogDirty) {
+      final lx = (raw[0] - raw[1]).clamp(-32767, 32767);
+      final ly = (raw[2] - raw[3]).clamp(-32767, 32767);
+      final rx = (raw[4] - raw[5]).clamp(-32767, 32767);
+      final ry = (raw[6] - raw[7]).clamp(-32767, 32767);
+      final prev = _slotAxes[slot];
+      if (prev[0] != lx || prev[1] != ly || prev[2] != rx || prev[3] != ry) {
+        prev[0] = lx;
+        prev[1] = ly;
+        prev[2] = rx;
+        prev[3] = ry;
+        unawaited(_ch.invokeMethod<bool>('setAnalog', {
+          'slot': slot,
+          'lx': lx,
+          'ly': ly,
+          'rx': rx,
+          'ry': ry,
+        }));
+      }
+    }
+  }
+
+  /// Envía toque directo sobre la pantalla del emulador (ideal para Nintendo DS).
+  /// `normX`, `normY` en rango `0.0..1.0`.
+  void setPointer(double normX, double normY, {required bool pressed}) {
+    if (!_isAndroid) return;
+    final px = ((normX.clamp(0.0, 1.0) * 2.0 - 1.0) * 32767).round();
+    final py = ((normY.clamp(0.0, 1.0) * 2.0 - 1.0) * 32767).round();
+    unawaited(_ch.invokeMethod<bool>('setPointer', {
+      'x': px,
+      'y': py,
+      'pressed': pressed,
     }));
+  }
+
+  /// Activa o desactiva el filtro visual Retro CRT en GPU (shader OpenGL ES).
+  Future<void> setCrtFilter(bool enabled) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setCrtFilter', {'enabled': enabled});
+    } catch (_) {}
   }
 
   void releaseSlot(int slot) {
     if (!_isAndroid || slot < 0 || slot >= 4) return;
     _slotMasks[slot] = 0;
+    for (var i = 0; i < 4; i++) {
+      _slotAxes[slot][i] = 0;
+    }
+    for (var i = 0; i < 8; i++) {
+      _slotRawAxes[slot][i] = 0;
+    }
     unawaited(_ch.invokeMethod<bool>('setInputMask', {'slot': slot, 'mask': 0}));
+    unawaited(_ch.invokeMethod<bool>('setAnalog', {
+      'slot': slot,
+      'lx': 0,
+      'ly': 0,
+      'rx': 0,
+      'ry': 0,
+    }));
   }
 
   Future<void> setPaused(bool paused) async {

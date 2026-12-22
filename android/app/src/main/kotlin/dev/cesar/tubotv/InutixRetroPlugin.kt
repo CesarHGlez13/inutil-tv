@@ -36,6 +36,9 @@ object InutixRetroNative {
 
     external fun nativeStop()
     external fun nativeSetInputMask(slot: Int, bitmask: Int)
+    external fun nativeSetAnalog(slot: Int, lx: Int, ly: Int, rx: Int, ry: Int)
+    external fun nativeSetPointer(x: Int, y: Int, pressed: Boolean)
+    external fun nativeSetCrtFilter(enabled: Boolean)
     external fun nativeSetPaused(paused: Boolean)
     external fun nativeSetMuted(muted: Boolean)
     external fun nativeReset()
@@ -77,6 +80,10 @@ class InutixRetroPlugin(
             "gbc" to "libretro_gambatte.so",
             "gb" to "libretro_gambatte.so",
             "ps1" to "libretro_pcsx_rearmed.so",
+            "arcade" to "libretro_fbalpha2012.so",
+            "nds" to "libretro_melonds.so",
+            "n64" to "libretro_mupen64plus_next_gles3.so",
+            "psp" to "libretro_ppsspp.so",
         )
 
         private val ROM_EXTENSIONS = setOf(
@@ -84,7 +91,9 @@ class InutixRetroPlugin(
             "nes", "fds", "unf",
             "md", "gen", "smd", "bin", "sms", "gg",
             "gba", "gbc", "gb",
-            "chd", "pbp", "cue", "iso", "img",
+            "n64", "z64", "v64",
+            "nds",
+            "chd", "pbp", "cso", "iso", "cue", "img",
         )
 
         fun register(
@@ -108,9 +117,11 @@ class InutixRetroPlugin(
         return if (file.exists() && file.canRead()) file else null
     }
 
-    private fun prepareRomPath(rawRomPath: String): String {
+    private fun prepareRomPath(consoleId: String, rawRomPath: String): String {
         val src = File(rawRomPath)
         if (!src.exists()) return rawRomPath
+        // Arcade (FBAlpha/FBNeo) requiere el archivo .zip intacto sin descomprimir
+        if (consoleId.equals("arcade", ignoreCase = true)) return rawRomPath
         if (!src.name.lowercase().endsWith(".zip")) return rawRomPath
 
         val cacheRoot = File(context.cacheDir, "inutix_retro_roms")
@@ -182,7 +193,7 @@ class InutixRetroPlugin(
 
                 val sysDir = File(context.filesDir, "retro_system").apply { mkdirs() }
                 val saveDir = File(context.filesDir, "retro_saves").apply { mkdirs() }
-                val preparedRom = prepareRomPath(romPath)
+                val preparedRom = prepareRomPath(consoleId, romPath)
 
                 val started = InutixRetroNative.nativeStart(
                     coreFile.absolutePath,
@@ -220,6 +231,33 @@ class InutixRetroPlugin(
                 val mask = call.argument<Int>("mask") ?: 0
                 if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetInputMask(slot, mask)
+                }
+                result.success(true)
+            }
+            "setAnalog" -> {
+                val slot = call.argument<Int>("slot") ?: 0
+                val lx = call.argument<Int>("lx") ?: 0
+                val ly = call.argument<Int>("ly") ?: 0
+                val rx = call.argument<Int>("rx") ?: 0
+                val ry = call.argument<Int>("ry") ?: 0
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetAnalog(slot, lx, ly, rx, ry)
+                }
+                result.success(true)
+            }
+            "setPointer" -> {
+                val x = call.argument<Int>("x") ?: 0
+                val y = call.argument<Int>("y") ?: 0
+                val pressed = call.argument<Boolean>("pressed") ?: false
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetPointer(x, y, pressed)
+                }
+                result.success(true)
+            }
+            "setCrtFilter" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetCrtFilter(enabled)
                 }
                 result.success(true)
             }

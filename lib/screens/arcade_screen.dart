@@ -10,6 +10,7 @@ import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
+import '../widgets/arcade/arcade_console_showcase.dart';
 import '../widgets/arcade_detail_modal.dart';
 import '../widgets/arcade_poster_card.dart';
 import '../widgets/tv_focusable.dart';
@@ -66,13 +67,14 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final all = ArcadeCatalogService.featuredClassics;
     final picked = <ArcadeGame>[];
     final preferred = [
+      'Dragon Ball Z: Tenkaichi Tag Team',
+      'The King of Fighters ’98',
+      'GTA: Liberty City Stories (Español)',
+      'Marvel vs. Capcom',
+      'Crash Team Racing',
       'Super Mario World',
-      'The Legend of Zelda - Ocarina of Time',
-      'Super Metroid',
-      'Pokemon - Emerald Version',
-      'Chrono Trigger',
-      'Super Mario 64',
-      'Sonic the Hedgehog 2',
+      'New Super Mario Bros.',
+      'Metal Slug',
     ];
     for (final title in preferred) {
       final match = all.where((g) => g.title == title).firstOrNull;
@@ -564,7 +566,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         decoration: InputDecoration(
                           filled: false,
                           hintText:
-                              'Buscar entre +20,000 juegos (PS1, Crash, Mario, Zelda…)',
+                              'Buscar entre +22,000 juegos (PSP, KOF, PS1, Mario…)',
                           hintStyle: TextStyle(color: subtitle, fontSize: 13),
                           prefixIcon: Padding(
                             padding: const EdgeInsets.all(12),
@@ -637,12 +639,23 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 // 1) Hero Carousel Full-Bleed deslizable
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 14, bottom: 4),
+                    padding: const EdgeInsets.only(top: 14, bottom: 8),
                     child: _ArcadeHeroCarousel(
                       games: _heroGames,
                       service: _service,
                       onPlay: _playGame,
                       onDetails: _showGameDetails,
+                    ),
+                  ),
+                ),
+
+                // 1b) Carrusel visual de Consolas (PSP, Maquinitas, PS1, SNES, N64, NDS…)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: ArcadeConsoleShowcase(
+                      selectedConsoleId: _selectedConsole,
+                      onSelectConsole: _selectConsole,
                     ),
                   ),
                 ),

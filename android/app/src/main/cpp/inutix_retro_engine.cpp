@@ -1,5 +1,6 @@
 #include "libretro.h"
 #include "inutix_audio.h"
+#include "inutix_gl_renderer.h"
 #include "inutix_rollback.h"
 
 #include <android/log.h>
@@ -76,9 +77,9 @@ struct CoreApi {
 
 struct EngineState {
     std::mutex apiMu;
-    std::mutex windowMu;
     CoreApi core;
     ANativeWindow* window = nullptr;
+    inutix::GlRenderer gl;
     inutix::NativeAudioPlayer audio;
     inutix::RollbackEngine rollback;
 
@@ -88,35 +89,47 @@ struct EngineState {
     std::string sramPath;
     std::unordered_map<std::string, std::string> coreVars;
     std::vector<uint8_t> romData;
-    std::vector<uint32_t> rgbaScratch;
 
     enum retro_pixel_format pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
     double targetFps = 60.0;
     double sampleRate = 44100.0;
     unsigned videoWidth = 256;
     unsigned videoHeight = 224;
+    unsigned maxWidth = 640;
+    unsigned maxHeight = 480;
     float aspectRatio = 4.0f / 3.0f;
 
+    // Hardware OpenGL ES 3D render callback (PSP PPSSPP, N64 Mupen64Plus)
+    bool hwRenderEnabled = false;
+    struct retro_hw_render_callback hwCallback{};
+
+    // Entradas digitales (16 botones), sticks analógicos reales (PSP/N64/PS1) y puntero (NDS)
     std::atomic<uint16_t> inputMasks[4]{0, 0, 0, 0};
+    std::atomic<int16_t> analogLX[4]{0, 0, 0, 0};
+    std::atomic<int16_t> analogLY[4]{0, 0, 0, 0};
+    std::atomic<int16_t> analogRX[4]{0, 0, 0, 0};
+    std::atomic<int16_t> analogRY[4]{0, 0, 0, 0};
+    std::atomic<int16_t> pointerX{0};
+    std::atomic<int16_t> pointerY{0};
+    std::atomic<bool> pointerPressed{false};
+
     std::atomic<bool> running{false};
     std::atomic<bool> paused{false};
     std::atomic<bool> muted{false};
+    std::atomic<bool> crtFilter{false};
     std::atomic<bool> fastForward{false};
     std::atomic<bool> inRollbackFrame{false};
     std::atomic<int> measuredFps{60};
 
-    // Solicitudes seguras ejecutadas en el hilo determinista del núcleo
     std::atomic<bool> pendingReset{false};
     std::mutex stateOpMu;
     std::vector<uint8_t> pendingLoadState;
     bool hasPendingLoadState = false;
     int32_t pendingLoadFrame = -1;
 
-    // Cola de paquetes salientes GGPO (38 bytes) para Relay WSS cuando no hay UDP directo
     std::mutex outboxMu;
     std::vector<std::vector<uint8_t>> outboxPackets;
 
-    // Buffer de estado serializado más reciente (para envío rápido al invitado)
     std::mutex snapshotMu;
     std::vector<uint8_t> latestStateRaw;
     int32_t latestStateFrame = 0;
@@ -125,6 +138,14 @@ struct EngineState {
 };
 
 EngineState gEngine;
+
+uintptr_t hwGetCurrentFramebufferCb() {
+    return gEngine.gl.hwFramebufferId();
+}
+
+retro_proc_address_t hwGetProcAddressCb(const char* sym) {
+    return inutix::GlRenderer::getProcAddress(sym);
+}
 
 void retroLogCb(enum retro_log_level level, const char* fmt, ...) {
     if (level == RETRO_LOG_DEBUG) return;
@@ -150,6 +171,32 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
                 fmt == RETRO_PIXEL_FORMAT_XRGB8888 ||
                 fmt == RETRO_PIXEL_FORMAT_RGB565) {
                 gEngine.pixelFormat = fmt;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER: {
+            if (data) {
+                *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_OPENGLES3;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+            auto* cb = static_cast<struct retro_hw_render_callback*>(data);
+            if (!cb) return false;
+            if (cb->context_type == RETRO_HW_CONTEXT_OPENGLES2 ||
+                cb->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
+                cb->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION ||
+                cb->context_type == RETRO_HW_CONTEXT_OPENGL ||
+                cb->context_type == RETRO_HW_CONTEXT_OPENGL_CORE) {
+                cb->get_current_framebuffer = hwGetCurrentFramebufferCb;
+                cb->get_proc_address = hwGetProcAddressCb;
+                gEngine.hwCallback = *cb;
+                gEngine.hwRenderEnabled = true;
+                LOGI("HW_RENDER enabled (ctxType=%d depth=%d stencil=%d bottomLeft=%d)",
+                     static_cast<int>(cb->context_type), cb->depth, cb->stencil,
+                     cb->bottom_left_origin);
                 return true;
             }
             return false;
@@ -205,6 +252,8 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
             if (geom) {
                 if (geom->base_width > 0) gEngine.videoWidth = geom->base_width;
                 if (geom->base_height > 0) gEngine.videoHeight = geom->base_height;
+                if (geom->max_width > 0) gEngine.maxWidth = geom->max_width;
+                if (geom->max_height > 0) gEngine.maxHeight = geom->max_height;
                 if (geom->aspect_ratio > 0.1f) gEngine.aspectRatio = geom->aspect_ratio;
             }
             return true;
@@ -216,6 +265,8 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
                 if (av->timing.sample_rate > 8000.0) gEngine.sampleRate = av->timing.sample_rate;
                 if (av->geometry.base_width > 0) gEngine.videoWidth = av->geometry.base_width;
                 if (av->geometry.base_height > 0) gEngine.videoHeight = av->geometry.base_height;
+                if (av->geometry.max_width > 0) gEngine.maxWidth = av->geometry.max_width;
+                if (av->geometry.max_height > 0) gEngine.maxHeight = av->geometry.max_height;
                 if (av->geometry.aspect_ratio > 0.1f) gEngine.aspectRatio = av->geometry.aspect_ratio;
             }
             return true;
@@ -243,67 +294,13 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
 
     gEngine.videoWidth = width;
     gEngine.videoHeight = height;
+    gEngine.gl.setCrtFilter(gEngine.crtFilter.load(std::memory_order_relaxed));
 
-    std::lock_guard<std::mutex> lk(gEngine.windowMu);
-    if (!gEngine.window) return;
-
-    ANativeWindow_setBuffersGeometry(
-        gEngine.window,
-        static_cast<int32_t>(width),
-        static_cast<int32_t>(height),
-        WINDOW_FORMAT_RGBA_8888);
-
-    ANativeWindow_Buffer buf{};
-    if (ANativeWindow_lock(gEngine.window, &buf, nullptr) != 0) return;
-
-    auto* dstBase = static_cast<uint32_t*>(buf.bits);
-    const int32_t dstStride = buf.stride;
-    const unsigned copyW = std::min<unsigned>(width, static_cast<unsigned>(buf.width));
-    const unsigned copyH = std::min<unsigned>(height, static_cast<unsigned>(buf.height));
-
-    if (gEngine.pixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
-        for (unsigned y = 0; y < copyH; ++y) {
-            const auto* src = reinterpret_cast<const uint16_t*>(
-                static_cast<const uint8_t*>(data) + y * pitch);
-            uint32_t* dst = dstBase + y * dstStride;
-            for (unsigned x = 0; x < copyW; ++x) {
-                uint16_t p = src[x];
-                uint32_t r = ((p >> 11) & 0x1F) * 255 / 31;
-                uint32_t g = ((p >> 5) & 0x3F) * 255 / 63;
-                uint32_t b = (p & 0x1F) * 255 / 31;
-                dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
-            }
-        }
-    } else if (gEngine.pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
-        for (unsigned y = 0; y < copyH; ++y) {
-            const auto* src = reinterpret_cast<const uint32_t*>(
-                static_cast<const uint8_t*>(data) + y * pitch);
-            uint32_t* dst = dstBase + y * dstStride;
-            for (unsigned x = 0; x < copyW; ++x) {
-                uint32_t p = src[x];
-                uint32_t r = (p >> 16) & 0xFF;
-                uint32_t g = (p >> 8) & 0xFF;
-                uint32_t b = p & 0xFF;
-                dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
-            }
-        }
-    } else {
-        // RETRO_PIXEL_FORMAT_0RGB1555
-        for (unsigned y = 0; y < copyH; ++y) {
-            const auto* src = reinterpret_cast<const uint16_t*>(
-                static_cast<const uint8_t*>(data) + y * pitch);
-            uint32_t* dst = dstBase + y * dstStride;
-            for (unsigned x = 0; x < copyW; ++x) {
-                uint16_t p = src[x];
-                uint32_t r = ((p >> 10) & 0x1F) * 255 / 31;
-                uint32_t g = ((p >> 5) & 0x1F) * 255 / 31;
-                uint32_t b = (p & 0x1F) * 255 / 31;
-                dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
-            }
-        }
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        gEngine.gl.presentHwFrame(width, height, gEngine.hwCallback.bottom_left_origin);
+        return;
     }
-
-    ANativeWindow_unlockAndPost(gEngine.window);
+    gEngine.gl.presentSoftwareFrame(data, width, height, pitch, gEngine.pixelFormat);
 }
 
 void retroAudioSampleCb(int16_t left, int16_t right) {
@@ -322,7 +319,31 @@ size_t retroAudioSampleBatchCb(const int16_t* data, size_t frames) {
 void retroInputPollCb() {}
 
 int16_t retroInputStateCb(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (device == RETRO_DEVICE_POINTER) {
+        if (id == RETRO_DEVICE_ID_POINTER_X) return gEngine.pointerX.load(std::memory_order_relaxed);
+        if (id == RETRO_DEVICE_ID_POINTER_Y) return gEngine.pointerY.load(std::memory_order_relaxed);
+        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) {
+            return gEngine.pointerPressed.load(std::memory_order_relaxed) ? 1 : 0;
+        }
+        return 0;
+    }
+
     if (port >= 4) return 0;
+
+    if (device == RETRO_DEVICE_ANALOG) {
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+            return (id == RETRO_DEVICE_ID_ANALOG_X)
+                ? gEngine.analogLX[port].load(std::memory_order_relaxed)
+                : gEngine.analogLY[port].load(std::memory_order_relaxed);
+        }
+        if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+            return (id == RETRO_DEVICE_ID_ANALOG_X)
+                ? gEngine.analogRX[port].load(std::memory_order_relaxed)
+                : gEngine.analogRY[port].load(std::memory_order_relaxed);
+        }
+        return 0;
+    }
+
     uint16_t mask = gEngine.rollback.isActive()
         ? gEngine.rollback.activeInputForPort(static_cast<int>(port))
         : gEngine.inputMasks[port].load(std::memory_order_relaxed);
@@ -341,7 +362,7 @@ int16_t retroInputStateCb(unsigned port, unsigned device, unsigned index, unsign
 bool serializeCoreInto(std::vector<uint8_t>& outBuf) {
     if (!gEngine.core.serialize_size || !gEngine.core.serialize) return false;
     size_t sz = gEngine.core.serialize_size();
-    if (sz == 0 || sz > 16u * 1024u * 1024u) return false;
+    if (sz == 0 || sz > 32u * 1024u * 1024u) return false;
     if (outBuf.size() != sz) outBuf.resize(sz);
     return gEngine.core.serialize(outBuf.data(), sz);
 }
@@ -355,7 +376,7 @@ void saveSramToDisk() {
     if (gEngine.sramPath.empty() || !gEngine.core.get_memory_data || !gEngine.core.get_memory_size) return;
     size_t sz = gEngine.core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
     void* ptr = gEngine.core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    if (!ptr || sz == 0 || sz > 2 * 1024 * 1024) return;
+    if (!ptr || sz == 0 || sz > 4 * 1024 * 1024) return;
     std::ofstream f(gEngine.sramPath, std::ios::binary | std::ios::trunc);
     if (f) f.write(static_cast<const char*>(ptr), static_cast<std::streamsize>(sz));
 }
@@ -371,6 +392,24 @@ void loadSramFromDisk() {
 
 void emulationLoop() {
     using namespace std::chrono;
+
+    // 1. Inicializar EGL/OpenGL ES 3.0 en el MISMO hilo que corre retro_run()
+    const bool wantGles3 = gEngine.hwRenderEnabled &&
+        (gEngine.hwCallback.context_type != RETRO_HW_CONTEXT_OPENGLES2);
+    if (!gEngine.gl.init(gEngine.window, wantGles3)) {
+        LOGE("EGL init failed on emu thread");
+        gEngine.running.store(false, std::memory_order_release);
+        return;
+    }
+    if (gEngine.hwRenderEnabled) {
+        unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 960));
+        unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 720));
+        gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+        if (gEngine.hwCallback.context_reset) {
+            gEngine.hwCallback.context_reset();
+        }
+    }
+
     auto nextTick = steady_clock::now();
     auto fpsTimer = steady_clock::now();
     int framesInSec = 0;
@@ -401,7 +440,6 @@ void emulationLoop() {
             continue;
         }
 
-        // Aplicar reset o carga de estado pendiente en el hilo determinista
         if (gEngine.pendingReset.exchange(false)) {
             if (gEngine.core.reset) gEngine.core.reset();
         }
@@ -433,7 +471,6 @@ void emulationLoop() {
             extraPacingMs = gEngine.rollback.stepSimulation(
                 localMask, saveFn, loadFn, stepFn, relaySendFn);
 
-            // Actualizar snapshot rápido cada 30 frames (para unirse a mitad de partida o resync)
             int32_t cf = gEngine.rollback.currentFrame();
             if (cf % 30 == 0) {
                 std::vector<uint8_t> snap;
@@ -473,6 +510,12 @@ void emulationLoop() {
             std::this_thread::sleep_until(nextTick);
         }
     }
+
+    // Destruir contexto GL en el mismo hilo
+    if (gEngine.hwRenderEnabled && gEngine.hwCallback.context_destroy) {
+        gEngine.hwCallback.context_destroy();
+    }
+    gEngine.gl.destroy();
 }
 
 void unloadInternal() {
@@ -490,17 +533,16 @@ void unloadInternal() {
         dlclose(gEngine.core.handle);
         gEngine.core = CoreApi{};
     }
+    gEngine.hwRenderEnabled = false;
+    gEngine.hwCallback = retro_hw_render_callback{};
     gEngine.romData.clear();
     {
         std::lock_guard<std::mutex> lk(gEngine.outboxMu);
         gEngine.outboxPackets.clear();
     }
-    {
-        std::lock_guard<std::mutex> lk(gEngine.windowMu);
-        if (gEngine.window) {
-            ANativeWindow_release(gEngine.window);
-            gEngine.window = nullptr;
-        }
+    if (gEngine.window) {
+        ANativeWindow_release(gEngine.window);
+        gEngine.window = nullptr;
     }
 }
 
@@ -549,16 +591,36 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     env->ReleaseStringUTFChars(saveDirJ, saveDirC);
     env->ReleaseStringUTFChars(sramPathJ, sramPathC);
 
-    // Opciones óptimas por núcleo para 60 FPS bloqueados en MediaTek y determinismo GGPO
+    // Opciones óptimas por núcleo para 60 FPS fluidos hasta en MediaTek gama media/baja
     gEngine.coreVars.clear();
+    // PS1
     gEngine.coreVars["pcsx_rearmed_bios"] = "auto";
     gEngine.coreVars["pcsx_rearmed_drc"] = "enabled";
     gEngine.coreVars["pcsx_rearmed_neon_interlace_enable"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_dithering"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_frameskip_type"] = "disabled";
+    // PSP (PPSSPP)
+    gEngine.coreVars["ppsspp_cpu_core"] = "jit";
+    gEngine.coreVars["ppsspp_internal_resolution"] = "480x272";
+    gEngine.coreVars["ppsspp_rendering_mode"] = "buffered";
+    gEngine.coreVars["ppsspp_auto_frameskip"] = "enabled";
+    gEngine.coreVars["ppsspp_frameskip"] = "1";
+    gEngine.coreVars["ppsspp_fast_memory"] = "enabled";
+    gEngine.coreVars["ppsspp_language"] = "spanish";
+    // Nintendo 64 (Mupen64Plus-Next GLES3)
+    gEngine.coreVars["mupen64plus-cpucore"] = "dynamic_recompiler";
+    gEngine.coreVars["mupen64plus-43screensize"] = "640x480";
+    gEngine.coreVars["mupen64plus-BilinearMode"] = "standard";
+    gEngine.coreVars["mupen64plus-EnableFBEmulation"] = "False";
+    // Nintendo DS (melonDS)
+    gEngine.coreVars["melonds_screen_layout"] = "Top/Bottom";
+    gEngine.coreVars["melonds_touch_mode"] = "Touch";
+    gEngine.coreVars["melonds_jit_enable"] = "enabled";
+    // 2D / Arcade
     gEngine.coreVars["snes9x_frameskip"] = "disabled";
     gEngine.coreVars["mgba_frameskip"] = "0";
     gEngine.coreVars["genesis_plus_gx_blargg_ntsc_filter"] = "disabled";
+    gEngine.coreVars["fba-cpu-speed-adjust"] = "100";
 
     void* handle = dlopen(corePath.c_str(), RTLD_LAZY);
     if (!handle) {
@@ -596,17 +658,23 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
 
     gEngine.core = api;
     gEngine.pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
+    gEngine.hwRenderEnabled = false;
+    gEngine.hwCallback = retro_hw_render_callback{};
     gEngine.targetFps = 60.0;
     gEngine.sampleRate = 44100.0;
     gEngine.paused.store(false);
     gEngine.muted.store(false);
     gEngine.fastForward.store(false);
-    for (int i = 0; i < 4; ++i) gEngine.inputMasks[i].store(0);
-
-    {
-        std::lock_guard<std::mutex> wlk(gEngine.windowMu);
-        gEngine.window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+    gEngine.pointerPressed.store(false);
+    for (int i = 0; i < 4; ++i) {
+        gEngine.inputMasks[i].store(0);
+        gEngine.analogLX[i].store(0);
+        gEngine.analogLY[i].store(0);
+        gEngine.analogRX[i].store(0);
+        gEngine.analogRY[i].store(0);
     }
+
+    gEngine.window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
 
     api.set_environment(retroEnvironmentCb);
     api.set_video_refresh(retroVideoRefreshCb);
@@ -630,7 +698,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
             return JNI_FALSE;
         }
         auto len = f.tellg();
-        if (len <= 0 || len > 128 * 1024 * 1024) {
+        if (len <= 0 || len > 512 * 1024 * 1024) {
             LOGE("Invalid ROM size: %lld", static_cast<long long>(len));
             unloadInternal();
             return JNI_FALSE;
@@ -660,6 +728,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     if (avInfo.timing.sample_rate > 8000.0) gEngine.sampleRate = avInfo.timing.sample_rate;
     if (avInfo.geometry.base_width > 0) gEngine.videoWidth = avInfo.geometry.base_width;
     if (avInfo.geometry.base_height > 0) gEngine.videoHeight = avInfo.geometry.base_height;
+    if (avInfo.geometry.max_width > 0) gEngine.maxWidth = avInfo.geometry.max_width;
+    if (avInfo.geometry.max_height > 0) gEngine.maxHeight = avInfo.geometry.max_height;
     if (avInfo.geometry.aspect_ratio > 0.1f) gEngine.aspectRatio = avInfo.geometry.aspect_ratio;
 
     loadSramFromDisk();
@@ -667,10 +737,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
 
     gEngine.running.store(true, std::memory_order_release);
     gEngine.emuThread = std::thread(emulationLoop);
-    LOGI("Started native core %s (%ux%u @ %.2f fps, audio %.0f Hz, stateSize=%zu)",
+    LOGI("Started native core %s (%ux%u @ %.2f fps, hwRender=%d, audio=%.0f Hz)",
          gEngine.coreName.c_str(), gEngine.videoWidth, gEngine.videoHeight,
-         gEngine.targetFps, gEngine.sampleRate,
-         api.serialize_size ? api.serialize_size() : 0);
+         gEngine.targetFps, gEngine.hwRenderEnabled ? 1 : 0, gEngine.sampleRate);
     return JNI_TRUE;
 }
 
@@ -687,6 +756,36 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetInputMask(
         gEngine.inputMasks[slot].store(static_cast<uint16_t>(bitmask & 0xFFFF),
                                        std::memory_order_relaxed);
     }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetAnalog(
+    JNIEnv*, jobject, jint slot, jint lx, jint ly, jint rx, jint ry) {
+    if (slot >= 0 && slot < 4) {
+        gEngine.analogLX[slot].store(static_cast<int16_t>(std::clamp(lx, -32767, 32767)),
+                                     std::memory_order_relaxed);
+        gEngine.analogLY[slot].store(static_cast<int16_t>(std::clamp(ly, -32767, 32767)),
+                                     std::memory_order_relaxed);
+        gEngine.analogRX[slot].store(static_cast<int16_t>(std::clamp(rx, -32767, 32767)),
+                                     std::memory_order_relaxed);
+        gEngine.analogRY[slot].store(static_cast<int16_t>(std::clamp(ry, -32767, 32767)),
+                                     std::memory_order_relaxed);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPointer(
+    JNIEnv*, jobject, jint x, jint y, jboolean pressed) {
+    gEngine.pointerX.store(static_cast<int16_t>(std::clamp(x, -32767, 32767)),
+                           std::memory_order_relaxed);
+    gEngine.pointerY.store(static_cast<int16_t>(std::clamp(y, -32767, 32767)),
+                           std::memory_order_relaxed);
+    gEngine.pointerPressed.store(pressed == JNI_TRUE, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetCrtFilter(JNIEnv*, jobject, jboolean enabled) {
+    gEngine.crtFilter.store(enabled == JNI_TRUE, std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL
@@ -720,7 +819,6 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSaveStateFile(
         raw = gEngine.latestStateRaw;
     }
     if (raw.empty()) {
-        // Pausar momentáneamente para serializar con seguridad si no hay snapshot reciente
         bool wasPaused = gEngine.paused.exchange(true);
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         bool ok = serializeCoreInto(raw);
@@ -744,7 +842,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeLoadStateFile(
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return JNI_FALSE;
     auto sz = f.tellg();
-    if (sz <= 0 || sz > 16 * 1024 * 1024) return JNI_FALSE;
+    if (sz <= 0 || sz > 32 * 1024 * 1024) return JNI_FALSE;
     std::vector<uint8_t> buf(static_cast<size_t>(sz));
     f.seekg(0);
     f.read(reinterpret_cast<char*>(buf.data()), sz);
@@ -856,7 +954,6 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeDrainOutboundPackets(JNIEnv* env, 
         if (gEngine.outboxPackets.empty()) return nullptr;
         batch.swap(gEngine.outboxPackets);
     }
-    // Empaquetamos solo el paquete más reciente (ya trae 8 frames redundantes!)
     const auto& newest = batch.back();
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(newest.size()));
     if (!arr) return nullptr;

@@ -238,18 +238,39 @@ void main() {
             reason: 'Vacío: $baseFile');
       }
 
+      const nativeCoreByConsole = {
+        'psp': 'libretro_ppsspp.so',
+        'arcade': 'libretro_fbalpha2012.so',
+        'ps1': 'libretro_pcsx_rearmed.so',
+        'n64': 'libretro_mupen64plus_next_gles3.so',
+        'snes': 'libretro_snes9x.so',
+        'nds': 'libretro_melonds.so',
+        'gba': 'libretro_mgba.so',
+        'md': 'libretro_genesis_plus_gx.so',
+        'nes': 'libretro_fceumm.so',
+        'gbc': 'libretro_gambatte.so',
+        'gb': 'libretro_gambatte.so',
+      };
+
       for (final console in ArcadeCatalogService.consoles) {
+        final nativeSo = nativeCoreByConsole[console.id];
+        expect(nativeSo, isNotNull,
+            reason: 'Falta mapeo nativo C++ para ${console.id}');
+        final arm64File =
+            File('android/app/src/main/jniLibs/arm64-v8a/$nativeSo');
+        expect(arm64File.existsSync(), isTrue,
+            reason: 'Falta núcleo nativo ARM64 ${arm64File.path}');
         final coreName = coreFileByEjsCore[console.ejsCore];
-        expect(coreName, isNotNull,
-            reason: 'Consola ${console.id} usa ejsCore desconocido: ${console.ejsCore}');
-        final legacyWasm =
-            File('assets/emulatorjs/cores/$coreName-legacy-wasm.data');
-        final report = File('assets/emulatorjs/cores/reports/$coreName.json');
-        expect(legacyWasm.existsSync(), isTrue,
-            reason: 'Falta núcleo legacy ${legacyWasm.path} para ${console.id}');
-        expect(legacyWasm.lengthSync(), greaterThan(100000));
-        expect(report.existsSync(), isTrue,
-            reason: 'Falta reporte ${report.path} para ${console.id}');
+        if (coreName != null) {
+          final legacyWasm =
+              File('assets/emulatorjs/cores/$coreName-legacy-wasm.data');
+          final report = File('assets/emulatorjs/cores/reports/$coreName.json');
+          expect(legacyWasm.existsSync(), isTrue,
+              reason: 'Falta núcleo legacy ${legacyWasm.path} para ${console.id}');
+          expect(legacyWasm.lengthSync(), greaterThan(100000));
+          expect(report.existsSync(), isTrue,
+              reason: 'Falta reporte ${report.path} para ${console.id}');
+        }
       }
 
       // N64 y PS1 (defaultWebGL2: true) incluyen también variante WebGL2 dedicada

@@ -75,8 +75,11 @@ class ArcadeGame {
   String get playersLabel =>
       maxPlayers >= 2 ? 'Hasta $maxPlayers jugadores' : '1 jugador';
 
-  String get downloadUrl =>
-      'https://archive.org/download/$archiveId/${Uri.encodeComponent(fileName)}';
+  String get downloadUrl {
+    final encodedPath =
+        fileName.split('/').map(Uri.encodeComponent).join('/');
+    return 'https://archive.org/download/$archiveId/$encodedPath';
+  }
 
   /// Captura panorámica real del gameplay en Libretro (`Named_Snaps`) con
   /// respaldo automático a la carátula si no aplica.
@@ -186,15 +189,26 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   static const List<ArcadeConsole> consoles = [
     ArcadeConsole(
-      id: 'snes',
-      shortName: 'SNES',
-      fullName: 'Super Nintendo',
-      ejsCore: 'snes',
-      archiveId: 'No-Intro_Super_Nintendo_SNES',
-      libretroRepo: 'Nintendo_-_Super_Nintendo_Entertainment_System',
-      extensions: ['.zip', '.sfc', '.smc'],
-      accentHex: 0xFF7C5CFF,
-      yearRange: '1990–1999',
+      id: 'psp',
+      shortName: 'PSP',
+      fullName: 'PlayStation Portable',
+      ejsCore: 'psp',
+      archiveId: 'psp-colleccion-n',
+      libretroRepo: 'Sony_-_PlayStation_Portable',
+      extensions: ['.chd', '.cso', '.iso', '.pbp'],
+      accentHex: 0xFF38BDF8,
+      yearRange: '2004–2014',
+    ),
+    ArcadeConsole(
+      id: 'arcade',
+      shortName: 'Maquinitas',
+      fullName: 'Arcade (Neo Geo / Capcom)',
+      ejsCore: 'fbneo',
+      archiveId: 'fbneo-parent',
+      libretroRepo: 'FBNeo_-_Arcade_Games',
+      extensions: ['.zip'],
+      accentHex: 0xFFF97316,
+      yearRange: '1986–2004',
     ),
     ArcadeConsole(
       id: 'ps1',
@@ -208,15 +222,15 @@ class ArcadeCatalogService extends ChangeNotifier {
       yearRange: '1994–2006',
     ),
     ArcadeConsole(
-      id: 'gba',
-      shortName: 'GBA',
-      fullName: 'Game Boy Advance',
-      ejsCore: 'gba',
-      archiveId: 'ef_gba_no-intro_2024-02-21',
-      libretroRepo: 'Nintendo_-_Game_Boy_Advance',
-      extensions: ['.zip', '.gba'],
-      accentHex: 0xFF4F46E5,
-      yearRange: '2001–2008',
+      id: 'snes',
+      shortName: 'SNES',
+      fullName: 'Super Nintendo',
+      ejsCore: 'snes',
+      archiveId: 'No-Intro_Super_Nintendo_SNES',
+      libretroRepo: 'Nintendo_-_Super_Nintendo_Entertainment_System',
+      extensions: ['.zip', '.sfc', '.smc'],
+      accentHex: 0xFF7C5CFF,
+      yearRange: '1990–1999',
     ),
     ArcadeConsole(
       id: 'n64',
@@ -228,6 +242,28 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.z64', '.n64', '.v64', '.zip'],
       accentHex: 0xFF10B981,
       yearRange: '1996–2002',
+    ),
+    ArcadeConsole(
+      id: 'nds',
+      shortName: 'NDS',
+      fullName: 'Nintendo DS',
+      ejsCore: 'nds',
+      archiveId: 'retrocollection-1g1r-nintendo-nds-games-2',
+      libretroRepo: 'Nintendo_-_Nintendo_DS',
+      extensions: ['.nds', '.zip'],
+      accentHex: 0xFFEC4899,
+      yearRange: '2004–2013',
+    ),
+    ArcadeConsole(
+      id: 'gba',
+      shortName: 'GBA',
+      fullName: 'Game Boy Advance',
+      ejsCore: 'gba',
+      archiveId: 'ef_gba_no-intro_2024-02-21',
+      libretroRepo: 'Nintendo_-_Game_Boy_Advance',
+      extensions: ['.zip', '.gba'],
+      accentHex: 0xFF4F46E5,
+      yearRange: '2001–2008',
     ),
     ArcadeConsole(
       id: 'nes',
@@ -915,6 +951,376 @@ class ArcadeCatalogService extends ChangeNotifier {
         desc: 'Escapa de Raccoon City mientras Nemesis te persigue sin descanso por toda la ciudad.',
         boxartOverrideName: 'Resident Evil 3 - Nemesis (USA, Canada)',
       ),
+
+      // ── PlayStation Portable (PSP · 100% Nativo GLES3) ─────────────────────
+      g(
+        id: 'psp_dbz_ttt',
+        title: 'Dragon Ball Z: Tenkaichi Tag Team',
+        consoleId: 'psp',
+        archiveIdOverride: 'final-fantasy-type-0-japan-t-en-by-sky-blade-cloud-v-2-n',
+        fileName: 'Dragon Ball Z - Tenkaichi Tag Team (Europe) [Undub by Swosho v1.0].chd',
+        sizeKb: 361472,
+        genre: 'Lucha',
+        year: '2010',
+        desc: 'Combate aéreo brutal 2v2 con Ki, transformaciones y escenarios destruibles.',
+        boxartOverrideName: 'Dragon Ball Z - Tenkaichi Tag Team (USA)',
+      ),
+      g(
+        id: 'psp_gta_lcs',
+        title: 'GTA: Liberty City Stories (Español)',
+        consoleId: 'psp',
+        archiveIdOverride: 'psp-colleccion-n',
+        fileName: 'Grand Theft Auto - Liberty City Stories (Retraducción DChein 1.0) (fandub).chd',
+        sizeKb: 544768,
+        genre: 'Acción',
+        year: '2005',
+        desc: 'Toma el control de Toni Cipriani y domina las calles de Liberty City en 3D.',
+        boxartOverrideName: 'Grand Theft Auto - Liberty City Stories (USA)',
+      ),
+      g(
+        id: 'psp_kh_bbs',
+        title: 'Kingdom Hearts: Birth by Sleep (Español)',
+        consoleId: 'psp',
+        archiveIdOverride: 'psp-colleccion-n',
+        fileName: 'Kingdom Hearts Birth By Sleep Final Mix (J) (T-Spa Svenchu 1.0).chd',
+        sizeKb: 1142784,
+        genre: 'RPG',
+        year: '2010',
+        desc: 'Terra, Ventus y Aqua cruzan mundos Disney en la guerra contra la oscuridad.',
+        boxartOverrideName: 'Kingdom Hearts - Birth by Sleep (USA)',
+      ),
+      g(
+        id: 'psp_crisis_core',
+        title: 'Crisis Core: Final Fantasy VII',
+        consoleId: 'psp',
+        archiveIdOverride: 'final-fantasy-type-0-japan-t-en-by-sky-blade-cloud-v-2-n',
+        fileName: 'Crisis Core - Final Fantasy VII (USA) [Undub by Swosho v1.0a].chd',
+        sizeKb: 1112064,
+        genre: 'RPG',
+        year: '2008',
+        desc: 'Vive la historia legendaria de Zack Fair entre SOLDIER, Midgar y el destino.',
+        boxartOverrideName: 'Crisis Core - Final Fantasy VII (USA)',
+      ),
+      g(
+        id: 'psp_mhp3',
+        title: 'Monster Hunter Portable 3rd (Español)',
+        consoleId: 'psp',
+        archiveIdOverride: 'psp-colleccion-n',
+        fileName: 'Monster Hunter Portable 3rd (JA) (T-Spa ancer282 11.03.25).chd',
+        sizeKb: 1100800,
+        genre: 'Acción',
+        year: '2010',
+        desc: 'Caza gigantes, forja tu armadura y enfrenta dragones en la caza definitiva.',
+        boxartOverrideName: 'Monster Hunter Portable 3rd (Japan)',
+      ),
+      g(
+        id: 'psp_3rd_birthday',
+        title: 'The 3rd Birthday (Español)',
+        consoleId: 'psp',
+        archiveIdOverride: 'psp-colleccion-n',
+        fileName: '3rd Birthday, The (T-Spa TíoVictor 1.5b).chd',
+        sizeKb: 1231872,
+        genre: 'Acción',
+        year: '2010',
+        desc: 'Aya Brea regresa en un shooter táctico cinematográfico de Square Enix en Nueva York.',
+        boxartOverrideName: '3rd Birthday, The (USA)',
+      ),
+      g(
+        id: 'psp_p3p',
+        title: 'Persona 3 Portable',
+        consoleId: 'psp',
+        archiveIdOverride: 'final-fantasy-type-0-japan-t-en-by-sky-blade-cloud-v-2-n',
+        fileName: 'Shin Megami Tensei - Persona 3 Portable (USA) [Undub].chd',
+        sizeKb: 774144,
+        genre: 'RPG',
+        year: '2010',
+        desc: 'Estudia de día, despierta tu Persona y escala la torre Tartarus de noche.',
+        boxartOverrideName: 'Shin Megami Tensei - Persona 3 Portable (USA)',
+      ),
+      g(
+        id: 'psp_mmx',
+        title: 'Mega Man: Maverick Hunter X',
+        consoleId: 'psp',
+        archiveIdOverride: 'final-fantasy-type-0-japan-t-en-by-sky-blade-cloud-v-2-n',
+        fileName: 'Mega Man Maverick Hunter X (USA) [Undub by Swosho v1.1].chd',
+        sizeKb: 405504,
+        genre: 'Plataformas',
+        year: '2006',
+        desc: 'El clásico Mega Man X reconstruido en 2.5D con animaciones y modo Vile.',
+        boxartOverrideName: 'Mega Man Maverick Hunter X (USA)',
+      ),
+      g(
+        id: 'psp_dissidia',
+        title: 'Dissidia 012: Final Fantasy',
+        consoleId: 'psp',
+        archiveIdOverride: 'final-fantasy-type-0-japan-t-en-by-sky-blade-cloud-v-2-n',
+        fileName: 'Dissidia 012 - Duodecim Final Fantasy (Europe) [Undub].chd',
+        sizeKb: 1122304,
+        genre: 'Lucha',
+        year: '2011',
+        desc: 'Cloud, Sephiroth, Squall y Lightning chocan en combates 3D a toda velocidad.',
+        boxartOverrideName: 'Dissidia 012 - Duodecim Final Fantasy (USA)',
+      ),
+      g(
+        id: 'psp_digimon',
+        title: 'Digimon World Re:Digitize (Español)',
+        consoleId: 'psp',
+        archiveIdOverride: 'psp-colleccion-n',
+        fileName: 'Digimon World  -Re Digitize [NPJH50588] [T-Spa1.0.6v_PSPRazor].chd',
+        sizeKb: 314368,
+        genre: 'RPG',
+        year: '2012',
+        desc: 'Entrena y evoluciona a tu Digimon en el mundo abierto de la Isla File.',
+        boxartOverrideName: 'Digimon World Re-Digitize (Japan)',
+      ),
+
+      // ── Maquinitas Arcade (Neo Geo · CPS1/2/3 · Reyes del Multijugador) ────
+      g(
+        id: 'arc_kof98',
+        title: 'The King of Fighters ’98',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/neogeo/kof98.zip',
+        sizeKb: 38912,
+        genre: 'Lucha',
+        year: '1998',
+        desc: 'El pico del combate 2D: equipos de tres, combos perfectos y cero piedad.',
+        boxartOverrideName: "The King of Fighters '98 - The Slugfest _ King of Fighters '98 - Dream Match Never Ends (NGM-2420)",
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J · Clásico de maquinitas',
+      ),
+      g(
+        id: 'arc_kof2002',
+        title: 'The King of Fighters 2002',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/neogeo/kof2002.zip',
+        sizeKb: 79872,
+        genre: 'Lucha',
+        year: '2002',
+        desc: 'El favorito de las retas latinas con Max Mode, cancelaciones y +40 peleadores.',
+        boxartOverrideName: 'The King of Fighters 2002',
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J · Retas clásicas',
+      ),
+      g(
+        id: 'arc_mslug',
+        title: 'Metal Slug',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/neogeo/mslug.zip',
+        sizeKb: 12288,
+        genre: 'Acción',
+        year: '1996',
+        desc: 'Corre, dispara y detona tanques en la aventura de acción más explosiva.',
+        boxartOverrideName: 'Metal Slug - Super Vehicle-001',
+        maxPlayers: 2,
+        multiplayerNote: 'Cooperativo 2J',
+      ),
+      g(
+        id: 'arc_mslug3',
+        title: 'Metal Slug 3',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/neogeo/mslug3.zip',
+        sizeKb: 77824,
+        genre: 'Acción',
+        year: '2000',
+        desc: 'Rutas secretas, zombis, naves espaciales y la acción cooperativa definitiva.',
+        boxartOverrideName: 'Metal Slug 3',
+        maxPlayers: 2,
+        multiplayerNote: 'Cooperativo 2J',
+      ),
+      g(
+        id: 'arc_mvsc',
+        title: 'Marvel vs. Capcom',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps2/mvsc.zip',
+        sizeKb: 21504,
+        genre: 'Lucha',
+        year: '1998',
+        desc: 'Spider-Man, Mega Man y Ryu en la misma pantalla: supers cinemáticos y caos total.',
+        boxartOverrideName: 'Marvel vs. Capcom - Clash of Super Heroes',
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J · Tag Team',
+      ),
+      g(
+        id: 'arc_sf2ce',
+        title: 'Street Fighter II: Champion Edition',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps1/sf2ce.zip',
+        sizeKb: 3072,
+        genre: 'Lucha',
+        year: '1992',
+        desc: 'La leyenda absoluta de las maquinitas con los 12 guerreros y M. Bison jugable.',
+        boxartOverrideName: 'Street Fighter II\' - Champion Edition',
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J',
+      ),
+      g(
+        id: 'arc_sfa3',
+        title: 'Street Fighter Alpha 3',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps2/sfa3.zip',
+        sizeKb: 22528,
+        genre: 'Lucha',
+        year: '1998',
+        desc: 'Tres estilos de pelea (ISM), plantel masivo y velocidad endiablada en CPS2.',
+        boxartOverrideName: 'Street Fighter Alpha 3',
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J',
+      ),
+      g(
+        id: 'arc_sfiii3',
+        title: 'Street Fighter III: 3rd Strike',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps3/sfiii3.zip',
+        sizeKb: 68608,
+        genre: 'Lucha',
+        year: '1999',
+        desc: 'Parry, supers y la animación pixel-art más espectacular jamás creada.',
+        boxartOverrideName: 'Street Fighter III 3rd Strike - Fight for the Future',
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J',
+      ),
+      g(
+        id: 'arc_dino',
+        title: 'Cadillacs & Dinosaurs',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps1/dino.zip',
+        sizeKb: 3072,
+        genre: 'Acción',
+        year: '1993',
+        desc: 'Beat ’em up legendario para hasta 3 jugadores entre pandillas y dinosaurios.',
+        boxartOverrideName: 'Cadillacs and Dinosaurs',
+        maxPlayers: 3,
+        multiplayerNote: 'Cooperativo hasta 3J',
+      ),
+      g(
+        id: 'arc_punisher',
+        title: 'The Punisher',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps1/punisher.zip',
+        sizeKb: 3072,
+        genre: 'Acción',
+        year: '1993',
+        desc: 'Frank Castle y Nick Fury limpian las calles contra Kingpin en cooperativo.',
+        boxartOverrideName: 'The Punisher',
+        maxPlayers: 2,
+        multiplayerNote: 'Cooperativo 2J',
+      ),
+      g(
+        id: 'arc_ffight',
+        title: 'Final Fight',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/cps1/ffight.zip',
+        sizeKb: 1536,
+        genre: 'Acción',
+        year: '1989',
+        desc: 'Haggar, Cody y Guy rescatan Metro City en el clásico que definió los beat ’em ups.',
+        boxartOverrideName: 'Final Fight',
+        maxPlayers: 2,
+        multiplayerNote: 'Cooperativo 2J',
+      ),
+      g(
+        id: 'arc_garou',
+        title: 'Garou: Mark of the Wolves',
+        consoleId: 'arcade',
+        fileName: 'fbneo_1_0_0_3_Parent/Parent games/neogeo/garou.zip',
+        sizeKb: 76800,
+        genre: 'Lucha',
+        year: '1999',
+        desc: 'La obra maestra final de SNK en Neo Geo: Just Defend, T.O.P. y animación sublime.',
+        boxartOverrideName: 'Garou - Mark of the Wolves',
+        maxPlayers: 2,
+        multiplayerNote: 'Versus 2J',
+      ),
+
+      // ── Nintendo DS (Doble Pantalla + Táctil Real) ─────────────────────────
+      g(
+        id: 'nds_nsmb',
+        title: 'New Super Mario Bros.',
+        consoleId: 'nds',
+        fileName: 'New Super Mario Bros. (USA, Australia).nds',
+        sizeKb: 32768,
+        genre: 'Plataformas',
+        year: '2006',
+        desc: 'Salta, crece con el Mega Champiñón y recorre 8 mundos en el clásico 2D de DS.',
+        boxartOverrideName: 'New Super Mario Bros. (USA)',
+      ),
+      g(
+        id: 'nds_sm64ds',
+        title: 'Super Mario 64 DS',
+        consoleId: 'nds',
+        fileName: 'Super Mario 64 DS (USA, Australia) (Rev 1).nds',
+        sizeKb: 16384,
+        genre: 'Plataformas',
+        year: '2004',
+        desc: '150 estrellas y 4 personajes jugables (Yoshi, Mario, Luigi y Wario) en 3D.',
+        boxartOverrideName: 'Super Mario 64 DS (USA)',
+      ),
+      g(
+        id: 'nds_pkmn_black',
+        title: 'Pokémon Black Version',
+        consoleId: 'nds',
+        fileName: 'Pokemon - Black Version (USA, Europe) (NDSi Enhanced).nds',
+        sizeKb: 262144,
+        genre: 'RPG',
+        year: '2011',
+        desc: 'Recorre Teselia, enfrenta a N y conquista la Liga con animaciones continuas.',
+        boxartOverrideName: 'Pokemon - Black Version (USA, Europe)',
+      ),
+      g(
+        id: 'nds_ml_bowser',
+        title: "Mario & Luigi: Bowser's Inside Story",
+        consoleId: 'nds',
+        fileName: "Mario & Luigi - Bowser's Inside Story (USA) (En,Fr,Es).nds",
+        sizeKb: 131072,
+        genre: 'RPG',
+        year: '2009',
+        desc: 'Aventura RPG llena de humor en español alternando entre Bowser y los hermanos.',
+        boxartOverrideName: "Mario & Luigi - Bowser's Inside Story (USA)",
+      ),
+      g(
+        id: 'nds_pvz',
+        title: 'Plants vs. Zombies',
+        consoleId: 'nds',
+        fileName: 'Plants vs. Zombies (USA).nds',
+        sizeKb: 65536,
+        genre: 'Estrategia',
+        year: '2011',
+        desc: 'Defiende tu jardín de hordas zombis tocando directo en pantalla.',
+        boxartOverrideName: 'Plants vs. Zombies (USA)',
+      ),
+      g(
+        id: 'nds_re_ds',
+        title: 'Resident Evil: Deadly Silence',
+        consoleId: 'nds',
+        fileName: 'Resident Evil - Deadly Silence (USA).nds',
+        sizeKb: 131072,
+        genre: 'Acción',
+        year: '2006',
+        desc: 'El clásico de la mansión Spencer con mapa en doble pantalla y combates táctiles.',
+        boxartOverrideName: 'Resident Evil - Deadly Silence (USA)',
+      ),
+      g(
+        id: 'nds_layton',
+        title: 'Professor Layton & the Curious Village',
+        consoleId: 'nds',
+        fileName: 'Professor Layton and the Curious Village (USA, Australia).nds',
+        sizeKb: 65536,
+        genre: 'Aventura',
+        year: '2008',
+        desc: 'Resuelve más de 130 acertijos interactivos en la misteriosa aldea de St. Mystere.',
+        boxartOverrideName: 'Professor Layton and the Curious Village (USA)',
+      ),
+      g(
+        id: 'nds_phoenix',
+        title: 'Phoenix Wright: Justice for All',
+        consoleId: 'nds',
+        fileName: 'Phoenix Wright - Ace Attorney - Justice for All (USA).nds',
+        sizeKb: 32768,
+        genre: 'Aventura',
+        year: '2007',
+        desc: '¡Protesto! Investiga escenas del crimen y destruye testimonios en el juzgado.',
+        boxartOverrideName: 'Phoenix Wright - Ace Attorney - Justice for All (USA)',
+      ),
     ];
   }
 
@@ -1002,6 +1408,10 @@ class ArcadeCatalogService extends ChangeNotifier {
   }
 
   static String localRomFileName(ArcadeGame game) {
+    // Arcade (FBAlpha/FBNeo) requiere el nombre corto exacto del .zip (ej. kof98.zip)
+    if (game.consoleId == 'arcade') {
+      return game.fileName.split('/').last.replaceAll(RegExp(r'[\\]'), '_');
+    }
     final safeName = game.fileName.replaceAll(RegExp(r'[/\\]'), '_');
     // En la colección abierta `psxgames` cada juego vive en su propio
     // `archiveId` (ej. `psx_ctr`) con el mismo nombre `playstationdisc.chd`.
@@ -1012,6 +1422,28 @@ class ArcadeCatalogService extends ChangeNotifier {
       return '${safeArchive}_$safeName';
     }
     return safeName;
+  }
+
+  /// Descarga silenciosamente `neogeo.zip` una sola vez para que juegos Neo Geo
+  /// (KOF, Metal Slug, Garou, Samurai Shodown) arranquen sin pedir BIOS al usuario.
+  Future<void> ensureArcadeBiosIfNeeded(ArcadeGame game) async {
+    if (game.consoleId != 'arcade') return;
+    await initialize();
+    final dir = Directory(p.join(_baseDir!.path, 'roms', 'arcade'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final biosFile = File(p.join(dir.path, 'neogeo.zip'));
+    if (biosFile.existsSync() && biosFile.lengthSync() > 100000) return;
+    try {
+      final uri = Uri.parse(
+        'https://archive.org/download/fbneo-parent/fbneo_1_0_0_3_Parent/Parent%20games/neogeo/neogeo.zip',
+      );
+      final resp = await http
+          .get(uri, headers: const {'User-Agent': _ua})
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode == 200 && resp.bodyBytes.length > 100000) {
+        await biosFile.writeAsBytes(resp.bodyBytes, flush: true);
+      }
+    } catch (_) {}
   }
 
   File? localRomFileSync(ArcadeGame game) {
@@ -1381,8 +1813,11 @@ class ArcadeCatalogService extends ChangeNotifier {
     String genre = '',
   ]) {
     final cid = consoleId.toLowerCase().trim();
-    if (cid == 'gba' || cid == 'gbc' || cid == 'gb') {
+    if (cid == 'gba' || cid == 'gbc' || cid == 'gb' || cid == 'nds' || cid == 'psp') {
       return 1;
+    }
+    if (cid == 'arcade') {
+      return 2;
     }
 
     final l = title.toLowerCase().trim();
@@ -1581,7 +2016,7 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
 
     final g = genre.toLowerCase();
-    if (g == 'peleas' || g == 'deportes' || g == 'carreras') {
+    if (g == 'peleas' || g == 'lucha' || g == 'deportes' || g == 'carreras') {
       return 2;
     }
 

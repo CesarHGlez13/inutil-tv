@@ -75,6 +75,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   bool _landscape = true;
   bool _muted = false;
   bool _paused = false;
+  bool _crtFilter = false;
   bool _showTouchControls = true;
   bool _useAnalogStick = false;
   bool _hapticsEnabled = true;
@@ -94,7 +95,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
   void initState() {
     super.initState();
     _showTouchControls = !TvModeService.instance.isTv;
-    _useAnalogStick = widget.game.consoleId == 'n64';
+    _useAnalogStick =
+        widget.game.consoleId == 'n64' || widget.game.consoleId == 'psp';
     _mpHost.addListener(_onMultiplayerChanged);
     _mpHost.setProCallbacks(
       onRtcSignal: _handleHostRtcSignal,
@@ -241,6 +243,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       final supported =
           await ArcadeNativeRetroService.isCoreSupported(widget.game.consoleId);
       if (supported && mounted) {
+        if (widget.game.consoleId == 'arcade') {
+          await ArcadeCatalogService.instance
+              .ensureArcadeBiosIfNeeded(widget.game);
+        }
         await _server.stop();
         final sramPath = '${saveFile.path}.srm';
         final session = await _nativeRetro.startSession(
@@ -1686,16 +1692,64 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
       );
     }
     if (_nativeSession != null) {
+      final isTouchConsole = widget.game.consoleId == 'nds';
       return Container(
         color: Colors.black,
         alignment: Alignment.center,
         child: AspectRatio(
           aspectRatio: _nativeSession!.aspectRatio,
-          child: RepaintBoundary(
-            child: Texture(
-              textureId: _nativeSession!.textureId,
-              filterQuality: FilterQuality.none,
-            ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              Widget view = RepaintBoundary(
+                child: Texture(
+                  textureId: _nativeSession!.textureId,
+                  filterQuality: FilterQuality.none,
+                ),
+              );
+              if (isTouchConsole) {
+                view = Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: (ev) {
+                    final w = constraints.maxWidth;
+                    final h = constraints.maxHeight;
+                    if (w > 0 && h > 0) {
+                      _nativeRetro.setPointer(
+                        ev.localPosition.dx / w,
+                        ev.localPosition.dy / h,
+                        pressed: true,
+                      );
+                    }
+                  },
+                  onPointerMove: (ev) {
+                    final w = constraints.maxWidth;
+                    final h = constraints.maxHeight;
+                    if (w > 0 && h > 0) {
+                      _nativeRetro.setPointer(
+                        ev.localPosition.dx / w,
+                        ev.localPosition.dy / h,
+                        pressed: true,
+                      );
+                    }
+                  },
+                  onPointerUp: (ev) {
+                    final w = constraints.maxWidth;
+                    final h = constraints.maxHeight;
+                    if (w > 0 && h > 0) {
+                      _nativeRetro.setPointer(
+                        ev.localPosition.dx / w,
+                        ev.localPosition.dy / h,
+                        pressed: false,
+                      );
+                    }
+                  },
+                  onPointerCancel: (_) {
+                    _nativeRetro.setPointer(0.5, 0.5, pressed: false);
+                  },
+                  child: view,
+                );
+              }
+              return view;
+            },
           ),
         ),
       );
@@ -1925,6 +1979,21 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen> {
                               onTap: () => unawaited(_triggerManualResync()),
                             ),
                         ],
+                        if (_isNativeActive)
+                          _HudActionChip(
+                            icon: Icons.tv_rounded,
+                            label: _crtFilter ? 'Pantalla: Retro' : 'Pantalla: Nítida',
+                            accent: _crtFilter ? const Color(0xFF10B981) : accent,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              final next = !_crtFilter;
+                              setState(() => _crtFilter = next);
+                              unawaited(_nativeRetro.setCrtFilter(next));
+                              _showToast(next
+                                  ? 'Filtro Retro activado'
+                                  : 'Pantalla nítida activada');
+                            },
+                          ),
                         if (!_isNativeActive)
                           _HudActionChip(
                             icon: Icons.speed_rounded,
