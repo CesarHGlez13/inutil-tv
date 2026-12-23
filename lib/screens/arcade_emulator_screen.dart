@@ -113,10 +113,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   bool get _isNativeActive => _nativeSession != null;
   bool get _isRollbackGuest => widget.rollbackClient != null;
-  int get _maxRollbackForConsole =>
-      (widget.game.consoleId == 'psp' || widget.game.consoleId == 'n64')
-          ? 12
-          : 18;
+  bool get _isHeavy3dConsole =>
+      widget.game.consoleId == 'ps1' ||
+      widget.game.consoleId == 'psp' ||
+      widget.game.consoleId == 'n64';
+  int get _maxRollbackForConsole => _isHeavy3dConsole ? 6 : 18;
 
   @override
   void initState() {
@@ -1006,7 +1007,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       ));
     }
     _startRollbackPacketPump();
-    final initialDelay = _rollbackDelay < 0 ? 2 : _rollbackDelay;
+    final initialDelay = _rollbackDelay < 0
+        ? (_isHeavy3dConsole ? 3 : 2)
+        : _rollbackDelay;
     _mpHost.sendRollbackSync(
       frame: syncFrame,
       delay: initialDelay,

@@ -218,6 +218,33 @@ void main() {
       expect(kt, contains('rollbackLocalSlot'));
       expect(kt, contains('nativeSetRollbackPlayerCount'));
       expect(kt, contains('"setRollbackPlayerCount"'));
+      expect(kt, contains('rollbackLocalSlot >= 0'));
+    });
+
+    test('PS1 online rollback: núcleos pesados 3D usan maxRollback=6, determinismo pcsx_rearmed, SyncHold, zlib nivel 6 y analog determinista', () {
+      final screen = File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
+      final nativeSvc = File('lib/services/arcade_native_retro_service.dart').readAsStringSync();
+      final rb = File('android/app/src/main/cpp/inutix_rollback.cpp').readAsStringSync();
+      final eng = File('android/app/src/main/cpp/inutix_retro_engine.cpp').readAsStringSync();
+
+      expect(screen, contains('_isHeavy3dConsole'));
+      expect(screen, contains("widget.game.consoleId == 'ps1'"));
+      expect(screen, contains('? 6'));
+      expect(nativeSvc, contains('if (!is3dAnalogConsole || _rollbackActive)'));
+
+      expect(rb, contains('beginSyncHold'));
+      expect(rb, contains('syncHoldActive_'));
+      expect(rb, contains('heavyCore_'));
+      expect(rb, contains('const int level = (srcLen >= 512u * 1024u) ? 6 : 1;'));
+      expect(rb, contains('if (f > rollbackFrom)'));
+      expect(rb, contains('if (!heavyCore_ && pkt.checksum != 0'));
+
+      expect(eng, contains('pcsx_rearmed_gpu_thread_rendering'));
+      expect(eng, contains('pcsx_rearmed_spu_thread'));
+      expect(eng, contains('pcsx_rearmed_drc_thread'));
+      expect(eng, contains('pcsx_rearmed_cd_readahead'));
+      expect(eng, contains('pcsx_rearmed_memcard2'));
+      expect(eng, contains('beginSyncHold(cf, 2200)'));
     });
   });
 }

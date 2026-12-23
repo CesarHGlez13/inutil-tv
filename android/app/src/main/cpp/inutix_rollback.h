@@ -103,6 +103,10 @@ public:
     void requestResync();
     /// Limpia la bandera `needsResync_` una vez que el anfitrión envía el snapshot.
     void clearNeedsResync();
+    /// Pausa brevemente el reloj de frames en núcleos pesados (PS1/N64/PSP) mientras
+    /// el invitado descarga y aplica el snapshot inicial, liberándose al instante al recibir su primer paquete.
+    void beginSyncHold(int32_t holdFrame, uint32_t maxHoldMs = 2200);
+    bool isSyncHolding() const;
 
     bool isActive() const;
     int localSlot() const { return localSlot_; }
@@ -175,6 +179,12 @@ private:
     int inputDelay_ = 1;
     bool autoDelay_ = true;
     int maxRollback_ = 14;
+    bool heavyCore_ = false;
+    int ringCap_ = kStateRingSize;
+    bool syncHoldActive_ = false;
+    int32_t syncHoldFrame_ = 0;
+    uint32_t syncHoldStartMs_ = 0;
+    uint32_t syncHoldMaxMs_ = 2200;
 
     int32_t currentFrame_ = 0;
     int32_t simFrame_ = 0;

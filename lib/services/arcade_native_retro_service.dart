@@ -125,6 +125,7 @@ class ArcadeNativeRetroService {
   final List<List<int>> _slotAxes = List.generate(4, (_) => [0, 0, 0, 0]);
   final List<List<int>> _slotRawAxes = List.generate(4, (_) => [0, 0, 0, 0, 0, 0, 0, 0]);
   String _activeConsoleId = 'snes';
+  bool _rollbackActive = false;
 
   static bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -151,6 +152,7 @@ class ArcadeNativeRetroService {
     for (var i = 0; i < 4; i++) {
       _slotMasks[i] = 0;
     }
+    _rollbackActive = false;
     try {
       _activeConsoleId = consoleId.toLowerCase();
       final res = await _ch.invokeMethod<Map<Object?, Object?>>('startSession', {
@@ -198,12 +200,12 @@ class ArcadeNativeRetroService {
           raw[ai] = val;
           analogDirty = true;
         }
-        // Solo reflejar stick izquierdo en D-Pad para consolas 2D que no leen ANALOG.
-        // NUNCA en N64/PS1/PSP porque el D-Pad controla cámara/armas/ítems aparte!
+        // Solo reflejar stick izquierdo en D-Pad para consolas 2D o durante multijugador
+        // GGPO rollback (que sincroniza máscara digital en PS1/N64/PSP sin desync).
         final is3dAnalogConsole = _activeConsoleId == 'n64' ||
             _activeConsoleId == 'ps1' ||
             _activeConsoleId == 'psp';
-        if (!is3dAnalogConsole) {
+        if (!is3dAnalogConsole || _rollbackActive) {
           if (idx == 16) {
             mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
           } else if (idx == 17) {
@@ -360,6 +362,7 @@ class ArcadeNativeRetroService {
   }) async {
     if (!_isAndroid) return 0;
     try {
+      _rollbackActive = true;
       return (await _ch.invokeMethod<int>('startRollback', {
             'localSlot': localSlot,
             'playerCount': playerCount,
@@ -377,6 +380,7 @@ class ArcadeNativeRetroService {
   }
 
   Future<void> stopRollback() async {
+    _rollbackActive = false;
     if (!_isAndroid) return;
     try {
       await _ch.invokeMethod<bool>('stopRollback');
@@ -587,6 +591,7 @@ class ArcadeNativeRetroService {
     for (var i = 0; i < 4; i++) {
       _slotMasks[i] = 0;
     }
+    _rollbackActive = false;
     try {
       await _ch.invokeMethod<bool>('stopSession');
     } catch (_) {}

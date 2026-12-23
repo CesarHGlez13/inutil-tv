@@ -468,6 +468,24 @@ int16_t retroInputStateCb(unsigned port, unsigned device, unsigned index, unsign
     if (port >= 4) return 0;
 
     if (device == RETRO_DEVICE_ANALOG) {
+        if (gEngine.rollback.isActive()) {
+            // En GGPO rollback, sintetizar stick izquierdo de forma 100% determinista desde
+            // el D-Pad sincronizado (nunca leer ejes locales no transmitidos por red).
+            if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+                uint16_t m = gEngine.rollback.activeInputForPort(static_cast<int>(port));
+                if (id == RETRO_DEVICE_ID_ANALOG_X) {
+                    int16_t vx = 0;
+                    if (m & (1u << 6)) vx = -32767;
+                    else if (m & (1u << 7)) vx = 32767;
+                    return vx;
+                }
+                int16_t vy = 0;
+                if (m & (1u << 4)) vy = -32767;
+                else if (m & (1u << 5)) vy = 32767;
+                return vy;
+            }
+            return 0;
+        }
         if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
             return (id == RETRO_DEVICE_ID_ANALOG_X)
                 ? gEngine.analogLX[port].load(std::memory_order_relaxed)
@@ -696,9 +714,15 @@ void emulationLoop() {
                 localMask, saveFn, loadFn, stepFn, relaySendFn);
 
             int32_t cf = gEngine.rollback.currentFrame();
-            if (gEngine.wantSnapshot.exchange(false, std::memory_order_acq_rel) || (cf % 120 == 0)) {
+            if (gEngine.wantSnapshot.exchange(false, std::memory_order_acq_rel)) {
                 std::vector<uint8_t> snap;
                 if (serializeCoreInto(snap)) {
+                    const bool isHeavySnap = snap.size() >= (512u * 1024u);
+                    if (isHeavySnap) {
+                        // En PS1/N64/PSP (estados de varios MB), pausar el reloj en este frame exacto
+                        // mientras el invitado descarga/aplica el snapshot (libera al instante al recibir su primer paquete).
+                        gEngine.rollback.beginSyncHold(cf, 2200);
+                    }
                     {
                         std::lock_guard<std::mutex> lk(gEngine.snapshotMu);
                         gEngine.latestStateRaw.swap(snap);
@@ -934,9 +958,15 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
 
     // Opciones óptimas por núcleo para 60 FPS fluidos hasta en MediaTek gama media/baja
     gEngine.coreVars.clear();
-    // PS1 (2x NEON HD real + 60 FPS)
+    // PS1 (2x NEON HD real + 60 FPS + determinismo estricto para multijugador GGPO)
     gEngine.coreVars["pcsx_rearmed_bios"] = "auto";
     gEngine.coreVars["pcsx_rearmed_drc"] = "enabled";
+    gEngine.coreVars["pcsx_rearmed_drc_thread"] = "disabled";
+    gEngine.coreVars["pcsx_rearmed_gpu_thread_rendering"] = "disabled";
+    gEngine.coreVars["pcsx_rearmed_spu_thread"] = "disabled";
+    gEngine.coreVars["pcsx_rearmed_cd_readahead"] = "0";
+    gEngine.coreVars["pcsx_rearmed_cd_turbo"] = "disabled";
+    gEngine.coreVars["pcsx_rearmed_memcard2"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_neon_enhancement_enable"] = "enabled";
     gEngine.coreVars["pcsx_rearmed_neon_enhancement_no_main"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_neon_interlace_enable"] = "disabled";
@@ -1264,7 +1294,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeCaptureCompressedState(JNIEnv* env
         std::unique_lock<std::mutex> lk(gEngine.snapshotMu);
         uint64_t prevSeq = gEngine.snapshotSeq;
         gEngine.wantSnapshot.store(true, std::memory_order_release);
-        gEngine.snapshotCv.wait_for(lk, std::chrono::milliseconds(60), [&] {
+        gEngine.snapshotCv.wait_for(lk, std::chrono::milliseconds(250), [&] {
             return gEngine.snapshotSeq != prevSeq || !gEngine.running.load();
         });
         raw = gEngine.latestStateRaw;

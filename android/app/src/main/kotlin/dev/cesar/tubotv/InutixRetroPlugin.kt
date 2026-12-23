@@ -317,8 +317,9 @@ class InutixRetroPlugin(
         if (hatX > 0.5f) hatMask = hatMask or (1 shl 7)
         if (hatY < -0.5f) hatMask = hatMask or (1 shl 4)
         if (hatY > 0.5f) hatMask = hatMask or (1 shl 5)
-        // En consolas 2D (sin stick analógico nativo), el stick izquierdo también mueve el D-Pad
-        if (lastConsoleId !in setOf("n64", "ps1", "psp")) {
+        // En consolas 2D o durante multijugador GGPO rollback (que sincroniza máscara digital),
+        // el stick izquierdo también mueve el D-Pad para evitar controles muertos o desync en PS1/N64/PSP.
+        if (rollbackLocalSlot >= 0 || lastConsoleId !in setOf("n64", "ps1", "psp")) {
             if (lx < -0.45f) hatMask = hatMask or (1 shl 6)
             if (lx > 0.45f) hatMask = hatMask or (1 shl 7)
             if (ly < -0.45f) hatMask = hatMask or (1 shl 4)

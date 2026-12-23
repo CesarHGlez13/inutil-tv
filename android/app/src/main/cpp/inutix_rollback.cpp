@@ -51,13 +51,17 @@ uint32_t RollbackEngine::crc32(const uint8_t* data, size_t len) {
 
 bool RollbackEngine::compressState(const uint8_t* src, size_t srcLen, std::vector<uint8_t>& out) {
     if (!src || srcLen == 0) return false;
-    // Prefijo de 4 bytes con el tamaño sin comprimir (little-endian) + flujo zlib nivel 1 (ultra rápido)
+    // Prefijo de 4 bytes con el tamaño sin comprimir (little-endian) + flujo zlib:
+    // - Nivel 1 para núcleos 2D ligeros (<512 KB, ~1 ms)
+    // - Nivel 6 para núcleos 3D pesados (PS1/N64/PSP >=512 KB): reduce ~35-40% el snapshot
+    //   para caber holgado bajo 3 MB Base64 en api.inutix.com y acelerar 2x la subida en 4G/Wi-Fi.
+    const int level = (srcLen >= 512u * 1024u) ? 6 : 1;
     uLongf bound = ::compressBound(static_cast<uLong>(srcLen));
     out.resize(4 + bound);
     uint32_t rawSize = static_cast<uint32_t>(srcLen);
     std::memcpy(out.data(), &rawSize, 4);
     uLongf destLen = bound;
-    int rc = ::compress2(out.data() + 4, &destLen, src, static_cast<uLong>(srcLen), 1);
+    int rc = ::compress2(out.data() + 4, &destLen, src, static_cast<uLong>(srcLen), level);
     if (rc != Z_OK) {
         out.clear();
         return false;
@@ -96,8 +100,12 @@ void RollbackEngine::start(int localSlot,
         udpDirect_ = false;
     }
     autoDelay_ = (inputDelay < 0);
-    inputDelay_ = autoDelay_ ? 2 : std::clamp(inputDelay, 0, 6);
     maxRollback_ = std::clamp(maxRollback, 2, kStateRingSize - 2);
+    // Núcleos 3D pesados (PS1/N64/PSP usan maxRollback<=8): retraso base de 3f para evitar
+    // rollbacks constantes (que vacían el JIT dynarec y serializan 4-16 MB) y ring compacto.
+    heavyCore_ = (maxRollback_ <= 8);
+    ringCap_ = heavyCore_ ? std::min(kStateRingSize, maxRollback_ + 4) : kStateRingSize;
+    inputDelay_ = autoDelay_ ? (heavyCore_ ? 3 : 2) : std::clamp(inputDelay, 0, 6);
     currentFrame_ = std::max<int32_t>(0, initialFrame);
     simFrame_ = currentFrame_;
     confirmedFrame_ = currentFrame_ - 1;
@@ -109,6 +117,9 @@ void RollbackEngine::start(int localSlot,
     jitterMs_ = 0;
     needsResync_ = false;
     peerStalled_ = false;
+    syncHoldActive_ = false;
+    syncHoldFrame_ = currentFrame_;
+    syncHoldStartMs_ = 0;
     remoteChecksumFrame_ = -1;
     remoteChecksum_ = 0;
     lastLocalChecksumFrame_ = -1;
@@ -116,7 +127,8 @@ void RollbackEngine::start(int localSlot,
     uint32_t now = nowMs();
     lastPingSentMs_ = 0;
     lastAutoDelayMs_ = now;
-    lastResyncReqMs_ = 0;
+    // Gracia inicial tras arrancar para evitar tormentas de resync mientras llega el snapshot inicial
+    lastResyncReqMs_ = now;
     sessionStartMs_ = now;
 
     for (int p = 0; p < kMaxPlayers; ++p) {
@@ -138,6 +150,9 @@ void RollbackEngine::start(int localSlot,
     for (int i = 0; i < kStateRingSize; ++i) {
         stateRing_[i].frame = -1;
         stateRing_[i].crc = 0;
+        if (i >= ringCap_) {
+            std::vector<uint8_t>().swap(stateRing_[i].data);
+        }
     }
 
     // Sembrar los primeros `inputDelay_` frames locales con 0 para arranque limpio
@@ -155,7 +170,13 @@ void RollbackEngine::stop() {
     active_ = false;
     udpDirect_ = false;
     peerStalled_ = false;
+    syncHoldActive_ = false;
     lockTicks_ = 0;
+    for (int i = 0; i < kStateRingSize; ++i) {
+        stateRing_[i].frame = -1;
+        stateRing_[i].crc = 0;
+        std::vector<uint8_t>().swap(stateRing_[i].data);
+    }
     closeUdpSocket();
 }
 
@@ -218,6 +239,22 @@ void RollbackEngine::clearNeedsResync() {
     std::lock_guard<std::mutex> lk(mu_);
     needsResync_ = false;
     lastResyncReqMs_ = nowMs();
+}
+
+void RollbackEngine::beginSyncHold(int32_t holdFrame, uint32_t maxHoldMs) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!active_) return;
+    syncHoldActive_ = true;
+    syncHoldFrame_ = std::max<int32_t>(0, holdFrame);
+    syncHoldStartMs_ = nowMs();
+    syncHoldMaxMs_ = std::clamp<uint32_t>(maxHoldMs, 300u, 3500u);
+    lastResyncReqMs_ = syncHoldStartMs_;
+    RB_LOGI("SyncHold activado en frame=%d (max=%ums)", syncHoldFrame_, syncHoldMaxMs_);
+}
+
+bool RollbackEngine::isSyncHolding() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return syncHoldActive_;
 }
 
 bool RollbackEngine::isActive() const {
@@ -714,11 +751,25 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
         }
     }
 
-    // Solo disparar resync automático ante brecha real grande (>maxRollback+20) o retorno
-    // tras corte/segundo plano, con enfriamiento de 8 s para NO saturar datos móviles 4G.
+    // Si el anfitrión estaba en SyncHold esperando a que el invitado cargara el snapshot
+    // pesado (PS1/N64/PSP), liberar al instante cuando llegue su primer paquete sincronizado.
+    if (syncHoldActive_ &&
+        pkt.frame >= (syncHoldFrame_ - 4) &&
+        pkt.frame <= (syncHoldFrame_ + 24)) {
+        syncHoldActive_ = false;
+        lastResyncReqMs_ = now;
+        RB_LOGI("SyncHold liberado en frame=%d (rx slot=%d frame=%d)", syncHoldFrame_, slot, pkt.frame);
+    }
+
+    // Solo disparar resync automático ante brecha real grande o retorno tras corte/segundo plano.
+    // En núcleos 3D pesados (PS1/N64/PSP) usar umbral y enfriamiento mayores para evitar tormentas
+    // de snapshots multi-megabyte sobre datos móviles 4G.
     const int32_t frameGap = std::abs(pkt.frame - currentFrame_);
-    if (((pkt.flags & 1) != 0 || wasStalled || frameGap > (maxRollback_ + 20)) &&
-        (now - lastResyncReqMs_ > 8000)) {
+    const int32_t gapLimit = heavyCore_ ? (maxRollback_ + 45) : (maxRollback_ + 20);
+    const uint32_t resyncCooldownMs = heavyCore_ ? 14000u : 8000u;
+    if (!syncHoldActive_ &&
+        ((pkt.flags & 1) != 0 || wasStalled || frameGap > gapLimit) &&
+        (now - lastResyncReqMs_ > resyncCooldownMs)) {
         needsResync_ = true;
         lastResyncReqMs_ = now;
     }
@@ -741,8 +792,10 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
         }
     }
 
-    // Verificación CRC32 anti-desync solo sobre frames 100% confirmados (múltiplos de 180)
-    if (pkt.checksum != 0 && pkt.ackFrame >= 180) {
+    // Verificación CRC32 anti-desync solo para núcleos 2D deterministas (<1 MB).
+    // En PS1/N64/PSP, el savestate incluye buffers internos SPU/GPU/padding no deterministas
+    // cuyo CRC32 difiere entre equipos aunque estén en perfecta sincronía.
+    if (!heavyCore_ && pkt.checksum != 0 && pkt.ackFrame >= 180) {
         int32_t chkFrame = pkt.ackFrame - (pkt.ackFrame % 180);
         remoteChecksumFrame_ = chkFrame;
         remoteChecksum_ = pkt.checksum;
@@ -766,8 +819,10 @@ void RollbackEngine::resetTimelineToFrame(int32_t frame,
     confirmedFrame_ = currentFrame_ - 1;
     needsResync_ = false;
     peerStalled_ = false;
+    syncHoldActive_ = false;
     lockTicks_ = 0;
     const uint32_t now = nowMs();
+    lastResyncReqMs_ = now;
     for (int p = 0; p < kMaxPlayers; ++p) {
         remoteNewestFrame_[p] = currentFrame_ - 1;
         lastConfirmedMask_[p] = 0;
@@ -788,10 +843,10 @@ void RollbackEngine::resetTimelineToFrame(int32_t frame,
         h.confirmed[localSlot_] = true;
     }
     if (stateData && stateSize > 0) {
-        auto& slot = stateRing_[currentFrame_ % kStateRingSize];
+        auto& slot = stateRing_[currentFrame_ % ringCap_];
         slot.frame = currentFrame_;
         slot.data.assign(stateData, stateData + stateSize);
-        slot.crc = crc32(stateData, stateSize);
+        slot.crc = heavyCore_ ? 0u : crc32(stateData, stateSize);
     }
 }
 
@@ -820,7 +875,7 @@ uint16_t RollbackEngine::getInputFor(int32_t frame, int port) const {
 }
 
 void RollbackEngine::saveRingState(int32_t frame, const SaveStateFn& saveFn) {
-    auto& slot = stateRing_[frame % kStateRingSize];
+    auto& slot = stateRing_[frame % ringCap_];
     if (saveFn(slot.data)) {
         slot.frame = frame;
         slot.crc = 0;
@@ -979,21 +1034,39 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             return 0;
         }
 
-        // 1. Auto-ajuste suave de inputDelay en datos móviles (cada 1.5 s) para fluidez sin teleport
+        // 0. SyncHold activo (núcleos pesados PS1/N64/PSP esperando confirmación tras subir snapshot):
+        //    mantiene UDP/WS vivos sin adelantar el reloj para arrancar en frameGap = 0.
         const uint32_t now = nowMs();
+        if (syncHoldActive_) {
+            if ((now - syncHoldStartMs_) >= syncHoldMaxMs_) {
+                syncHoldActive_ = false;
+                lastResyncReqMs_ = now;
+                RB_LOGI("SyncHold timeout (%ums) en frame=%d", syncHoldMaxMs_, syncHoldFrame_);
+            } else {
+                int32_t holdInputFrame = currentFrame_ + inputDelay_;
+                recordLocalInput(holdInputFrame, 0);
+                sendInputPacketLocked(holdInputFrame, relaySendFn);
+                return 10;
+            }
+        }
+
+        // 1. Auto-ajuste suave de inputDelay en datos móviles (cada 1.5 s) para fluidez sin teleport.
+        //    En núcleos pesados 3D (PS1/N64/PSP), piso de 3f + margen de 1f extra para evitar
+        //    rollbacks frecuentes que vacían el JIT dynarec y serializan estados multi-MB.
         if (autoDelay_ && pingMs_ > 0 && (now - lastAutoDelayMs_ >= 1500)) {
             lastAutoDelayMs_ = now;
-            int32_t oneWayBudget = (pingMs_ / 2) + jitterMs_;
-            int targetDelay = 1;
+            int32_t oneWayBudget = (pingMs_ / 2) + jitterMs_ + (heavyCore_ ? 14 : 0);
+            const int minDelay = heavyCore_ ? 3 : 1;
+            int targetDelay = minDelay;
             if (oneWayBudget > 185) targetDelay = 6;
             else if (oneWayBudget > 142) targetDelay = 5;
             else if (oneWayBudget > 102) targetDelay = 4;
-            else if (oneWayBudget > 62) targetDelay = 3;
-            else if (oneWayBudget > 28) targetDelay = 2;
+            else if (oneWayBudget > 62) targetDelay = std::max(minDelay, 3);
+            else if (oneWayBudget > 28) targetDelay = std::max(minDelay, 2);
             if (targetDelay > inputDelay_) {
                 inputDelay_ = std::min(6, inputDelay_ + 1);
             } else if (targetDelay < inputDelay_) {
-                inputDelay_ = std::max(1, inputDelay_ - 1);
+                inputDelay_ = std::max(minDelay, inputDelay_ - 1);
             }
         }
 
@@ -1068,7 +1141,7 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
 
     // 4. EJECUTAR ROLLBACK REAL (si hubo misprediction)
     if (rollbackFrom >= 0 && rollbackFrom < targetFrame) {
-        const auto& saved = stateRing_[rollbackFrom % kStateRingSize];
+        const auto& saved = stateRing_[rollbackFrom % ringCap_];
         if (saved.frame == rollbackFrom && !saved.data.empty() && loadFn(saved.data.data(), saved.data.size())) {
             int32_t depth = targetFrame - rollbackFrom;
             {
@@ -1088,7 +1161,11 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
                         }
                     }
                 }
-                saveRingState(f, saveFn);
+                // En f == rollbackFrom acabamos de restaurar exactamente ese estado: evitar
+                // re-serializar 4.5 MB redundantes en PS1/N64/PSP.
+                if (f > rollbackFrom) {
+                    saveRingState(f, saveFn);
+                }
                 stepFn(/*isRollback=*/true);
             }
         }
@@ -1110,9 +1187,11 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             }
             if (!allOk) break;
             confirmedFrame_ = next;
-            if (confirmedFrame_ > 0 && (confirmedFrame_ % 180) == 0) {
-                auto& s = stateRing_[confirmedFrame_ % kStateRingSize];
-                if (s.frame == confirmedFrame_ && !s.data.empty()) {
+            if (!heavyCore_ && confirmedFrame_ > 0 && (confirmedFrame_ % 180) == 0) {
+                auto& s = stateRing_[confirmedFrame_ % ringCap_];
+                if (s.frame == confirmedFrame_ &&
+                    !s.data.empty() &&
+                    s.data.size() < (1024u * 1024u)) {
                     s.crc = crc32(s.data.data(), s.data.size());
                     lastLocalChecksumFrame_ = confirmedFrame_;
                     lastLocalChecksum_ = s.crc;
