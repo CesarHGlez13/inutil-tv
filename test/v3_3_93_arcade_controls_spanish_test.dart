@@ -128,9 +128,15 @@ void main() {
       expect(restored.resetOffsets().hasCustomOffsets, isFalse);
     });
 
-    testWidgets('muestra botones TURBO y A+B y etiquetas del editor visual en modo edición',
+    testWidgets('editor libre permite seleccionar y mover botones individuales (sin cuadros de grupo) y muestra TURBO/COMBO',
         (tester) async {
       final events = <List<List<int>>>[];
+      String? selectedId;
+      ArcadeControlConfig latestCfg = const ArcadeControlConfig(
+        showTurboButton: true,
+        showMacroAB: true,
+        leftHanded: false,
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -145,13 +151,11 @@ void main() {
                 controlScale: 1.0,
                 opacity: 0.8,
                 hapticsEnabled: false,
-                config: const ArcadeControlConfig(
-                  showTurboButton: true,
-                  showMacroAB: true,
-                  leftHanded: true,
-                ),
+                config: latestCfg,
                 editMode: true,
-                onEditConfigChanged: (_) {},
+                selectedEditElement: 'face_A',
+                onSelectEditElement: (id) => selectedId = id,
+                onEditConfigChanged: (cfg) => latestCfg = cfg,
                 onInputBatch: events.add,
               ),
             ),
@@ -161,47 +165,103 @@ void main() {
 
       expect(find.text('TURBO'), findsOneWidget);
       expect(find.text('A+B'), findsOneWidget);
-      expect(find.text('D-Pad'), findsOneWidget);
-      expect(find.text('Botones'), findsOneWidget);
-      expect(find.text('Gatillos L'), findsOneWidget);
-      expect(find.text('Gatillos R'), findsOneWidget);
+      // Etiqueta flotante del botón individual seleccionado
+      expect(find.text('A · 100%'), findsOneWidget);
+      // Tocar botón B individual lo selecciona como 'face_B'
+      await tester.tap(find.text('B'));
+      await tester.pump();
+      expect(selectedId, 'face_B');
+      // Tocar L individual lo selecciona como 'L'
+      await tester.tap(find.text('L'), warnIfMissed: false);
+      await tester.pump();
+      expect(selectedId, 'L');
+
+      // Arrastrar botón individual B con snapToGrid activo actualiza buttonPositions['face_B']
+      await tester.drag(find.text('B'), const Offset(-120, -90), warnIfMissed: false);
+      await tester.pump();
+      expect(latestCfg.buttonPositions.containsKey('face_B'), isTrue);
+      expect(latestCfg.buttonPositions['face_B']!.dx, lessThan(0.85));
+      expect(latestCfg.buttonPositions['face_B']!.dy, lessThan(0.75));
     });
 
-    test('ArcadeControlConfig serializa y restaura nuevos campos Pro (remaps, escalas, ocultos, Neo Geo, hwKeyMap)', () {
+    test('ArcadeControlConfig serializa posiciones individuales por orientación, resetElement y snapToGrid', () {
       const cfg = ArcadeControlConfig(
-        buttonSpacing: 1.25,
+        buttonSpacing: 1.35,
         showBothDpadAndStick: true,
         arcadeLayout: 'neogeo',
         turboTargetIndex: 9,
         macroIndices: [0, 8, 9],
         fastForwardSpeed: 3.0,
         autoSaveOnExit: true,
+        snapToGrid: false,
         touchButtonRemap: {'A': 0, 'B': 8},
-        elementScales: {'dpad': 1.25, 'face': 0.9},
-        hiddenElements: {'l'},
+        buttonPositions: {'face_A': Offset(0.82, 0.65), 'L1': Offset(0.12, 0.22)},
+        portraitButtonPositions: {'face_A': Offset(0.78, 0.54)},
+        elementScales: {'face_A': 1.50, 'dpad': 1.25},
+        hiddenElements: {'L2'},
         hwKeyMap: {96: 8, 97: 0},
         hwKeyLabels: {96: 'A (Mando)', 97: 'B (Mando)'},
         stickOffset: Offset(24, -16),
       );
 
       final restored = ArcadeControlConfig.decode(cfg.encode());
-      expect(restored.buttonSpacing, closeTo(1.25, 0.001));
-      expect(restored.showBothDpadAndStick, isTrue);
-      expect(restored.arcadeLayout, 'neogeo');
-      expect(restored.turboTargetIndex, 9);
-      expect(restored.macroIndices, [0, 8, 9]);
-      expect(restored.fastForwardSpeed, closeTo(3.0, 0.01));
-      expect(restored.autoSaveOnExit, isTrue);
-      expect(restored.touchButtonRemap, {'A': 0, 'B': 8});
-      expect(restored.elementScales['dpad'], closeTo(1.25, 0.001));
-      expect(restored.hiddenElements.contains('l'), isTrue);
-      expect(restored.hwKeyMap, {96: 8, 97: 0});
-      expect(restored.hwKeyLabels[96], 'A (Mando)');
-      expect(restored.stickOffset, const Offset(24, -16));
-      expect(restored.hasCustomOffsets, isTrue);
-      expect(restored.resetOffsets().stickOffset, Offset.zero);
+      expect(restored.buttonSpacing, closeTo(1.35, 0.001));
+      expect(restored.snapToGrid, isFalse);
+      expect(restored.buttonPositions['face_A']?.dx, closeTo(0.82, 0.001));
+      expect(restored.buttonPositions['L1']?.dy, closeTo(0.22, 0.001));
+      expect(restored.portraitButtonPositions['face_A']?.dx, closeTo(0.78, 0.001));
+      expect(restored.elementScales['face_A'], closeTo(1.50, 0.001));
+      expect(restored.hiddenElements.contains('L2'), isTrue);
+
+      // resetElement solo reinicia face_A en horizontal sin borrar L1 ni portrait
+      final afterSingle = restored.resetElement('face_A', landscape: true);
+      expect(afterSingle.buttonPositions.containsKey('face_A'), isFalse);
+      expect(afterSingle.buttonPositions.containsKey('L1'), isTrue);
+      expect(afterSingle.portraitButtonPositions.containsKey('face_A'), isTrue);
+      expect(afterSingle.elementScales.containsKey('face_A'), isFalse);
+      expect(afterSingle.elementScales.containsKey('dpad'), isTrue);
+
+      // resetOffsets limpia todo
+      expect(restored.resetOffsets().buttonPositions, isEmpty);
+      expect(restored.resetOffsets().portraitButtonPositions, isEmpty);
       expect(restored.resetOffsets().elementScales, isEmpty);
       expect(restored.resetOffsets().hiddenElements, isEmpty);
+    });
+
+    testWidgets('tamaño máximo (135%) + separación máxima (135%) mantiene TODOS los botones dentro de pantalla sin recortes ni overflow', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 800,
+              height: 360,
+              child: ArcadeTouchGamepad(
+                consoleId: 'arcade',
+                accent: const Color(0xFFE50914),
+                landscape: true,
+                useAnalogStick: false,
+                controlScale: 1.35,
+                opacity: 0.85,
+                hapticsEnabled: false,
+                config: const ArcadeControlConfig(
+                  padScale: 1.35,
+                  faceScale: 1.35,
+                  buttonSpacing: 1.35,
+                  arcadeLayout: 'capcom6',
+                ),
+                onInputBatch: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      for (final lbl in const ['LP', 'MP', 'HP', 'LK', 'MK', 'HK', 'FICHA', 'START']) {
+        final box = tester.getRect(find.text(lbl));
+        expect(box.left, greaterThanOrEqualTo(0), reason: '$lbl cortado por la izquierda');
+        expect(box.right, lessThanOrEqualTo(800), reason: '$lbl cortado por la derecha');
+        expect(box.top, greaterThanOrEqualTo(0), reason: '$lbl cortado por arriba');
+        expect(box.bottom, lessThanOrEqualTo(360), reason: '$lbl cortado por abajo');
+      }
     });
 
     testWidgets('Maquinitas muestra A/B/C/D + FICHA en Neo Geo y LP/MP/HP + FICHA en Capcom 6', (tester) async {

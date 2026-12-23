@@ -5,16 +5,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 /// Configuración avanzada persistente del mando táctil y físico de Inutix Arcade.
+///
+/// Soporta posicionamiento libre normalizado (0..1) por botón INDIVIDUAL de forma
+/// independiente para Horizontal (`buttonPositions`) y Vertical (`portraitButtonPositions`),
+/// escala individual (`elementScales`), visibilidad individual (`hiddenElements`),
+/// cuadrícula magnética (`snapToGrid`) y remapeo táctil + mando Bluetooth/USB.
 @immutable
 class ArcadeControlConfig {
-  final double padScale; // 0.75..1.35 (D-Pad / Stick)
-  final double faceScale; // 0.75..1.35 (Botones de acción A/B/X/Y)
-  final double buttonSpacing; // 0.78..1.30 (Separación entre botones de acción)
+  final double padScale; // 0.75..1.35 (D-Pad / Stick global)
+  final double faceScale; // 0.75..1.35 (Botones de acción global)
+  final double buttonSpacing; // 0.78..1.35 (Separación libre entre botones)
   final double opacity; // 0.18..1.0
   final double deadzone; // 0.08..0.35
   final int hapticLevel; // 0 = Apagada, 1 = Suave, 2 = Fuerte
   final bool leftHanded; // Invierte D-Pad a la derecha y botones a la izquierda
-  final bool showBothDpadAndStick; // Mostrar D-Pad y Stick simultáneos (ideal N64/PS1/PSP)
+  final bool showBothDpadAndStick; // Mostrar D-Pad y Stick simultáneos (N64/PS1/PSP)
   final String arcadeLayout; // 'capcom6' (6 botones) | 'neogeo' (A/B/C/D)
   final bool showTurboButton; // Botón dedicado de disparo rápido (15 Hz)
   final int turboTargetIndex; // Índice Libretro al que dispara TURBO (default 8 = A)
@@ -24,16 +29,21 @@ class ArcadeControlConfig {
   final String aspectMode; // 'original' | 'wide' | 'stretch'
   final double fastForwardSpeed; // 1.5 | 2.0 | 3.0
   final bool autoSaveOnExit; // Guarda automáticamente en la ranura activa al salir
+  final bool snapToGrid; // Cuadrícula magnética de alineación en el editor visual
   // Remapeo táctil (etiqueta/clave de botón -> índice Libretro 0..15)
   final Map<String, int> touchButtonRemap;
-  // Escala individual por grupo en el editor visual ('dpad','stick','face','l','r','sys')
+  // Posición normalizada (0..1, 0..1) por botón individual en Horizontal
+  final Map<String, Offset> buttonPositions;
+  // Posición normalizada (0..1, 0..1) por botón individual en Vertical
+  final Map<String, Offset> portraitButtonPositions;
+  // Escala individual por botón/elemento (0.55..1.75)
   final Map<String, double> elementScales;
-  // Elementos ocultos en pantalla ('l','r','sys','ff')
+  // Elementos ocultos individualmente (ej. 'L2', 'FF', 'face_D', 'SELECT')
   final Set<String> hiddenElements;
   // Remapeo personalizado de mandos físicos Bluetooth/USB (Android keyCode -> bit 0..15)
   final Map<int, int> hwKeyMap;
   final Map<int, String> hwKeyLabels;
-  // Offsets arrastrables en modo horizontal (px relativos a su ancla)
+  // Offsets legacy (conservados por retrocompatibilidad con perfiles viejos)
   final Offset dpadOffset;
   final Offset stickOffset;
   final Offset faceOffset;
@@ -45,7 +55,7 @@ class ArcadeControlConfig {
     this.padScale = 1.0,
     this.faceScale = 1.0,
     this.buttonSpacing = 1.0,
-    this.opacity = 0.72,
+    this.opacity = 0.74,
     this.deadzone = 0.16,
     this.hapticLevel = 1,
     this.leftHanded = false,
@@ -59,7 +69,10 @@ class ArcadeControlConfig {
     this.aspectMode = 'original',
     this.fastForwardSpeed = 2.0,
     this.autoSaveOnExit = false,
+    this.snapToGrid = true,
     this.touchButtonRemap = const {},
+    this.buttonPositions = const {},
+    this.portraitButtonPositions = const {},
     this.elementScales = const {},
     this.hiddenElements = const {},
     this.hwKeyMap = const {},
@@ -93,9 +106,12 @@ class ArcadeControlConfig {
   bool get hapticsEnabled => hapticLevel > 0;
 
   double scaleForElement(String id) =>
-      (elementScales[id] ?? 1.0).clamp(0.65, 1.45);
+      (elementScales[id] ?? 1.0).clamp(0.55, 1.75);
 
   bool isElementHidden(String id) => hiddenElements.contains(id);
+
+  Map<String, Offset> positionsFor({required bool landscape}) =>
+      landscape ? buttonPositions : portraitButtonPositions;
 
   String get macroLabel {
     if (macroIndices.isEmpty) return 'COMBO';
@@ -113,6 +129,8 @@ class ArcadeControlConfig {
   }
 
   bool get hasCustomOffsets =>
+      buttonPositions.isNotEmpty ||
+      portraitButtonPositions.isNotEmpty ||
       dpadOffset != Offset.zero ||
       stickOffset != Offset.zero ||
       faceOffset != Offset.zero ||
@@ -140,7 +158,10 @@ class ArcadeControlConfig {
     String? aspectMode,
     double? fastForwardSpeed,
     bool? autoSaveOnExit,
+    bool? snapToGrid,
     Map<String, int>? touchButtonRemap,
+    Map<String, Offset>? buttonPositions,
+    Map<String, Offset>? portraitButtonPositions,
     Map<String, double>? elementScales,
     Set<String>? hiddenElements,
     Map<int, int>? hwKeyMap,
@@ -155,7 +176,7 @@ class ArcadeControlConfig {
     return ArcadeControlConfig(
       padScale: (padScale ?? this.padScale).clamp(0.75, 1.35),
       faceScale: (faceScale ?? this.faceScale).clamp(0.75, 1.35),
-      buttonSpacing: (buttonSpacing ?? this.buttonSpacing).clamp(0.78, 1.30),
+      buttonSpacing: (buttonSpacing ?? this.buttonSpacing).clamp(0.78, 1.35),
       opacity: (opacity ?? this.opacity).clamp(0.18, 1.0),
       deadzone: (deadzone ?? this.deadzone).clamp(0.08, 0.35),
       hapticLevel: (hapticLevel ?? this.hapticLevel).clamp(0, 2),
@@ -170,7 +191,11 @@ class ArcadeControlConfig {
       aspectMode: aspectMode ?? this.aspectMode,
       fastForwardSpeed: (fastForwardSpeed ?? this.fastForwardSpeed).clamp(1.25, 3.5),
       autoSaveOnExit: autoSaveOnExit ?? this.autoSaveOnExit,
+      snapToGrid: snapToGrid ?? this.snapToGrid,
       touchButtonRemap: touchButtonRemap ?? this.touchButtonRemap,
+      buttonPositions: buttonPositions ?? this.buttonPositions,
+      portraitButtonPositions:
+          portraitButtonPositions ?? this.portraitButtonPositions,
       elementScales: elementScales ?? this.elementScales,
       hiddenElements: hiddenElements ?? this.hiddenElements,
       hwKeyMap: hwKeyMap ?? this.hwKeyMap,
@@ -184,7 +209,29 @@ class ArcadeControlConfig {
     );
   }
 
+  /// Restablece únicamente un botón/elemento individual (posición, escala y visibilidad).
+  ArcadeControlConfig resetElement(String id, {required bool landscape}) {
+    final nextLand = Map<String, Offset>.from(buttonPositions);
+    final nextPort = Map<String, Offset>.from(portraitButtonPositions);
+    if (landscape) {
+      nextLand.remove(id);
+    } else {
+      nextPort.remove(id);
+    }
+    final nextScales = Map<String, double>.from(elementScales)..remove(id);
+    final nextHidden = Set<String>.from(hiddenElements)..remove(id);
+    return copyWith(
+      buttonPositions: nextLand,
+      portraitButtonPositions: nextPort,
+      elementScales: nextScales,
+      hiddenElements: nextHidden,
+    );
+  }
+
+  /// Restablece todas las posiciones personalizadas, escalas individuales y ocultos.
   ArcadeControlConfig resetOffsets() => copyWith(
+        buttonPositions: const {},
+        portraitButtonPositions: const {},
         dpadOffset: Offset.zero,
         stickOffset: Offset.zero,
         faceOffset: Offset.zero,
@@ -194,6 +241,32 @@ class ArcadeControlConfig {
         elementScales: const {},
         hiddenElements: const {},
       );
+
+  static Map<String, List<double>> _encodePosMap(Map<String, Offset> map) => {
+        for (final e in map.entries)
+          e.key: [
+            double.parse(e.value.dx.toStringAsFixed(4)),
+            double.parse(e.value.dy.toStringAsFixed(4)),
+          ],
+      };
+
+  static Map<String, Offset> _decodePosMap(dynamic raw) {
+    final out = <String, Offset>{};
+    if (raw is Map) {
+      for (final e in raw.entries) {
+        final v = e.value;
+        if (v is List && v.length >= 2) {
+          final x = (v[0] as num?)?.toDouble();
+          final y = (v[1] as num?)?.toDouble();
+          if (x != null && y != null) {
+            out[e.key.toString()] =
+                Offset(x.clamp(0.02, 0.98), y.clamp(0.02, 0.98));
+          }
+        }
+      }
+    }
+    return out;
+  }
 
   Map<String, dynamic> toJson() => {
         'padScale': padScale,
@@ -213,7 +286,10 @@ class ArcadeControlConfig {
         'aspectMode': aspectMode,
         'fastForwardSpeed': fastForwardSpeed,
         'autoSaveOnExit': autoSaveOnExit,
+        'snapToGrid': snapToGrid,
         'touchButtonRemap': touchButtonRemap,
+        'buttonPositions': _encodePosMap(buttonPositions),
+        'portraitButtonPositions': _encodePosMap(portraitButtonPositions),
         'elementScales': elementScales,
         'hiddenElements': hiddenElements.toList(),
         'hwKeyMap': {for (final e in hwKeyMap.entries) '${e.key}': e.value},
@@ -251,7 +327,7 @@ class ArcadeControlConfig {
       if (m['elementScales'] is Map) {
         for (final e in (m['elementScales'] as Map).entries) {
           final v = (e.value as num?)?.toDouble();
-          if (v != null) scales[e.key.toString()] = v.clamp(0.65, 1.45);
+          if (v != null) scales[e.key.toString()] = v.clamp(0.55, 1.75);
         }
       }
       final hidden = <String>{};
@@ -287,22 +363,26 @@ class ArcadeControlConfig {
       return ArcadeControlConfig(
         padScale: d('padScale', 1.0).clamp(0.75, 1.35),
         faceScale: d('faceScale', 1.0).clamp(0.75, 1.35),
-        buttonSpacing: d('buttonSpacing', 1.0).clamp(0.78, 1.30),
-        opacity: d('opacity', 0.72).clamp(0.18, 1.0),
+        buttonSpacing: d('buttonSpacing', 1.0).clamp(0.78, 1.35),
+        opacity: d('opacity', 0.74).clamp(0.18, 1.0),
         deadzone: d('deadzone', 0.16).clamp(0.08, 0.35),
         hapticLevel: ((m['hapticLevel'] as num?)?.toInt() ?? 1).clamp(0, 2),
         leftHanded: m['leftHanded'] == true,
         showBothDpadAndStick: m['showBothDpadAndStick'] == true,
         arcadeLayout: (m['arcadeLayout'] ?? 'capcom6').toString(),
         showTurboButton: m['showTurboButton'] == true,
-        turboTargetIndex: ((m['turboTargetIndex'] as num?)?.toInt() ?? 8).clamp(0, 15),
+        turboTargetIndex:
+            ((m['turboTargetIndex'] as num?)?.toInt() ?? 8).clamp(0, 15),
         showMacroAB: m['showMacroAB'] == true,
         macroIndices: macro.isEmpty ? const [8, 0] : macro,
         swapAB: m['swapAB'] == true,
         aspectMode: (m['aspectMode'] ?? 'original').toString(),
         fastForwardSpeed: d('fastForwardSpeed', 2.0).clamp(1.25, 3.5),
         autoSaveOnExit: m['autoSaveOnExit'] == true,
+        snapToGrid: m['snapToGrid'] != false,
         touchButtonRemap: remap,
+        buttonPositions: _decodePosMap(m['buttonPositions']),
+        portraitButtonPositions: _decodePosMap(m['portraitButtonPositions']),
         elementScales: scales,
         hiddenElements: hidden,
         hwKeyMap: hwMap,
@@ -320,11 +400,11 @@ class ArcadeControlConfig {
   }
 }
 
-/// Definición de un botón virtual en el cluster derecho.
+/// Definición de un botón de acción virtual por consola.
 class ArcadeFaceButtonDef {
   final String label;
   final int inputIndex;
-  final Offset normPos; // Coordenada normalizada 0..1 dentro del cluster
+  final Offset normPos; // Posición relativa canónica 0..1 dentro del cluster
   final double sizeFactor;
   final Color tint;
   final int pressValue;
@@ -339,20 +419,49 @@ class ArcadeFaceButtonDef {
   });
 }
 
-/// Controlador Táctil Pro nativo de Flutter para Inutix Arcade.
+enum _ControlKind { dpad, stick, face, shoulder, pill }
+
+class _PlacedControl {
+  final String id;
+  final String label;
+  final _ControlKind kind;
+  final Offset center; // Coordenada real en px sobre el lienzo
+  final Size size;
+  final Color tint;
+  final int inputIndex;
+  final int pressValue;
+  final bool hidden;
+
+  const _PlacedControl({
+    required this.id,
+    required this.label,
+    required this.kind,
+    required this.center,
+    required this.size,
+    required this.tint,
+    this.inputIndex = -1,
+    this.pressValue = 1,
+    this.hidden = false,
+  });
+
+  bool get isCircular =>
+      kind == _ControlKind.face ||
+      kind == _ControlKind.dpad ||
+      kind == _ControlKind.stick;
+
+  double get radius => math.min(size.width, size.height) / 2;
+}
+
+/// Controlador Táctil Pro a Lienzo Libre (estilo PPSSPP / DuckStation / AetherSX2).
 ///
-/// Diseñado con ergonomía de consola portátil (estilo Delta / RetroArch Pro):
-/// - **Multi-touch real (`Listener`)**: soporta 5+ dedos simultáneos sin bloqueos.
-/// - **D-Pad Pro 8 direcciones con Thumb-Roll**: desliza el pulgar sin levantar
-///   el dedo entre izquierda/derecha/arriba/abajo y diagonales suaves.
-/// - **Joystick Analógico flotante**: valores proporcionales reales (`0..32767`)
-///   en N64 y control direccional fluido en consolas 2D.
-/// - **Roll-Over multi-botón en botones de acción**: permite correr+saltar con
-///   un solo pulgar (ej. `Y`+`B` en SNES o `B`+`A` en GBA/NES) deslizando la
-///   yema sobre la zona compartida entre ambos botones.
-/// - **Layouts nativos por consola** (SNES, GBA, NES, GBC, GB, Genesis, N64)
-///   con soporte para modo Horizontal (overlay en franjas laterales) y Vertical
-///   (consola portátil completa debajo de la pantalla sin tapar el juego).
+/// - **Cero cajas/contenedores fijos:** cada botón (A, B, X, Y, L1, L2, R1, R2,
+///   SELECT/FICHA, START, 2×, TURBO, COMBO, D-Pad, Stick) vive libremente sobre
+///   la pantalla completa sin recortarse ni deformarse al cambiar tamaño o separación.
+/// - **Editor visual individual:** toca cualquier botón para moverlo libremente con
+///   guías magnéticas de alineación, pellizca o usa la barra para redimensionar ese
+///   botón individualmente (55%–175%) u ocultarlo/mostrarlo.
+/// - **Multi-touch deslizante (Roll-Over):** deslizar el pulgar entre dos botones
+///   adyacentes presiona ambos con precisión de emulador dedicado.
 class ArcadeTouchGamepad extends StatefulWidget {
   final String consoleId;
   final Color accent;
@@ -365,6 +474,7 @@ class ArcadeTouchGamepad extends StatefulWidget {
   final bool editMode;
   final String? selectedEditElement;
   final ValueChanged<String>? onSelectEditElement;
+  final ValueChanged<double>? onSelectedElementNormY;
   final void Function(ArcadeControlConfig updated)? onEditConfigChanged;
   final void Function(List<List<int>> batchPairs) onInputBatch;
 
@@ -382,8 +492,32 @@ class ArcadeTouchGamepad extends StatefulWidget {
     this.editMode = false,
     this.selectedEditElement,
     this.onSelectEditElement,
+    this.onSelectedElementNormY,
     this.onEditConfigChanged,
   });
+
+  /// Nombre humano legible para la barra flotante del Editor Visual.
+  static String displayNameForElement(String id, {String consoleId = ''}) {
+    if (id == 'dpad') return 'Cruceta (D-Pad)';
+    if (id == 'stick') return 'Stick Analógico';
+    if (id == 'SELECT') {
+      if (consoleId == 'arcade') return 'Ficha';
+      if (consoleId == 'md') return 'Mode';
+      return 'Select';
+    }
+    if (id == 'START') return 'Start';
+    if (id == 'FF') return 'Velocidad';
+    if (id == 'TURBO') return 'Turbo';
+    if (id == 'MACRO') return 'Combo';
+    if (id == 'L' || id == 'L1' || id == 'L2' || id == 'Z' || id == 'R' ||
+        id == 'R1' || id == 'R2') {
+      return 'Gatillo $id';
+    }
+    if (id.startsWith('face_')) {
+      return 'Botón ${id.substring(5)}';
+    }
+    return id;
+  }
 
   /// Índices oficiales de Libretro / EmulatorJS por consola.
   static List<ArcadeFaceButtonDef> faceButtonsFor(
@@ -424,34 +558,34 @@ class ArcadeTouchGamepad extends StatefulWidget {
             label: 'X',
             inputIndex: 10,
             normPos: Offset(0.18, 0.24),
-            sizeFactor: 0.78,
+            sizeFactor: 0.82,
             tint: Color(0xFF94A3B8),
           ),
           ArcadeFaceButtonDef(
             label: 'Y',
             inputIndex: 9,
             normPos: Offset(0.50, 0.18),
-            sizeFactor: 0.78,
+            sizeFactor: 0.82,
             tint: Color(0xFF94A3B8),
           ),
           ArcadeFaceButtonDef(
             label: 'Z',
             inputIndex: 11,
             normPos: Offset(0.82, 0.24),
-            sizeFactor: 0.78,
+            sizeFactor: 0.82,
             tint: Color(0xFF94A3B8),
           ),
           ArcadeFaceButtonDef(
             label: 'A',
             inputIndex: 1,
-            normPos: Offset(0.16, 0.70),
+            normPos: Offset(0.16, 0.72),
             sizeFactor: 0.96,
             tint: Color(0xFF60A5FA),
           ),
           ArcadeFaceButtonDef(
             label: 'B',
             inputIndex: 0,
-            normPos: Offset(0.50, 0.62),
+            normPos: Offset(0.50, 0.64),
             sizeFactor: 0.96,
             tint: Color(0xFFFBBF24),
           ),
@@ -465,12 +599,11 @@ class ArcadeTouchGamepad extends StatefulWidget {
         ];
       case 'n64':
         return const [
-          // C-Buttons (joystickInput -> 32767)
           ArcadeFaceButtonDef(
             label: 'C▲',
             inputIndex: 23,
-            normPos: Offset(0.62, 0.12),
-            sizeFactor: 0.64,
+            normPos: Offset(0.64, 0.10),
+            sizeFactor: 0.68,
             tint: Color(0xFFFACC15),
             pressValue: 32767,
           ),
@@ -478,39 +611,38 @@ class ArcadeTouchGamepad extends StatefulWidget {
             label: 'C◀',
             inputIndex: 21,
             normPos: Offset(0.42, 0.27),
-            sizeFactor: 0.64,
+            sizeFactor: 0.68,
             tint: Color(0xFFFACC15),
             pressValue: 32767,
           ),
           ArcadeFaceButtonDef(
             label: 'C▶',
             inputIndex: 20,
-            normPos: Offset(0.82, 0.27),
-            sizeFactor: 0.64,
+            normPos: Offset(0.86, 0.27),
+            sizeFactor: 0.68,
             tint: Color(0xFFFACC15),
             pressValue: 32767,
           ),
           ArcadeFaceButtonDef(
             label: 'C▼',
             inputIndex: 22,
-            normPos: Offset(0.62, 0.42),
-            sizeFactor: 0.64,
+            normPos: Offset(0.64, 0.44),
+            sizeFactor: 0.68,
             tint: Color(0xFFFACC15),
             pressValue: 32767,
           ),
-          // B y A principales
           ArcadeFaceButtonDef(
             label: 'B',
             inputIndex: 1,
-            normPos: Offset(0.24, 0.66),
-            sizeFactor: 1.05,
+            normPos: Offset(0.20, 0.68),
+            sizeFactor: 1.02,
             tint: Color(0xFF34D399),
           ),
           ArcadeFaceButtonDef(
             label: 'A',
             inputIndex: 0,
-            normPos: Offset(0.56, 0.80),
-            sizeFactor: 1.12,
+            normPos: Offset(0.54, 0.84),
+            sizeFactor: 1.08,
             tint: Color(0xFF60A5FA),
           ),
         ];
@@ -571,80 +703,78 @@ class ArcadeTouchGamepad extends StatefulWidget {
         ];
       case 'arcade':
         if (arcadeLayout == 'neogeo') {
-          // Layout clásico Neo Geo 4 botones en arco (KOF, Metal Slug, Samurai Shodown)
           return const [
             ArcadeFaceButtonDef(
               label: 'A',
               inputIndex: 0,
-              normPos: Offset(0.14, 0.72),
-              sizeFactor: 0.90,
+              normPos: Offset(0.08, 0.74),
+              sizeFactor: 0.94,
               tint: Color(0xFFF87171),
             ),
             ArcadeFaceButtonDef(
               label: 'B',
               inputIndex: 8,
-              normPos: Offset(0.37, 0.57),
-              sizeFactor: 0.90,
+              normPos: Offset(0.36, 0.58),
+              sizeFactor: 0.94,
               tint: Color(0xFFFBBF24),
             ),
             ArcadeFaceButtonDef(
               label: 'C',
               inputIndex: 1,
-              normPos: Offset(0.60, 0.43),
-              sizeFactor: 0.90,
+              normPos: Offset(0.64, 0.42),
+              sizeFactor: 0.94,
               tint: Color(0xFF34D399),
             ),
             ArcadeFaceButtonDef(
               label: 'D',
               inputIndex: 9,
-              normPos: Offset(0.82, 0.29),
-              sizeFactor: 0.90,
+              normPos: Offset(0.92, 0.26),
+              sizeFactor: 0.94,
               tint: Color(0xFF60A5FA),
             ),
           ];
         }
-        // Layout 6 botones Capcom / FBNeo (Street Fighter, Marvel vs. Capcom, KOF)
         return const [
           ArcadeFaceButtonDef(
             label: 'LP',
             inputIndex: 1,
-            normPos: Offset(0.16, 0.24),
-            sizeFactor: 0.88,
+            normPos: Offset(0.14, 0.26),
+            sizeFactor: 0.90,
             tint: Color(0xFF60A5FA),
           ),
           ArcadeFaceButtonDef(
             label: 'MP',
             inputIndex: 9,
             normPos: Offset(0.50, 0.18),
-            sizeFactor: 0.88,
+            sizeFactor: 0.90,
             tint: Color(0xFF34D399),
           ),
           ArcadeFaceButtonDef(
             label: 'HP',
             inputIndex: 10,
-            normPos: Offset(0.84, 0.24),
-            sizeFactor: 0.88,
+            normPos: Offset(0.86, 0.26),
+            sizeFactor: 0.90,
             tint: Color(0xFFA78BFA),
           ),
           ArcadeFaceButtonDef(
             label: 'LK',
             inputIndex: 0,
-            normPos: Offset(0.16, 0.68),
-            sizeFactor: 0.96,
+            normPos: Offset(0.14, 0.72),
+            sizeFactor: 0.94,
             tint: Color(0xFFFBBF24),
           ),
           ArcadeFaceButtonDef(
             label: 'MK',
             inputIndex: 8,
-            normPos: Offset(0.50, 0.62),
-            sizeFactor: 0.96,
+            normPos: Offset(0.50, 0.64),
+            sizeFactor: 0.94,
             tint: Color(0xFFF87171),
           ),
           ArcadeFaceButtonDef(
             label: 'HK',
             inputIndex: 11,
-            normPos: Offset(0.84, 0.68),
-            sizeFactor: 0.92,
+            normPos: Offset(0.86, 0.72),
+            sizeFactor: 0.94,
             tint: Color(0xFFFB923C),
           ),
         ];
@@ -657,15 +787,15 @@ class ArcadeTouchGamepad extends StatefulWidget {
           ArcadeFaceButtonDef(
             label: 'B',
             inputIndex: 0,
-            normPos: Offset(0.28, 0.64),
-            sizeFactor: 1.12,
+            normPos: Offset(0.24, 0.64),
+            sizeFactor: 1.08,
             tint: Color(0xFFFBBF24),
           ),
           ArcadeFaceButtonDef(
             label: 'A',
             inputIndex: 8,
-            normPos: Offset(0.74, 0.40),
-            sizeFactor: 1.12,
+            normPos: Offset(0.76, 0.36),
+            sizeFactor: 1.08,
             tint: Color(0xFFF87171),
           ),
         ];
@@ -691,12 +821,23 @@ class ArcadeTouchGamepad extends StatefulWidget {
 }
 
 class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
-  final Set<int> _pressedButtons = {};
+  // Punteros activos para botones de acción (multi-touch + roll-over libre en toda la pantalla)
+  final Map<int, Offset> _facePointers = {};
+  final Set<int> _activeFaceIndices = {};
+  // Botones simples (gatillos, select, start)
+  final Set<int> _pressedSimple = {};
   bool _fastForwardActive = false;
   bool _autofireHeld = false;
   bool _autofirePulse = false;
   Timer? _autofireTimer;
   bool _macroABHeld = false;
+
+  // Estado interactivo del editor visual (arrastre fluido + pellizco + líneas guía)
+  double? _pinchStartScale;
+  Offset? _dragRawCenter;
+  double? _guideLineX;
+  double? _guideLineY;
+  List<_PlacedControl> _lastPlacedFace = const [];
 
   ArcadeControlConfig get _cfg =>
       widget.config ??
@@ -726,8 +867,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
   void _setSimpleButton(int inputIndex, bool down, {int pressValue = 1}) {
     if (widget.editMode) return;
     final changed = down
-        ? _pressedButtons.add(inputIndex)
-        : _pressedButtons.remove(inputIndex);
+        ? _pressedSimple.add(inputIndex)
+        : _pressedSimple.remove(inputIndex);
     if (!changed) return;
     if (down) _haptic();
     widget.onInputBatch([
@@ -747,7 +888,6 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       widget.onInputBatch([
         [primaryBtn, 1],
       ]);
-      // 15 Hz disparo rápido (34 ms encendido / 34 ms apagado)
       _autofireTimer = Timer.periodic(const Duration(milliseconds: 34), (_) {
         if (!mounted || !_autofireHeld) return;
         _autofirePulse = !_autofirePulse;
@@ -768,7 +908,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     if (widget.editMode || _macroABHeld == down) return;
     _macroABHeld = down;
     if (down) _haptic(strong: true);
-    final targets = _cfg.macroIndices.isEmpty ? const [8, 0] : _cfg.macroIndices;
+    final targets =
+        _cfg.macroIndices.isEmpty ? const [8, 0] : _cfg.macroIndices;
     widget.onInputBatch([
       for (final idx in targets) [idx, down ? 1 : 0],
     ]);
@@ -779,7 +920,6 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     if (widget.editMode) return;
     _haptic(strong: true);
     setState(() => _fastForwardActive = !_fastForwardActive);
-    // EmulatorJS / Libretro index 27 = Fast Forward
     widget.onInputBatch([
       [27, _fastForwardActive ? 1 : 0],
     ]);
@@ -801,16 +941,13 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     return '${s.toStringAsFixed(1)}×';
   }
 
-  List<ArcadeFaceButtonDef> _resolvedFaceButtons() {
+  List<ArcadeFaceButtonDef> _resolvedFaceDefs() {
     final base = ArcadeTouchGamepad.faceButtonsFor(
       widget.consoleId,
       arcadeLayout: _cfg.arcadeLayout,
     );
-    final spacing = _cfg.buttonSpacing.clamp(0.78, 1.30);
     return base.map((b) {
-      // 1. Remapeo táctil explícito por etiqueta (prioridad máxima)
       int idx = _cfg.touchButtonRemap[b.label] ?? b.inputIndex;
-      // 2. Intercambio rápido A↔B / X↔Y si no fue remapeado manualmente
       if (!_cfg.touchButtonRemap.containsKey(b.label) && _cfg.swapAB) {
         if (idx == 8) {
           idx = 0;
@@ -822,13 +959,10 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           idx = 9;
         }
       }
-      // 3. Separación (spacing) desde el centro (0.5, 0.5)
-      final nx = (0.5 + (b.normPos.dx - 0.5) * spacing).clamp(0.08, 0.92);
-      final ny = (0.5 + (b.normPos.dy - 0.5) * spacing).clamp(0.08, 0.92);
       return ArcadeFaceButtonDef(
         label: b.label,
         inputIndex: idx,
-        normPos: Offset(nx, ny),
+        normPos: b.normPos,
         sizeFactor: b.sizeFactor,
         tint: b.tint,
         pressValue: b.pressValue,
@@ -836,603 +970,1098 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
     }).toList();
   }
 
-  void _nudgeOffset(
+  void _recomputeFacePointers() {
+    if (widget.editMode) return;
+    final nextIndices = <int>{};
+    final valueByIdx = <int, int>{};
+
+    for (final pos in _facePointers.values) {
+      for (final item in _lastPlacedFace) {
+        if (item.hidden) continue;
+        final hitR = item.radius * 1.24;
+        if ((pos - item.center).distance <= hitR) {
+          nextIndices.add(item.inputIndex);
+          valueByIdx[item.inputIndex] = item.pressValue;
+        }
+      }
+    }
+
+    final batch = <List<int>>[];
+    bool anyNew = false;
+    for (final idx in nextIndices) {
+      if (!_activeFaceIndices.contains(idx)) {
+        batch.add([idx, valueByIdx[idx] ?? 1]);
+        anyNew = true;
+      }
+    }
+    for (final idx in _activeFaceIndices) {
+      if (!nextIndices.contains(idx)) {
+        batch.add([idx, 0]);
+      }
+    }
+
+    if (batch.isNotEmpty) {
+      _activeFaceIndices
+        ..clear()
+        ..addAll(nextIndices);
+      if (anyNew) _haptic(strong: true);
+      widget.onInputBatch(batch);
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// Calcula la geometría real a lienzo completo (W × H) de CADA botón individual,
+  /// sin contenedores fijos que recorten ni deformen los botones al crecer o separarse.
+  List<_PlacedControl> _computeLayout(double W, double H) {
+    final cfg = _cfg;
+    final land = widget.landscape;
+    final leftHanded = cfg.leftHanded;
+    final padScale = cfg.padScale.clamp(0.75, 1.35);
+    final faceScale = cfg.faceScale.clamp(0.75, 1.35);
+    final spacing = cfg.buttonSpacing.clamp(0.78, 1.35);
+    final posMap = cfg.positionsFor(landscape: land);
+    final margin = land ? 12.0 : 10.0;
+
+    Offset clampCenter(Offset c, Size sz) {
+      final hw = sz.width / 2;
+      final hh = sz.height / 2;
+      final minX = math.min(W / 2, hw + 4);
+      final maxX = math.max(W / 2, W - hw - 4);
+      final minY = math.min(H / 2, hh + 4);
+      final maxY = math.max(H / 2, H - hh - 4);
+      return Offset(c.dx.clamp(minX, maxX), c.dy.clamp(minY, maxY));
+    }
+
+    Offset resolveCenter(String id, Offset defaultCenter, Size sz) {
+      final saved = posMap[id];
+      if (saved != null) {
+        return clampCenter(Offset(saved.dx * W, saved.dy * H), sz);
+      }
+      return clampCenter(defaultCenter, sz);
+    }
+
+    final items = <_PlacedControl>[];
+
+    // ── 1. D-Pad y/o Stick Analógico ──────────────────────────────────────
+    final bool dualPad = cfg.showBothDpadAndStick;
+    final rawPad = (land
+            ? math.min(W * 0.28, H * 0.50)
+            : math.min(W * 0.42, H * 0.58))
+        .clamp(110.0, 174.0) *
+        padScale *
+        (dualPad ? 0.80 : 1.0);
+
+    if (dualPad) {
+      final maxPad = math.max(74.0, math.min(W * 0.48, H * 0.72));
+      final dpadSize = (rawPad * cfg.scaleForElement('dpad'))
+          .clamp(74.0, maxPad)
+          .toDouble();
+      final stickSize = (rawPad * cfg.scaleForElement('stick'))
+          .clamp(74.0, maxPad)
+          .toDouble();
+
+      final defDpadX = land
+          ? (leftHanded ? W - margin - dpadSize / 2 : margin + dpadSize / 2)
+          : (leftHanded ? W * 0.80 : W * 0.20);
+      final defDpadY =
+          land ? (H - margin - stickSize * 0.98 - dpadSize * 0.52) : H * 0.38;
+
+      final defStickX = land
+          ? (leftHanded
+              ? W - margin - stickSize * 0.96
+              : margin + stickSize * 0.96)
+          : (leftHanded ? W * 0.66 : W * 0.34);
+      final defStickY = land ? (H - margin - stickSize / 2) : H * 0.68;
+
+      final dSz = Size(dpadSize, dpadSize);
+      final sSz = Size(stickSize, stickSize);
+      items.add(_PlacedControl(
+        id: 'dpad',
+        label: 'D-Pad',
+        kind: _ControlKind.dpad,
+        center: resolveCenter('dpad', Offset(defDpadX, defDpadY), dSz),
+        size: dSz,
+        tint: widget.accent,
+        hidden: cfg.isElementHidden('dpad'),
+      ));
+      items.add(_PlacedControl(
+        id: 'stick',
+        label: 'Stick',
+        kind: _ControlKind.stick,
+        center: resolveCenter('stick', Offset(defStickX, defStickY), sSz),
+        size: sSz,
+        tint: const Color(0xFF38BDF8),
+        hidden: cfg.isElementHidden('stick'),
+      ));
+    } else {
+      final padId = widget.useAnalogStick ? 'stick' : 'dpad';
+      final maxPad = math.max(78.0, math.min(W * 0.48, H * 0.74));
+      final padSize = (rawPad * cfg.scaleForElement(padId))
+          .clamp(78.0, maxPad)
+          .toDouble();
+      final pSz = Size(padSize, padSize);
+      final defX = land
+          ? (leftHanded ? W - margin - padSize / 2 - 4 : margin + padSize / 2 + 4)
+          : (leftHanded ? W * 0.75 : W * 0.25);
+      final defY = land ? (H - margin - padSize / 2 - 6) : H * 0.50;
+      items.add(_PlacedControl(
+        id: padId,
+        label: widget.useAnalogStick ? 'Stick' : 'D-Pad',
+        kind: widget.useAnalogStick ? _ControlKind.stick : _ControlKind.dpad,
+        center: resolveCenter(padId, Offset(defX, defY), pSz),
+        size: pSz,
+        tint: widget.accent,
+        hidden: cfg.isElementHidden(padId),
+      ));
+    }
+
+    // ── 2. Botones de acción INDIVIDUALES (cero caja fija!) ───────────────
+    final faceDefs = _resolvedFaceDefs();
+    final baseBtnDia = (land
+            ? math.min(W * 0.086, H * 0.165)
+            : math.min(W * 0.155, H * 0.185))
+        .clamp(44.0, 66.0);
+
+    final bool wideCluster =
+        (widget.consoleId == 'arcade' || widget.consoleId == 'md');
+    final rawSpanX = baseBtnDia * (wideCluster ? 3.05 : 2.65) * faceScale * spacing;
+    final rawSpanY = baseBtnDia * (wideCluster ? 2.55 : 2.65) * faceScale * spacing;
+
+    // Limitamos el span del cluster SOLO si excedería la mitad útil de la pantalla
+    // para que los botones jamás choquen ni se aplasten contra el borde.
+    final maxClusterW = W * (land ? 0.42 : 0.48);
+    final maxClusterH = H * (land ? 0.62 : 0.58);
+    final maxBtnDia = baseBtnDia * faceScale * 1.15;
+    final spanX = math.min(rawSpanX, math.max(80.0, maxClusterW - maxBtnDia));
+    final spanY = math.min(rawSpanY, math.max(80.0, maxClusterH - maxBtnDia));
+
+    // Calculamos primero las posiciones relativas al origen (0,0) y su bounding box real
+    final relPositions = <Offset>[];
+    final btnSizes = <double>[];
+    double minX = double.infinity, maxX = double.negativeInfinity;
+    double minY = double.infinity, maxY = double.negativeInfinity;
+
+    for (final b in faceDefs) {
+      final id = 'face_${b.label}';
+      final elScale = cfg.scaleForElement(id);
+      final d = (baseBtnDia * faceScale * b.sizeFactor * elScale)
+          .clamp(34.0, math.max(34.0, math.min(W * 0.24, 118.0)))
+          .toDouble();
+      final rx = (b.normPos.dx - 0.5) * spanX;
+      final ry = (b.normPos.dy - 0.5) * spanY;
+      relPositions.add(Offset(rx, ry));
+      btnSizes.add(d);
+      minX = math.min(minX, rx - d / 2);
+      maxX = math.max(maxX, rx + d / 2);
+      minY = math.min(minY, ry - d / 2);
+      maxY = math.max(maxY, ry + d / 2);
+    }
+
+    // Anclamos el centroide del cluster para que quede impecable y 100% dentro de pantalla
+    final double anchorX = leftHanded
+        ? (margin + 6 - minX)
+        : (W - margin - 6 - maxX);
+    final double anchorY = land
+        ? (H - margin - 14 - maxY)
+        : (H * 0.50 - (minY + maxY) / 2);
+
+    for (int i = 0; i < faceDefs.length; i++) {
+      final b = faceDefs[i];
+      final id = 'face_${b.label}';
+      final d = btnSizes[i];
+      final sz = Size(d, d);
+      final defCenter = Offset(
+        anchorX + relPositions[i].dx,
+        anchorY + relPositions[i].dy,
+      );
+      items.add(_PlacedControl(
+        id: id,
+        label: b.label,
+        kind: _ControlKind.face,
+        center: resolveCenter(id, defCenter, sz),
+        size: sz,
+        tint: b.tint,
+        inputIndex: b.inputIndex,
+        pressValue: b.pressValue,
+        hidden: cfg.isElementHidden(id),
+      ));
+    }
+
+    // ── 3. Gatillos INDIVIDUALES (L/L1, L2, Z, R/R1, R2) ──────────────────
+    final hasLR = ArcadeTouchGamepad.hasShoulders(widget.consoleId);
+    final hasDualLR = ArcadeTouchGamepad.hasDualTriggers(widget.consoleId);
+    final hasZ = ArcadeTouchGamepad.hasZTrigger(widget.consoleId);
+    final avgScale = ((padScale + faceScale) / 2).clamp(0.82, 1.28);
+
+    if (hasLR) {
+      final baseTrW = (land ? 76.0 : (hasDualLR ? 60.0 : 78.0)) * avgScale;
+      final baseTrH = (land ? 36.0 : 32.0) * avgScale.clamp(0.9, 1.15);
+      final topY = land ? (52.0 + baseTrH / 2) : (6.0 + baseTrH / 2);
+
+      void addTrigger({
+        required String id,
+        required String label,
+        required int idx,
+        required Color tint,
+        required Offset defCenter,
+      }) {
+        final s = cfg.scaleForElement(id);
+        final sz = Size((baseTrW * s).clamp(44.0, 148.0),
+            (baseTrH * s).clamp(26.0, 66.0));
+        items.add(_PlacedControl(
+          id: id,
+          label: label,
+          kind: _ControlKind.shoulder,
+          center: resolveCenter(id, defCenter, sz),
+          size: sz,
+          tint: tint,
+          inputIndex: idx,
+          hidden: cfg.isElementHidden(id),
+        ));
+      }
+
+      final lLabel = hasDualLR ? 'L1' : 'L';
+      final rLabel = hasDualLR ? 'R1' : 'R';
+      final lX = leftHanded ? W - margin - baseTrW / 2 : margin + baseTrW / 2;
+      final rX = leftHanded ? margin + baseTrW / 2 : W - margin - baseTrW / 2;
+
+      addTrigger(
+        id: lLabel,
+        label: lLabel,
+        idx: _resolveShoulderIndex('L1', 10),
+        tint: widget.accent,
+        defCenter: Offset(lX, topY),
+      );
+      addTrigger(
+        id: rLabel,
+        label: rLabel,
+        idx: _resolveShoulderIndex('R1', 11),
+        tint: widget.accent,
+        defCenter: Offset(rX, topY),
+      );
+
+      if (hasDualLR) {
+        final l2X = land
+            ? lX
+            : (leftHanded ? lX - baseTrW - 8 : lX + baseTrW + 8);
+        final r2X = land
+            ? rX
+            : (leftHanded ? rX + baseTrW + 8 : rX - baseTrW - 8);
+        final secY = land ? (topY + baseTrH + 10) : topY;
+        addTrigger(
+          id: 'L2',
+          label: 'L2',
+          idx: _resolveShoulderIndex('L2', 12),
+          tint: const Color(0xFF38BDF8),
+          defCenter: Offset(l2X, secY),
+        );
+        addTrigger(
+          id: 'R2',
+          label: 'R2',
+          idx: _resolveShoulderIndex('R2', 13),
+          tint: const Color(0xFF38BDF8),
+          defCenter: Offset(r2X, secY),
+        );
+      } else if (hasZ) {
+        final zX = land
+            ? lX
+            : (leftHanded ? lX - baseTrW - 8 : lX + baseTrW + 8);
+        final zY = land ? (topY + baseTrH + 10) : topY;
+        addTrigger(
+          id: 'Z',
+          label: 'Z',
+          idx: _resolveShoulderIndex('Z', 12),
+          tint: const Color(0xFF60A5FA),
+          defCenter: Offset(zX, zY),
+        );
+      }
+    }
+
+    // ── 4. Botones de sistema INDIVIDUALES (SELECT/FICHA, START, 2×, TURBO, MACRO)
+    final pills = <({String id, String label, int idx, Color tint})>[
+      if (ArcadeTouchGamepad.hasSelectButton(widget.consoleId))
+        (id: 'SELECT', label: _selectLabel(), idx: 2, tint: widget.accent),
+      (id: 'START', label: 'START', idx: 3, tint: widget.accent),
+      (id: 'FF', label: _fastForwardLabel(), idx: 27, tint: widget.accent),
+      if (cfg.showTurboButton)
+        (
+          id: 'TURBO',
+          label: 'TURBO',
+          idx: -2,
+          tint: const Color(0xFFF59E0B),
+        ),
+      if (cfg.showMacroAB)
+        (
+          id: 'MACRO',
+          label: cfg.macroLabel,
+          idx: -3,
+          tint: const Color(0xFF10B981),
+        ),
+    ];
+
+    final pillWidths = <double>[];
+    final pillHeights = <double>[];
+    for (final p in pills) {
+      final s = cfg.scaleForElement(p.id);
+      final baseW = (p.label.length * 8.2 + 24.0).clamp(52.0, 96.0);
+      pillWidths.add((baseW * s).clamp(40.0, 150.0));
+      pillHeights.add((30.0 * s).clamp(24.0, 56.0));
+    }
+
+    const gap = 10.0;
+    final totalPillW = pillWidths.fold<double>(0, (a, b) => a + b) +
+        gap * math.max(0, pills.length - 1);
+    double cursorX = (W - totalPillW) / 2;
+    final pillY = H - (land ? 22.0 : 20.0);
+
+    for (int i = 0; i < pills.length; i++) {
+      final p = pills[i];
+      final sz = Size(pillWidths[i], pillHeights[i]);
+      final defCenter = Offset(cursorX + sz.width / 2, pillY);
+      cursorX += sz.width + gap;
+      items.add(_PlacedControl(
+        id: p.id,
+        label: p.label,
+        kind: _ControlKind.pill,
+        center: resolveCenter(p.id, defCenter, sz),
+        size: sz,
+        tint: p.tint,
+        inputIndex: p.idx,
+        hidden: cfg.isElementHidden(p.id),
+      ));
+    }
+
+    return items;
+  }
+
+  void _updateElementPosition(
+    _PlacedControl item,
     Offset delta,
-    Offset Function(ArcadeControlConfig) getter,
-    ArcadeControlConfig Function(ArcadeControlConfig, Offset) setter,
-    BoxConstraints bounds,
+    double W,
+    double H,
+    List<_PlacedControl> allItems,
   ) {
     final cb = widget.onEditConfigChanged;
     if (cb == null) return;
-    final cur = getter(_cfg);
-    final maxX = (bounds.maxWidth * 0.44).clamp(60.0, 360.0);
-    final maxY = (bounds.maxHeight * 0.44).clamp(40.0, 240.0);
-    final next = Offset(
-      (cur.dx + delta.dx).clamp(-maxX, maxX),
-      (cur.dy + delta.dy).clamp(-maxY, maxY),
-    );
-    cb(setter(_cfg, next));
+
+    final hw = item.size.width / 2;
+    final hh = item.size.height / 2;
+    final minX = math.min(W / 2, hw + 4);
+    final maxX = math.max(W / 2, W - hw - 4);
+    final minY = math.min(H / 2, hh + 4);
+    final maxY = math.max(H / 2, H - hh - 4);
+
+    // Acumulador fluido sin redondear para que el arrastre nunca se trabe en la cuadrícula
+    final raw = (_dragRawCenter ?? item.center) + delta;
+    final clampedRaw = Offset(raw.dx.clamp(minX, maxX), raw.dy.clamp(minY, maxY));
+    _dragRawCenter = clampedRaw;
+
+    var nx = clampedRaw.dx;
+    var ny = clampedRaw.dy;
+
+    // Guías magnéticas de alineación con otros botones (±6 px)
+    double? snapX;
+    double? snapY;
+    for (final other in allItems) {
+      if (other.id == item.id) continue;
+      if ((nx - other.center.dx).abs() <= 6.0 && snapX == null) {
+        nx = other.center.dx;
+        snapX = other.center.dx;
+      }
+      if ((ny - other.center.dy).abs() <= 6.0 && snapY == null) {
+        ny = other.center.dy;
+        snapY = other.center.dy;
+      }
+    }
+
+    // Snap suave a cuadrícula de 2% cuando no se alineó a otro botón
+    double normX = (nx / W).clamp(0.02, 0.98);
+    double normY = (ny / H).clamp(0.02, 0.98);
+    if (_cfg.snapToGrid) {
+      if (snapX == null) normX = (normX * 50).round() / 50.0;
+      if (snapY == null) normY = (normY * 50).round() / 50.0;
+    }
+
+    if (_guideLineX != snapX || _guideLineY != snapY) {
+      setState(() {
+        _guideLineX = snapX;
+        _guideLineY = snapY;
+      });
+    }
+
+    widget.onSelectedElementNormY?.call(normY);
+
+    if (widget.landscape) {
+      final nextPos = Map<String, Offset>.from(_cfg.buttonPositions)
+        ..[item.id] = Offset(normX, normY);
+      cb(_cfg.copyWith(buttonPositions: nextPos));
+    } else {
+      final nextPos = Map<String, Offset>.from(_cfg.portraitButtonPositions)
+        ..[item.id] = Offset(normX, normY);
+      cb(_cfg.copyWith(portraitButtonPositions: nextPos));
+    }
   }
 
-  Widget _wrapEditable({
-    required String elementId,
-    required Widget child,
-    required String tag,
-    required Offset offset,
-    required void Function(Offset delta) onDrag,
-  }) {
-    final hidden = _cfg.isElementHidden(elementId);
-    if (hidden && !widget.editMode) return const SizedBox.shrink();
-    final isSelected = widget.editMode && widget.selectedEditElement == elementId;
-    final elScale = _cfg.scaleForElement(elementId);
-    final scaledChild = elScale == 1.0
-        ? child
-        : Transform.scale(scale: elScale, child: child);
+  void _updateElementScale(_PlacedControl item, double nextScale) {
+    final cb = widget.onEditConfigChanged;
+    if (cb == null) return;
+    final clamped = nextScale.clamp(0.55, 1.75);
+    final nextMap = Map<String, double>.from(_cfg.elementScales)
+      ..[item.id] = clamped;
+    cb(_cfg.copyWith(elementScales: nextMap));
+  }
 
-    return Transform.translate(
-      offset: offset,
-      child: widget.editMode
-          ? GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => widget.onSelectEditElement?.call(elementId),
-              onPanStart: (_) => widget.onSelectEditElement?.call(elementId),
-              onPanUpdate: (d) => onDrag(d.delta),
-              child: Opacity(
-                opacity: hidden ? 0.35 : 1.0,
+  Widget _buildControlVisual(_PlacedControl item, {required bool isEdit}) {
+    switch (item.kind) {
+      case _ControlKind.dpad:
+        return _DirectionalPadPro(
+          size: item.size.width,
+          consoleId: widget.consoleId,
+          useAnalog: false,
+          accent: item.tint,
+          hapticsEnabled: _cfg.hapticsEnabled,
+          deadzone: _cfg.deadzone,
+          interactive: !isEdit,
+          onBatch: widget.onInputBatch,
+        );
+      case _ControlKind.stick:
+        return _DirectionalPadPro(
+          size: item.size.width,
+          consoleId: widget.consoleId,
+          useAnalog: true,
+          accent: item.tint,
+          hapticsEnabled: _cfg.hapticsEnabled,
+          deadzone: _cfg.deadzone,
+          interactive: !isEdit,
+          onBatch: widget.onInputBatch,
+        );
+      case _ControlKind.face:
+        final pressed = !isEdit && _activeFaceIndices.contains(item.inputIndex);
+        return _ProFaceButtonVisual(
+          label: item.label,
+          diameter: item.size.width,
+          tint: item.tint,
+          pressed: pressed,
+        );
+      case _ControlKind.shoulder:
+        final pressed = !isEdit && _pressedSimple.contains(item.inputIndex);
+        final visual = _ProShoulderVisual(
+          label: item.label,
+          width: item.size.width,
+          height: item.size.height,
+          accent: item.tint,
+          pressed: pressed,
+        );
+        if (isEdit) return visual;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) => _setSimpleButton(item.inputIndex, true),
+          onPointerUp: (_) => _setSimpleButton(item.inputIndex, false),
+          onPointerCancel: (_) => _setSimpleButton(item.inputIndex, false),
+          child: visual,
+        );
+      case _ControlKind.pill:
+        final bool pressed;
+        if (isEdit) {
+          pressed = false;
+        } else if (item.id == 'FF') {
+          pressed = _fastForwardActive;
+        } else if (item.id == 'TURBO') {
+          pressed = _autofireHeld;
+        } else if (item.id == 'MACRO') {
+          pressed = _macroABHeld;
+        } else {
+          pressed = _pressedSimple.contains(item.inputIndex);
+        }
+        final visual = _ProPillVisual(
+          label: item.label,
+          width: item.size.width,
+          height: item.size.height,
+          accent: item.tint,
+          pressed: pressed,
+        );
+        if (isEdit) return visual;
+        if (item.id == 'FF') {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _toggleFastForward,
+            child: visual,
+          );
+        }
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) {
+            if (item.id == 'TURBO') {
+              _setAutofireHeld(true);
+            } else if (item.id == 'MACRO') {
+              _setMacroABHeld(true);
+            } else {
+              _setSimpleButton(item.inputIndex, true);
+            }
+          },
+          onPointerUp: (_) {
+            if (item.id == 'TURBO') {
+              _setAutofireHeld(false);
+            } else if (item.id == 'MACRO') {
+              _setMacroABHeld(false);
+            } else {
+              _setSimpleButton(item.inputIndex, false);
+            }
+          },
+          onPointerCancel: (_) {
+            if (item.id == 'TURBO') {
+              _setAutofireHeld(false);
+            } else if (item.id == 'MACRO') {
+              _setMacroABHeld(false);
+            } else {
+              _setSimpleButton(item.inputIndex, false);
+            }
+          },
+          child: visual,
+        );
+    }
+  }
+
+  /// Envoltorio limpio en Modo Edición: CERO cajas rectangulares feas.
+  /// Cada botón mantiene su forma exacta (círculo o cápsula) con un halo cian
+  /// SOLO en el botón seleccionado y soporta arrastre 1 dedo + pellizco 2 dedos.
+  Widget _buildEditableItem(
+    _PlacedControl item,
+    double W,
+    double H,
+    List<_PlacedControl> allItems,
+  ) {
+    final isSelected = widget.selectedEditElement == item.id;
+    final visual = _buildControlVisual(item, isEdit: true);
+    final shape = item.isCircular ? BoxShape.circle : BoxShape.rectangle;
+    final radius = item.isCircular
+        ? null
+        : BorderRadius.circular(item.size.height * 0.45);
+
+    return Positioned(
+      left: item.center.dx - item.size.width / 2,
+      top: item.center.dy - item.size.height / 2,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          widget.onSelectEditElement?.call(item.id);
+          widget.onSelectedElementNormY?.call((item.center.dy / H).clamp(0, 1));
+        },
+        onScaleStart: (details) {
+          widget.onSelectEditElement?.call(item.id);
+          widget.onSelectedElementNormY?.call((item.center.dy / H).clamp(0, 1));
+          _dragRawCenter = item.center;
+          _pinchStartScale = _cfg.scaleForElement(item.id);
+        },
+        onScaleUpdate: (details) {
+          if (details.pointerCount >= 2 && _pinchStartScale != null) {
+            _updateElementScale(item, _pinchStartScale! * details.scale);
+          } else if (details.focalPointDelta != Offset.zero) {
+            _updateElementPosition(item, details.focalPointDelta, W, H, allItems);
+          }
+        },
+        onScaleEnd: (_) {
+          _dragRawCenter = null;
+          _pinchStartScale = null;
+          if (_guideLineX != null || _guideLineY != null) {
+            setState(() {
+              _guideLineX = null;
+              _guideLineY = null;
+            });
+          }
+        },
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.center,
+          children: [
+            Opacity(
+              opacity: item.hidden ? 0.28 : 1.0,
+              child: Container(
+                width: item.size.width,
+                height: item.size.height,
+                decoration: BoxDecoration(
+                  shape: shape,
+                  borderRadius: radius,
+                  border: isSelected
+                      ? Border.all(
+                          color: const Color(0xFF38BDF8),
+                          width: 2.5,
+                        )
+                      : Border.all(
+                          color: Colors.white.withValues(
+                            alpha: item.hidden ? 0.22 : 0.34,
+                          ),
+                          width: 1.0,
+                        ),
+                  boxShadow: isSelected
+                      ? [
+                          BoxShadow(
+                            color: const Color(0xFF38BDF8).withValues(alpha: 0.45),
+                            blurRadius: 14,
+                            spreadRadius: 1,
+                          ),
+                        ]
+                      : null,
+                ),
+                child: IgnorePointer(child: visual),
+              ),
+            ),
+            if (item.hidden)
+              IgnorePointer(
                 child: Container(
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: isSelected
-                          ? const Color(0xFF38BDF8)
-                          : widget.accent.withValues(alpha: 0.72),
-                      width: isSelected ? 2.4 : 1.4,
-                    ),
-                    color: (isSelected ? const Color(0xFF38BDF8) : widget.accent)
-                        .withValues(alpha: isSelected ? 0.22 : 0.10),
+                    color: Colors.black.withValues(alpha: 0.72),
+                    shape: BoxShape.circle,
                   ),
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      IgnorePointer(child: scaledChild),
-                      Positioned(
-                        top: -12,
-                        left: 0,
-                        right: 0,
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? const Color(0xFF38BDF8)
-                                  : widget.accent,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              hidden ? '$tag (oculto)' : tag,
-                              style: TextStyle(
-                                color: isSelected
-                                    ? Colors.black
-                                    : (widget.accent.computeLuminance() > 0.55
-                                        ? Colors.black
-                                        : Colors.white),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.3,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                  child: const Icon(
+                    Icons.visibility_off_rounded,
+                    size: 14,
+                    color: Colors.white70,
                   ),
                 ),
               ),
-            )
-          : scaledChild,
+            if (isSelected)
+              Positioned(
+                top: -22,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF38BDF8),
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.45),
+                          blurRadius: 6,
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      item.hidden
+                          ? '${item.label} (oculto)'
+                          : '${item.label} · ${(_cfg.scaleForElement(item.id) * 100).round()}%',
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final cfg = _cfg;
-    final padScale = cfg.padScale.clamp(0.75, 1.35);
-    final faceScale = cfg.faceScale.clamp(0.75, 1.35);
-    final hasLR = ArcadeTouchGamepad.hasShoulders(widget.consoleId);
-    final hasDualLR = ArcadeTouchGamepad.hasDualTriggers(widget.consoleId);
-    final hasZ = ArcadeTouchGamepad.hasZTrigger(widget.consoleId);
-    final hasSelect = ArcadeTouchGamepad.hasSelectButton(widget.consoleId);
-    final faceDefs = _resolvedFaceButtons();
+    final effectiveOpacity =
+        widget.editMode ? 0.96 : cfg.opacity.clamp(0.18, 1.0);
 
-    return Opacity(
-      opacity: widget.editMode ? 0.95 : cfg.opacity.clamp(0.18, 1.0),
-      child: SafeArea(
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.landscape ? 14 : 12,
-            vertical: widget.landscape ? 8 : 10,
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final W = constraints.maxWidth;
+          final H = constraints.maxHeight;
+          if (W <= 0 || H <= 0) return const SizedBox.shrink();
+
+          final allItems = _computeLayout(W, H);
+          final faceItems =
+              allItems.where((i) => i.kind == _ControlKind.face).toList();
+          _lastPlacedFace = faceItems;
+
+          if (widget.editMode) {
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // Fondo con cuadrícula fina y guías de alineación magnéticas
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _EditorGridPainter(
+                        showGrid: cfg.snapToGrid,
+                        guideX: _guideLineX,
+                        guideY: _guideLineY,
+                      ),
+                    ),
+                  ),
+                ),
+                // Cada control individual libre sobre todo el lienzo
+                for (final item in allItems)
+                  _buildEditableItem(item, W, H, allItems),
+              ],
+            );
+          }
+
+          // Modo Juego: Multi-touch con Roll-Over real para todos los botones de acción
+          // + controles individuales de D-Pad, Stick, Gatillos y Sistema.
+          return Opacity(
+            opacity: effectiveOpacity,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // Capa de botones de acción con hit-test global multi-dedo y Roll-Over
+                Positioned.fill(
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: (e) {
+                      // Solo capturamos el puntero si cae cerca de algún botón de acción
+                      final hitAny = faceItems.any((it) =>
+                          !it.hidden &&
+                          (e.localPosition - it.center).distance <=
+                              it.radius * 1.24);
+                      if (!hitAny) return;
+                      _facePointers[e.pointer] = e.localPosition;
+                      _recomputeFacePointers();
+                    },
+                    onPointerMove: (e) {
+                      if (!_facePointers.containsKey(e.pointer)) return;
+                      _facePointers[e.pointer] = e.localPosition;
+                      _recomputeFacePointers();
+                    },
+                    onPointerUp: (e) {
+                      if (_facePointers.remove(e.pointer) != null) {
+                        _recomputeFacePointers();
+                      }
+                    },
+                    onPointerCancel: (e) {
+                      if (_facePointers.remove(e.pointer) != null) {
+                        _recomputeFacePointers();
+                      }
+                    },
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        for (final item in faceItems)
+                          if (!item.hidden)
+                            Positioned(
+                              left: item.center.dx - item.size.width / 2,
+                              top: item.center.dy - item.size.height / 2,
+                              child: IgnorePointer(
+                                child: _buildControlVisual(item, isEdit: false),
+                              ),
+                            ),
+                      ],
+                    ),
+                  ),
+                ),
+                // D-Pad, Stick, Gatillos y Botones de sistema
+                for (final item in allItems)
+                  if (item.kind != _ControlKind.face && !item.hidden)
+                    Positioned(
+                      left: item.center.dx - item.size.width / 2,
+                      top: item.center.dy - item.size.height / 2,
+                      child: _buildControlVisual(item, isEdit: false),
+                    ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Cuadrícula fina + líneas guía cian de alineación estilo PPSSPP / DuckStation.
+class _EditorGridPainter extends CustomPainter {
+  final bool showGrid;
+  final double? guideX;
+  final double? guideY;
+
+  const _EditorGridPainter({
+    required this.showGrid,
+    this.guideX,
+    this.guideY,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Velo muy sutil para dar contraste a los controles durante la edición
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = Colors.black.withValues(alpha: 0.24),
+    );
+
+    if (showGrid) {
+      final gridPaint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.06)
+        ..strokeWidth = 0.8;
+      const cols = 20;
+      const rows = 10;
+      for (int i = 1; i < cols; i++) {
+        final x = size.width * (i / cols);
+        canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+      }
+      for (int j = 1; j < rows; j++) {
+        final y = size.height * (j / rows);
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+      }
+    }
+
+    final guidePaint = Paint()
+      ..color = const Color(0xFF38BDF8).withValues(alpha: 0.85)
+      ..strokeWidth = 1.2;
+    if (guideX != null) {
+      canvas.drawLine(
+          Offset(guideX!, 0), Offset(guideX!, size.height), guidePaint);
+    }
+    if (guideY != null) {
+      canvas.drawLine(
+          Offset(0, guideY!), Offset(size.width, guideY!), guidePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EditorGridPainter oldDelegate) =>
+      oldDelegate.showGrid != showGrid ||
+      oldDelegate.guideX != guideX ||
+      oldDelegate.guideY != guideY;
+}
+
+/// Botón circular táctil Pro con gradiente físico cóncavo y brillo instantáneo.
+class _ProFaceButtonVisual extends StatelessWidget {
+  final String label;
+  final double diameter;
+  final Color tint;
+  final bool pressed;
+
+  const _ProFaceButtonVisual({
+    required this.label,
+    required this.diameter,
+    required this.tint,
+    required this.pressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fontSize = label.length >= 2 ? diameter * 0.29 : diameter * 0.37;
+    return AnimatedScale(
+      duration: const Duration(milliseconds: 45),
+      scale: pressed ? 0.91 : 1.0,
+      child: Container(
+        width: diameter,
+        height: diameter,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(
+            center: const Alignment(-0.22, -0.25),
+            radius: 0.92,
+            colors: pressed
+                ? [
+                    tint.withValues(alpha: 0.95),
+                    tint.withValues(alpha: 0.68),
+                  ]
+                : [
+                    const Color(0xFF282C3A).withValues(alpha: 0.90),
+                    const Color(0xFF12141C).withValues(alpha: 0.90),
+                  ],
           ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              double padSize;
-              double faceSize;
-
-              if (widget.landscape) {
-                final maxH = (constraints.maxHeight - 80).clamp(112.0, 250.0);
-                final maxW = (constraints.maxWidth * 0.36).clamp(112.0, 250.0);
-                final maxDim = math.min(maxH, maxW);
-                padSize = (168.0 * padScale).clamp(108.0, maxDim);
-                faceSize = (174.0 * faceScale).clamp(108.0, maxDim);
-                return _buildLandscapeLayout(
-                  constraints: constraints,
-                  padSize: padSize,
-                  faceSize: faceSize,
-                  hasLR: hasLR,
-                  hasDualLR: hasDualLR,
-                  hasZ: hasZ,
-                  hasSelect: hasSelect,
-                  faceDefs: faceDefs,
-                );
-              } else {
-                var rawPad = 160.0 * padScale;
-                var rawFace = 166.0 * faceScale;
-                final maxCombinedW =
-                    (constraints.maxWidth - 8.0).clamp(160.0, 900.0);
-                if (rawPad + rawFace > maxCombinedW) {
-                  final ratio = maxCombinedW / (rawPad + rawFace);
-                  rawPad *= ratio;
-                  rawFace *= ratio;
-                }
-                final reservedH = hasLR ? 104.0 : 62.0;
-                final maxMiddleH =
-                    (constraints.maxHeight - reservedH).clamp(108.0, 360.0);
-                padSize = math.min(rawPad, maxMiddleH);
-                faceSize = math.min(rawFace, maxMiddleH);
-                return _buildPortraitDeckLayout(
-                  padSize: padSize,
-                  faceSize: faceSize,
-                  hasLR: hasLR,
-                  hasDualLR: hasDualLR,
-                  hasZ: hasZ,
-                  hasSelect: hasSelect,
-                  faceDefs: faceDefs,
-                );
-              }
-            },
+          border: Border.all(
+            color: pressed ? Colors.white : tint.withValues(alpha: 0.72),
+            width: pressed ? 2.2 : 1.7,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: pressed
+                  ? tint.withValues(alpha: 0.55)
+                  : Colors.black.withValues(alpha: 0.45),
+              blurRadius: pressed ? 14 : 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Container(
+          margin: const EdgeInsets.all(2.5),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: Colors.white.withValues(alpha: pressed ? 0.35 : 0.08),
+              width: 0.9,
+            ),
+          ),
+          child: Center(
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: pressed ? Colors.black : Colors.white,
+                fontSize: fontSize,
+                fontWeight: FontWeight.w900,
+                height: 1.0,
+                shadows: pressed
+                    ? null
+                    : [
+                        Shadow(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          blurRadius: 3,
+                        ),
+                      ],
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+}
 
-  /// Layout Horizontal: controles ergonómicamente situados en los bordes
-  /// izquierdo y derecho, con soporte para Modo Zurdo, D-Pad+Stick simultáneos
-  /// y Editor Visual Arrastrable + Redimensionable por elemento.
-  Widget _buildLandscapeLayout({
-    required BoxConstraints constraints,
-    required double padSize,
-    required double faceSize,
-    required bool hasLR,
-    required bool hasDualLR,
-    required bool hasZ,
-    required bool hasSelect,
-    required List<ArcadeFaceButtonDef> faceDefs,
-  }) {
-    final cfg = _cfg;
-    final avgScale = ((cfg.padScale + cfg.faceScale) / 2).clamp(0.8, 1.3);
-    final leftHanded = cfg.leftHanded;
-    final l1Idx = _resolveShoulderIndex('L1', 10);
-    final l2Idx = _resolveShoulderIndex(hasZ ? 'Z' : 'L2', 12);
-    final r1Idx = _resolveShoulderIndex('R1', 11);
-    final r2Idx = _resolveShoulderIndex('R2', 13);
+/// Gatillo ergonómico Pro (`L1`, `L2`, `R1`, `R2`, `L`, `R`, `Z`).
+class _ProShoulderVisual extends StatelessWidget {
+  final String label;
+  final double width;
+  final double height;
+  final Color accent;
+  final bool pressed;
 
-    final leftTriggers = Column(
-      crossAxisAlignment:
-          leftHanded ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-      children: [
-        _ShoulderTrigger(
-          label: hasDualLR ? 'L1' : 'L',
-          pressed: _pressedButtons.contains(l1Idx),
-          accent: widget.accent,
-          width: 82 * avgScale,
-          onChanged: (d) => _setSimpleButton(l1Idx, d),
-        ),
-        if (hasDualLR) ...[
-          const SizedBox(height: 8),
-          _ShoulderTrigger(
-            label: 'L2',
-            pressed: _pressedButtons.contains(l2Idx),
-            accent: const Color(0xFF38BDF8),
-            width: 82 * avgScale,
-            onChanged: (d) => _setSimpleButton(l2Idx, d),
-          ),
-        ] else if (hasZ) ...[
-          const SizedBox(height: 8),
-          _ShoulderTrigger(
-            label: 'Z',
-            pressed: _pressedButtons.contains(l2Idx),
-            accent: const Color(0xFF60A5FA),
-            width: 82 * avgScale,
-            onChanged: (d) => _setSimpleButton(l2Idx, d),
-          ),
-        ],
-      ],
-    );
+  const _ProShoulderVisual({
+    required this.label,
+    required this.width,
+    required this.height,
+    required this.accent,
+    required this.pressed,
+  });
 
-    final rightTriggers = Column(
-      crossAxisAlignment:
-          leftHanded ? CrossAxisAlignment.start : CrossAxisAlignment.end,
-      children: [
-        _ShoulderTrigger(
-          label: hasDualLR ? 'R1' : 'R',
-          pressed: _pressedButtons.contains(r1Idx),
-          accent: widget.accent,
-          width: 82 * avgScale,
-          onChanged: (d) => _setSimpleButton(r1Idx, d),
-        ),
-        if (hasDualLR) ...[
-          const SizedBox(height: 8),
-          _ShoulderTrigger(
-            label: 'R2',
-            pressed: _pressedButtons.contains(r2Idx),
-            accent: const Color(0xFF38BDF8),
-            width: 82 * avgScale,
-            onChanged: (d) => _setSimpleButton(r2Idx, d),
-          ),
-        ],
-      ],
-    );
-
-    final bool dualPad = cfg.showBothDpadAndStick;
-    final dpadWidget = _DirectionalPadPro(
-      size: dualPad ? (padSize * 0.78).clamp(96.0, 160.0) : padSize,
-      consoleId: widget.consoleId,
-      useAnalog: dualPad ? false : widget.useAnalogStick,
-      accent: widget.accent,
-      hapticsEnabled: cfg.hapticsEnabled,
-      deadzone: cfg.deadzone,
-      onBatch: widget.onInputBatch,
-    );
-
-    final stickWidget = dualPad
-        ? _DirectionalPadPro(
-            size: (padSize * 0.78).clamp(96.0, 160.0),
-            consoleId: widget.consoleId,
-            useAnalog: true,
-            accent: const Color(0xFF38BDF8),
-            hapticsEnabled: cfg.hapticsEnabled,
-            deadzone: cfg.deadzone,
-            onBatch: widget.onInputBatch,
-          )
-        : null;
-
-    final faceWidget = _FaceButtonsCluster(
-      size: faceSize,
-      buttons: faceDefs,
-      accent: widget.accent,
-      hapticsEnabled: cfg.hapticsEnabled,
-      onBatch: widget.onInputBatch,
-    );
-
-    final systemBar = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (hasSelect) ...[
-          _SystemPillButton(
-            label: _selectLabel(),
-            pressed: _pressedButtons.contains(2),
-            accent: widget.accent,
-            onChanged: (d) => _setSimpleButton(2, d),
-          ),
-          const SizedBox(width: 10),
-        ],
-        _SystemPillButton(
-          label: 'START',
-          pressed: _pressedButtons.contains(3),
-          accent: widget.accent,
-          onChanged: (d) => _setSimpleButton(3, d),
-        ),
-        if (!cfg.isElementHidden('ff')) ...[
-          const SizedBox(width: 10),
-          _SystemPillButton(
-            label: _fastForwardLabel(),
-            pressed: _fastForwardActive,
-            accent: widget.accent,
-            toggleMode: true,
-            onTapToggle: _toggleFastForward,
-          ),
-        ],
-        if (cfg.showTurboButton) ...[
-          const SizedBox(width: 10),
-          _SystemPillButton(
-            label: 'TURBO',
-            pressed: _autofireHeld,
-            accent: const Color(0xFFF59E0B),
-            onChanged: _setAutofireHeld,
-          ),
-        ],
-        if (cfg.showMacroAB) ...[
-          const SizedBox(width: 10),
-          _SystemPillButton(
-            label: cfg.macroLabel,
-            pressed: _macroABHeld,
-            accent: const Color(0xFF10B981),
-            onChanged: _setMacroABHeld,
-          ),
-        ],
-      ],
-    );
-
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        if (hasLR)
-          Positioned(
-            top: 46,
-            left: leftHanded ? null : 4,
-            right: leftHanded ? 4 : null,
-            child: _wrapEditable(
-              elementId: 'l',
-              tag: 'Gatillos L',
-              offset: cfg.leftShoulderOffset,
-              onDrag: (d) => _nudgeOffset(
-                d,
-                (c) => c.leftShoulderOffset,
-                (c, o) => c.copyWith(leftShoulderOffset: o),
-                constraints,
-              ),
-              child: leftTriggers,
-            ),
-          ),
-        if (hasLR)
-          Positioned(
-            top: 46,
-            right: leftHanded ? null : 4,
-            left: leftHanded ? 4 : null,
-            child: _wrapEditable(
-              elementId: 'r',
-              tag: 'Gatillos R',
-              offset: cfg.rightShoulderOffset,
-              onDrag: (d) => _nudgeOffset(
-                d,
-                (c) => c.rightShoulderOffset,
-                (c, o) => c.copyWith(rightShoulderOffset: o),
-                constraints,
-              ),
-              child: rightTriggers,
-            ),
-          ),
-        Positioned(
-          bottom: dualPad ? 132 : 10,
-          left: leftHanded ? null : 4,
-          right: leftHanded ? 4 : null,
-          child: _wrapEditable(
-            elementId: 'dpad',
-            tag: (!dualPad && widget.useAnalogStick) ? 'Stick' : 'D-Pad',
-            offset: cfg.dpadOffset,
-            onDrag: (d) => _nudgeOffset(
-              d,
-              (c) => c.dpadOffset,
-              (c, o) => c.copyWith(dpadOffset: o),
-              constraints,
-            ),
-            child: dpadWidget,
-          ),
-        ),
-        if (stickWidget != null)
-          Positioned(
-            bottom: 8,
-            left: leftHanded ? null : 36,
-            right: leftHanded ? 36 : null,
-            child: _wrapEditable(
-              elementId: 'stick',
-              tag: 'Stick',
-              offset: cfg.stickOffset,
-              onDrag: (d) => _nudgeOffset(
-                d,
-                (c) => c.stickOffset,
-                (c, o) => c.copyWith(stickOffset: o),
-                constraints,
-              ),
-              child: stickWidget,
-            ),
-          ),
-        Positioned(
-          bottom: 10,
-          right: leftHanded ? null : 4,
-          left: leftHanded ? 4 : null,
-          child: _wrapEditable(
-            elementId: 'face',
-            tag: 'Botones',
-            offset: cfg.faceOffset,
-            onDrag: (d) => _nudgeOffset(
-              d,
-              (c) => c.faceOffset,
-              (c, o) => c.copyWith(faceOffset: o),
-              constraints,
-            ),
-            child: faceWidget,
-          ),
-        ),
-        Positioned(
-          bottom: 2,
-          left: 0,
-          right: 0,
-          child: Center(
-            child: _wrapEditable(
-              elementId: 'sys',
-              tag: 'Barra',
-              offset: cfg.systemBarOffset,
-              onDrag: (d) => _nudgeOffset(
-                d,
-                (c) => c.systemBarOffset,
-                (c, o) => c.copyWith(systemBarOffset: o),
-                constraints,
-              ),
-              child: systemBar,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// Layout Vertical (estilo consola portátil Delta / Game Boy):
-  /// Vive debajo de la pantalla de video, cero solapamiento con el juego.
-  Widget _buildPortraitDeckLayout({
-    required double padSize,
-    required double faceSize,
-    required bool hasLR,
-    required bool hasDualLR,
-    required bool hasZ,
-    required bool hasSelect,
-    required List<ArcadeFaceButtonDef> faceDefs,
-  }) {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        // Fila superior de gatillos L1/L2 · Z · R2/R1
-        if (hasLR)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  _ShoulderTrigger(
-                    label: hasDualLR ? 'L1' : 'L',
-                    pressed: _pressedButtons.contains(10),
-                    accent: widget.accent,
-                    width: hasDualLR ? 64 : 84,
-                    onChanged: (d) => _setSimpleButton(10, d),
-                  ),
-                  if (hasDualLR) ...[
-                    const SizedBox(width: 6),
-                    _ShoulderTrigger(
-                      label: 'L2',
-                      pressed: _pressedButtons.contains(12),
-                      accent: const Color(0xFF38BDF8),
-                      width: 60,
-                      onChanged: (d) => _setSimpleButton(12, d),
-                    ),
-                  ] else if (hasZ) ...[
-                    const SizedBox(width: 8),
-                    _ShoulderTrigger(
-                      label: 'Z',
-                      pressed: _pressedButtons.contains(12),
-                      accent: const Color(0xFF60A5FA),
-                      width: 68,
-                      onChanged: (d) => _setSimpleButton(12, d),
-                    ),
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(height * 0.42);
+    return AnimatedScale(
+      duration: const Duration(milliseconds: 45),
+      scale: pressed ? 0.93 : 1.0,
+      child: Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: pressed
+                ? [
+                    accent.withValues(alpha: 0.94),
+                    accent.withValues(alpha: 0.68),
+                  ]
+                : [
+                    const Color(0xFF272B39).withValues(alpha: 0.88),
+                    const Color(0xFF131620).withValues(alpha: 0.88),
                   ],
-                ],
-              ),
-              Row(
-                children: [
-                  if (hasDualLR) ...[
-                    _ShoulderTrigger(
-                      label: 'R2',
-                      pressed: _pressedButtons.contains(13),
-                      accent: const Color(0xFF38BDF8),
-                      width: 60,
-                      onChanged: (d) => _setSimpleButton(13, d),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  _ShoulderTrigger(
-                    label: hasDualLR ? 'R1' : 'R',
-                    pressed: _pressedButtons.contains(11),
-                    accent: widget.accent,
-                    width: hasDualLR ? 64 : 84,
-                    onChanged: (d) => _setSimpleButton(11, d),
-                  ),
-                ],
-              ),
-            ],
-          )
-        else
-          const SizedBox(height: 8),
-
-        // Fila principal: D-Pad / Joystick + Botones (soporta Modo Zurdo)
-        Builder(
-          builder: (context) {
-            final cfg = _cfg;
-            final pad = _DirectionalPadPro(
-              size: padSize,
-              consoleId: widget.consoleId,
-              useAnalog: widget.useAnalogStick,
-              accent: widget.accent,
-              hapticsEnabled: cfg.hapticsEnabled,
-              deadzone: cfg.deadzone,
-              onBatch: widget.onInputBatch,
-            );
-            final face = _FaceButtonsCluster(
-              size: faceSize,
-              buttons: faceDefs,
-              accent: widget.accent,
-              hapticsEnabled: cfg.hapticsEnabled,
-              onBatch: widget.onInputBatch,
-            );
-            return Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: cfg.leftHanded ? [face, pad] : [pad, face],
-            );
-          },
-        ),
-
-        // Fila inferior: Select · Start · 2× · (Turbo / A+B opcionales)
-        Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 10,
-          runSpacing: 6,
-          children: [
-            if (hasSelect)
-              _SystemPillButton(
-                label: _selectLabel(),
-                pressed: _pressedButtons.contains(2),
-                accent: widget.accent,
-                onChanged: (d) => _setSimpleButton(2, d),
-              ),
-            _SystemPillButton(
-              label: 'START',
-              pressed: _pressedButtons.contains(3),
-              accent: widget.accent,
-              onChanged: (d) => _setSimpleButton(3, d),
+          ),
+          borderRadius: radius,
+          border: Border.all(
+            color: pressed
+                ? Colors.white
+                : accent.withValues(alpha: 0.50),
+            width: pressed ? 1.9 : 1.3,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: pressed
+                  ? accent.withValues(alpha: 0.45)
+                  : Colors.black.withValues(alpha: 0.40),
+              blurRadius: pressed ? 10 : 5,
+              offset: const Offset(0, 2),
             ),
-            if (!_cfg.isElementHidden('ff'))
-              _SystemPillButton(
-                label: _fastForwardLabel(),
-                pressed: _fastForwardActive,
-                accent: widget.accent,
-                toggleMode: true,
-                onTapToggle: _toggleFastForward,
-              ),
-            if (_cfg.showTurboButton)
-              _SystemPillButton(
-                label: 'TURBO',
-                pressed: _autofireHeld,
-                accent: const Color(0xFFF59E0B),
-                onChanged: _setAutofireHeld,
-              ),
-            if (_cfg.showMacroAB)
-              _SystemPillButton(
-                label: _cfg.macroLabel,
-                pressed: _macroABHeld,
-                accent: const Color(0xFF10B981),
-                onChanged: _setMacroABHeld,
-              ),
           ],
         ),
-      ],
+        child: Center(
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              color: pressed ? Colors.black : Colors.white,
+              fontSize: (height * 0.39).clamp(11.0, 18.0),
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
 
-/// D-Pad Pro de 8 direcciones con Thumb-Roll continuo + modo Joystick Analógico.
+/// Botón píldora individual (`FICHA`/`SELECT`, `START`, `2×`, `TURBO`, `COMBO`).
+class _ProPillVisual extends StatelessWidget {
+  final String label;
+  final double width;
+  final double height;
+  final Color accent;
+  final bool pressed;
+
+  const _ProPillVisual({
+    required this.label,
+    required this.width,
+    required this.height,
+    required this.accent,
+    required this.pressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedScale(
+      duration: const Duration(milliseconds: 45),
+      scale: pressed ? 0.92 : 1.0,
+      child: Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: pressed
+                ? [
+                    accent.withValues(alpha: 0.92),
+                    accent.withValues(alpha: 0.68),
+                  ]
+                : [
+                    const Color(0xFF232634).withValues(alpha: 0.86),
+                    const Color(0xFF12141C).withValues(alpha: 0.86),
+                  ],
+          ),
+          borderRadius: BorderRadius.circular(height * 0.5),
+          border: Border.all(
+            color: pressed
+                ? Colors.white
+                : Colors.white.withValues(alpha: 0.24),
+            width: pressed ? 1.6 : 1.1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.38),
+              blurRadius: 5,
+              offset: const Offset(0, 1.5),
+            ),
+          ],
+        ),
+        child: Center(
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.fade,
+            style: TextStyle(
+              color: pressed ? Colors.black : Colors.white.withValues(alpha: 0.94),
+              fontSize: (height * 0.35).clamp(9.5, 14.5),
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.6,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// D-Pad Pro de 8 direcciones con cruz continua real + Joystick Analógico Pro.
 class _DirectionalPadPro extends StatefulWidget {
   final double size;
   final String consoleId;
@@ -1440,6 +2069,7 @@ class _DirectionalPadPro extends StatefulWidget {
   final Color accent;
   final bool hapticsEnabled;
   final double deadzone;
+  final bool interactive;
   final void Function(List<List<int>> batch) onBatch;
 
   const _DirectionalPadPro({
@@ -1450,6 +2080,7 @@ class _DirectionalPadPro extends StatefulWidget {
     required this.hapticsEnabled,
     required this.onBatch,
     this.deadzone = 0.16,
+    this.interactive = true,
   });
 
   @override
@@ -1458,7 +2089,7 @@ class _DirectionalPadPro extends StatefulWidget {
 
 class _DirectionalPadProState extends State<_DirectionalPadPro> {
   int? _activePointer;
-  Offset _thumbNorm = Offset.zero; // -1..1 en ambos ejes
+  Offset _thumbNorm = Offset.zero;
   bool _up = false;
   bool _down = false;
   bool _left = false;
@@ -1481,16 +2112,19 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
 
     final dz = widget.deadzone.clamp(0.08, 0.35);
 
-    // En N64/PSP/PS1 + modo analógico enviamos ejes proporcionales reales 16..19
     if ((widget.consoleId == 'n64' ||
             widget.consoleId == 'psp' ||
             widget.consoleId == 'ps1') &&
         widget.useAnalog) {
       final dead = dist < (dz * 0.75);
-      final axR = (!dead && nx > 0) ? (nx * 32767).round().clamp(0, 32767) : 0;
-      final axL = (!dead && nx < 0) ? (-nx * 32767).round().clamp(0, 32767) : 0;
-      final axD = (!dead && ny > 0) ? (ny * 32767).round().clamp(0, 32767) : 0;
-      final axU = (!dead && ny < 0) ? (-ny * 32767).round().clamp(0, 32767) : 0;
+      final axR =
+          (!dead && nx > 0) ? (nx * 32767).round().clamp(0, 32767) : 0;
+      final axL =
+          (!dead && nx < 0) ? (-nx * 32767).round().clamp(0, 32767) : 0;
+      final axD =
+          (!dead && ny > 0) ? (ny * 32767).round().clamp(0, 32767) : 0;
+      final axU =
+          (!dead && ny < 0) ? (-ny * 32767).round().clamp(0, 32767) : 0;
 
       final batch = <List<int>>[];
       if ((axR - _lastAxR).abs() > 700 || (axR == 0 && _lastAxR != 0)) {
@@ -1513,19 +2147,12 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
       return;
     }
 
-    // Modo 8 direcciones (D-Pad Pro con Thumb-Roll o Joystick 2D)
-    // Zona muerta calibrada al 17%; sectores angulares con diagonales amplias
-    // (±22.5° cardinales, 45° diagonales) para movimiento natural sin trabas.
     bool nUp = false, nDown = false, nLeft = false, nRight = false;
     if (dist >= dz) {
-      final angle = math.atan2(ny, nx) * 180 / math.pi; // -180..180
-      // Derecha: -67.5..67.5
+      final angle = math.atan2(ny, nx) * 180 / math.pi;
       if (angle >= -67.5 && angle <= 67.5) nRight = true;
-      // Izquierda: >= 112.5 o <= -112.5
       if (angle >= 112.5 || angle <= -112.5) nLeft = true;
-      // Abajo: 22.5..157.5
       if (angle >= 22.5 && angle <= 157.5) nDown = true;
-      // Arriba: -157.5..-22.5
       if (angle >= -157.5 && angle <= -22.5) nUp = true;
     }
 
@@ -1597,6 +2224,13 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
   @override
   Widget build(BuildContext context) {
     final s = widget.size;
+    final content = SizedBox(
+      width: s,
+      height: s,
+      child: widget.useAnalog ? _buildAnalogVisual(s) : _buildDpadVisual(s),
+    );
+    if (!widget.interactive) return content;
+
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (e) {
@@ -1616,38 +2250,58 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
         if (e.pointer != _activePointer) return;
         _releaseAll();
       },
-      child: SizedBox(
-        width: s,
-        height: s,
-        child: widget.useAnalog
-            ? _buildAnalogVisual(s)
-            : _buildDpadVisual(s),
-      ),
+      child: content,
     );
   }
 
   Widget _buildAnalogVisual(double s) {
-    final knobSize = s * 0.42;
-    final maxTravel = (s - knobSize) * 0.42;
+    final knobSize = s * 0.44;
+    final maxTravel = (s - knobSize) * 0.40;
     final active = _activePointer != null;
 
     return Stack(
       alignment: Alignment.center,
       children: [
         Container(
-          width: s * 0.88,
-          height: s * 0.88,
+          width: s * 0.90,
+          height: s * 0.90,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: const Color(0xFF13151C).withValues(alpha: 0.72),
+            gradient: RadialGradient(
+              colors: [
+                const Color(0xFF181B25).withValues(alpha: 0.72),
+                const Color(0xFF0E1017).withValues(alpha: 0.78),
+              ],
+            ),
             border: Border.all(
               color: active
-                  ? widget.accent.withValues(alpha: 0.65)
-                  : Colors.white.withValues(alpha: 0.18),
-              width: 1.5,
+                  ? widget.accent.withValues(alpha: 0.75)
+                  : Colors.white.withValues(alpha: 0.22),
+              width: 1.6,
             ),
           ),
         ),
+        // Marcas cardinales discretas
+        for (final align in const [
+          Alignment.topCenter,
+          Alignment.bottomCenter,
+          Alignment.centerLeft,
+          Alignment.centerRight,
+        ])
+          Align(
+            alignment: align,
+            child: Padding(
+              padding: EdgeInsets.all(s * 0.11),
+              child: Container(
+                width: 4,
+                height: 4,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.white.withValues(alpha: 0.24),
+                ),
+              ),
+            ),
+          ),
         Transform.translate(
           offset: Offset(
             _thumbNorm.dx * maxTravel,
@@ -1659,25 +2313,41 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: RadialGradient(
+                center: const Alignment(-0.22, -0.25),
                 colors: [
                   active
-                      ? widget.accent.withValues(alpha: 0.92)
-                      : const Color(0xFF2B2F3D),
+                      ? widget.accent.withValues(alpha: 0.95)
+                      : const Color(0xFF33384A),
                   active
-                      ? widget.accent.withValues(alpha: 0.62)
-                      : const Color(0xFF181B24),
+                      ? widget.accent.withValues(alpha: 0.60)
+                      : const Color(0xFF171A24),
                 ],
               ),
               border: Border.all(
-                color: Colors.white.withValues(alpha: active ? 0.65 : 0.25),
-                width: 1.6,
+                color: Colors.white.withValues(alpha: active ? 0.75 : 0.28),
+                width: 1.7,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.45),
+                  color: active
+                      ? widget.accent.withValues(alpha: 0.45)
+                      : Colors.black.withValues(alpha: 0.55),
                   blurRadius: 10,
                 ),
               ],
+            ),
+            child: Center(
+              child: Container(
+                width: knobSize * 0.56,
+                height: knobSize * 0.56,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    width: 1,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -1687,89 +2357,51 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
 
   Widget _buildDpadVisual(double s) {
     final armThick = s * 0.31;
-    final armLen = s * 0.88;
     return Stack(
       alignment: Alignment.center,
       children: [
-        // Anillo guía sutil para diagonales
-        Container(
-          width: s * 0.92,
-          height: s * 0.92,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.black.withValues(alpha: 0.22),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.08),
-              width: 1,
-            ),
+        // Cruz continua sin costuras internas (CustomPainter estilo consola real)
+        CustomPaint(
+          size: Size(s, s),
+          painter: _ContinuousDpadPainter(
+            accent: widget.accent,
+            up: _up,
+            down: _down,
+            left: _left,
+            right: _right,
           ),
         ),
-        // Barra vertical de la cruz
-        Container(
-          width: armThick,
-          height: armLen,
-          decoration: BoxDecoration(
-            color: const Color(0xFF171922).withValues(alpha: 0.88),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-              width: 1.1,
-            ),
-          ),
-        ),
-        // Barra horizontal de la cruz
-        Container(
-          width: armLen,
-          height: armThick,
-          decoration: BoxDecoration(
-            color: const Color(0xFF171922).withValues(alpha: 0.88),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-              width: 1.1,
-            ),
-          ),
-        ),
-        // Centro suave
-        Container(
-          width: armThick * 0.62,
-          height: armThick * 0.62,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.black.withValues(alpha: 0.35),
-          ),
-        ),
-        // Indicadores iluminados por dirección
         Positioned(
-          top: s * 0.10,
+          top: s * 0.11,
           child: Icon(
             Icons.keyboard_arrow_up_rounded,
-            size: armThick * 0.56,
-            color: _up ? widget.accent : Colors.white.withValues(alpha: 0.45),
+            size: armThick * 0.58,
+            color: _up ? widget.accent : Colors.white.withValues(alpha: 0.52),
           ),
         ),
         Positioned(
-          bottom: s * 0.10,
+          bottom: s * 0.11,
           child: Icon(
             Icons.keyboard_arrow_down_rounded,
-            size: armThick * 0.56,
-            color: _down ? widget.accent : Colors.white.withValues(alpha: 0.45),
+            size: armThick * 0.58,
+            color: _down ? widget.accent : Colors.white.withValues(alpha: 0.52),
           ),
         ),
         Positioned(
-          left: s * 0.10,
+          left: s * 0.11,
           child: Icon(
             Icons.keyboard_arrow_left_rounded,
-            size: armThick * 0.56,
-            color: _left ? widget.accent : Colors.white.withValues(alpha: 0.45),
+            size: armThick * 0.58,
+            color: _left ? widget.accent : Colors.white.withValues(alpha: 0.52),
           ),
         ),
         Positioned(
-          right: s * 0.10,
+          right: s * 0.11,
           child: Icon(
             Icons.keyboard_arrow_right_rounded,
-            size: armThick * 0.56,
-            color: _right ? widget.accent : Colors.white.withValues(alpha: 0.45),
+            size: armThick * 0.58,
+            color:
+                _right ? widget.accent : Colors.white.withValues(alpha: 0.52),
           ),
         ),
       ],
@@ -1777,277 +2409,116 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
   }
 }
 
-/// Cluster de botones de acción con soporte multi-touch + **Roll-Over**
-/// (deslizar un pulgar sobre dos botones adyacentes los mantiene presionados
-/// ambos a la vez, esencial para correr + saltar en plataformas clásicos).
-class _FaceButtonsCluster extends StatefulWidget {
-  final double size;
-  final List<ArcadeFaceButtonDef> buttons;
+/// Dibuja la cruz D-Pad en una sola pieza continua con borde uniforme y pivote central.
+class _ContinuousDpadPainter extends CustomPainter {
   final Color accent;
-  final bool hapticsEnabled;
-  final void Function(List<List<int>> batch) onBatch;
+  final bool up;
+  final bool down;
+  final bool left;
+  final bool right;
 
-  const _FaceButtonsCluster({
-    required this.size,
-    required this.buttons,
+  const _ContinuousDpadPainter({
     required this.accent,
-    required this.hapticsEnabled,
-    required this.onBatch,
+    required this.up,
+    required this.down,
+    required this.left,
+    required this.right,
   });
 
   @override
-  State<_FaceButtonsCluster> createState() => _FaceButtonsClusterState();
-}
+  void paint(Canvas canvas, Size size) {
+    final s = size.width;
+    final c = Offset(s / 2, s / 2);
 
-class _FaceButtonsClusterState extends State<_FaceButtonsCluster> {
-  final Map<int, Offset> _pointers = {};
-  final Set<int> _activeIndices = {};
+    // Anillo exterior sutil que marca la zona de diagonales
+    canvas.drawCircle(
+      c,
+      s * 0.46,
+      Paint()..color = Colors.black.withValues(alpha: 0.22),
+    );
+    canvas.drawCircle(
+      c,
+      s * 0.46,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..color = Colors.white.withValues(alpha: 0.10),
+    );
 
-  void _recomputeButtons() {
-    final s = widget.size;
-    final baseR = s * 0.18;
-    final nextIndices = <int>{};
-    final valueByIdx = <int, int>{};
+    final armT = s * 0.31;
+    final armL = s * 0.86;
+    final r = Radius.circular(s * 0.08);
 
-    for (final pos in _pointers.values) {
-      // Evaluamos cercanía a cada botón: si el dedo está dentro del radio
-      // expandido (1.28x), activa el botón; si está en el puente entre dos
-      // botones adyacentes (roll-over), activa ambos simultáneamente.
-      for (final b in widget.buttons) {
-        final center = Offset(b.normPos.dx * s, b.normPos.dy * s);
-        final hitR = baseR * b.sizeFactor * 1.28;
-        if ((pos - center).distance <= hitR) {
-          nextIndices.add(b.inputIndex);
-          valueByIdx[b.inputIndex] = b.pressValue;
-        }
-      }
+    final vBar = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: c, width: armT, height: armL),
+      r,
+    );
+    final hBar = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: c, width: armL, height: armT),
+      r,
+    );
+
+    final crossPath = Path.combine(
+      PathOperation.union,
+      Path()..addRRect(vBar),
+      Path()..addRRect(hBar),
+    );
+
+    // Relleno con gradiente sutil de botón físico
+    final fillPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xE8242836), Color(0xE812151E)],
+      ).createShader(Rect.fromLTWH(0, 0, s, s));
+    canvas.drawPath(crossPath, fillPaint);
+
+    // Iluminación del brazo activo
+    void glowArm(Rect rect) {
+      canvas.save();
+      canvas.clipPath(crossPath);
+      canvas.drawRect(
+        rect,
+        Paint()..color = accent.withValues(alpha: 0.24),
+      );
+      canvas.restore();
     }
 
-    final batch = <List<int>>[];
-    bool anyNewPress = false;
-    for (final idx in nextIndices) {
-      if (!_activeIndices.contains(idx)) {
-        batch.add([idx, valueByIdx[idx] ?? 1]);
-        anyNewPress = true;
-      }
-    }
-    for (final idx in _activeIndices) {
-      if (!nextIndices.contains(idx)) {
-        batch.add([idx, 0]);
-      }
-    }
+    if (up) glowArm(Rect.fromLTWH(c.dx - armT / 2, 0, armT, c.dy));
+    if (down) glowArm(Rect.fromLTWH(c.dx - armT / 2, c.dy, armT, c.dy));
+    if (left) glowArm(Rect.fromLTWH(0, c.dy - armT / 2, c.dx, armT));
+    if (right) glowArm(Rect.fromLTWH(c.dx, c.dy - armT / 2, c.dx, armT));
 
-    if (batch.isNotEmpty) {
-      _activeIndices
-        ..clear()
-        ..addAll(nextIndices);
-      if (anyNewPress && widget.hapticsEnabled) {
-        HapticFeedback.lightImpact();
-      }
-      widget.onBatch(batch);
-      if (mounted) setState(() {});
-    }
+    // Borde limpio continuo de toda la cruz
+    canvas.drawPath(
+      crossPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = Colors.white.withValues(alpha: 0.22),
+    );
+
+    // Pivote central hundido
+    canvas.drawCircle(
+      c,
+      armT * 0.30,
+      Paint()..color = Colors.black.withValues(alpha: 0.36),
+    );
+    canvas.drawCircle(
+      c,
+      armT * 0.30,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9
+        ..color = Colors.white.withValues(alpha: 0.12),
+    );
   }
 
   @override
-  Widget build(BuildContext context) {
-    final s = widget.size;
-    final baseDia = s * 0.34;
-
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (e) {
-        _pointers[e.pointer] = e.localPosition;
-        _recomputeButtons();
-      },
-      onPointerMove: (e) {
-        if (!_pointers.containsKey(e.pointer)) return;
-        _pointers[e.pointer] = e.localPosition;
-        _recomputeButtons();
-      },
-      onPointerUp: (e) {
-        _pointers.remove(e.pointer);
-        _recomputeButtons();
-      },
-      onPointerCancel: (e) {
-        _pointers.remove(e.pointer);
-        _recomputeButtons();
-      },
-      child: SizedBox(
-        width: s,
-        height: s,
-        child: Stack(
-          children: [
-            for (final b in widget.buttons)
-              Builder(
-                builder: (_) {
-                  final d = baseDia * b.sizeFactor;
-                  final pressed = _activeIndices.contains(b.inputIndex);
-                  return Positioned(
-                    left: b.normPos.dx * s - d / 2,
-                    top: b.normPos.dy * s - d / 2,
-                    child: AnimatedScale(
-                      duration: const Duration(milliseconds: 55),
-                      scale: pressed ? 0.90 : 1.0,
-                      child: Container(
-                        width: d,
-                        height: d,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: pressed
-                              ? b.tint.withValues(alpha: 0.85)
-                              : const Color(0xFF171922).withValues(alpha: 0.86),
-                          border: Border.all(
-                            color: pressed
-                                ? Colors.white
-                                : b.tint.withValues(alpha: 0.55),
-                            width: pressed ? 2.0 : 1.5,
-                          ),
-                          boxShadow: pressed
-                              ? [
-                                  BoxShadow(
-                                    color: b.tint.withValues(alpha: 0.55),
-                                    blurRadius: 14,
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: Center(
-                          child: Text(
-                            b.label,
-                            style: TextStyle(
-                              color: pressed ? Colors.black : Colors.white,
-                              fontSize: d * 0.34,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ShoulderTrigger extends StatelessWidget {
-  final String label;
-  final bool pressed;
-  final Color accent;
-  final double width;
-  final void Function(bool down) onChanged;
-
-  const _ShoulderTrigger({
-    required this.label,
-    required this.pressed,
-    required this.accent,
-    required this.width,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (_) => onChanged(true),
-      onPointerUp: (_) => onChanged(false),
-      onPointerCancel: (_) => onChanged(false),
-      child: AnimatedScale(
-        duration: const Duration(milliseconds: 55),
-        scale: pressed ? 0.94 : 1.0,
-        child: Container(
-          width: width,
-          height: 40,
-          decoration: BoxDecoration(
-            color: pressed
-                ? accent.withValues(alpha: 0.85)
-                : const Color(0xFF171922).withValues(alpha: 0.82),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: pressed
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.22),
-              width: 1.3,
-            ),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: pressed ? Colors.black : Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SystemPillButton extends StatelessWidget {
-  final String label;
-  final bool pressed;
-  final Color accent;
-  final bool toggleMode;
-  final void Function(bool down)? onChanged;
-  final VoidCallback? onTapToggle;
-
-  const _SystemPillButton({
-    required this.label,
-    required this.pressed,
-    required this.accent,
-    this.toggleMode = false,
-    this.onChanged,
-    this.onTapToggle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final child = AnimatedScale(
-      duration: const Duration(milliseconds: 55),
-      scale: pressed ? 0.93 : 1.0,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: pressed
-              ? accent.withValues(alpha: 0.85)
-              : const Color(0xFF171922).withValues(alpha: 0.80),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: pressed
-                ? Colors.white
-                : Colors.white.withValues(alpha: 0.20),
-            width: 1.1,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: pressed ? Colors.black : Colors.white.withValues(alpha: 0.9),
-            fontSize: 10.5,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.7,
-          ),
-        ),
-      ),
-    );
-
-    if (toggleMode) {
-      return GestureDetector(onTap: onTapToggle, child: child);
-    }
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (_) => onChanged?.call(true),
-      onPointerUp: (_) => onChanged?.call(false),
-      onPointerCancel: (_) => onChanged?.call(false),
-      child: child,
-    );
-  }
+  bool shouldRepaint(covariant _ContinuousDpadPainter old) =>
+      old.up != up ||
+      old.down != down ||
+      old.left != left ||
+      old.right != right ||
+      old.accent != accent;
 }

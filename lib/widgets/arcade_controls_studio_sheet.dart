@@ -555,29 +555,42 @@ class _ArcadeControlsStudioSheetState extends State<ArcadeControlsStudioSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (widget.landscape)
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: accent,
-                foregroundColor: onAccent,
-                padding: const EdgeInsets.symmetric(vertical: 11),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              onPressed: () {
-                Navigator.of(context).pop();
-                widget.onOpenVisualEditor();
-              },
-              icon: const Icon(Icons.open_with_rounded, size: 18),
-              label: const Text(
-                'Editar posición, tamaño y visibilidad en pantalla',
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.8),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: accent,
+              foregroundColor: onAccent,
+              padding: const EdgeInsets.symmetric(vertical: 11),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
               ),
             ),
+            onPressed: () {
+              Navigator.of(context).pop();
+              widget.onOpenVisualEditor();
+            },
+            icon: const Icon(Icons.open_with_rounded, size: 18),
+            label: const Text(
+              'Editor libre botón por botón (Mover · Escalar · Ocultar)',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+            ),
           ),
+        ),
+        if (_cfg.hiddenElements.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _pill(
+              label:
+                  'Mostrar ${_cfg.hiddenElements.length} botón(es) oculto(s)',
+              active: false,
+              accent: accent,
+              onAccent: onAccent,
+              onTap: () => _apply(_cfg.copyWith(hiddenElements: const {})),
+            ),
+          ),
+        ],
 
         _sectionLabel('Guardar perfil para'),
         Wrap(
@@ -737,7 +750,7 @@ class _ArcadeControlsStudioSheetState extends State<ArcadeControlsStudioSheet> {
           valueText: '${(_cfg.buttonSpacing * 100).round()}%',
           value: _cfg.buttonSpacing,
           min: 0.78,
-          max: 1.30,
+          max: 1.35,
           accent: accent,
           onChanged: (v) => _apply(_cfg.copyWith(buttonSpacing: v)),
         ),

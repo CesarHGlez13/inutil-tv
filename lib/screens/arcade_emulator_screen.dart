@@ -98,6 +98,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   ArcadeControlProfileScope _controlScope = ArcadeControlProfileScope.console;
   bool _editingControls = false;
   String? _selectedEditElement;
+  double _selectedEditNormY = 0.72;
   int _saveSlot = 1;
   String _saveBasePath = '';
   ArcadePerfMode _perfMode = ArcadePerfMode.auto;
@@ -2222,11 +2223,17 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   void _enterControlEditor() {
     HapticFeedback.selectionClick();
+    final face = ArcadeTouchGamepad.faceButtonsFor(
+      widget.game.consoleId,
+      arcadeLayout: _ctrlCfg.arcadeLayout,
+    );
+    final initialId = face.isNotEmpty ? 'face_${face.first.label}' : 'dpad';
     setState(() {
       _menuOpen = false;
       _showTouchControls = true;
       _editingControls = true;
-      _selectedEditElement = 'face';
+      _selectedEditElement = initialId;
+      _selectedEditNormY = 0.72;
     });
     if (_isNativeActive && !_rollbackActive) {
       unawaited(_nativeRetro.setPaused(true));
@@ -2250,14 +2257,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _syncNativeGamepadConfig();
   }
 
+  void _setSelectedElementScale(double nextScale) {
+    final id = _selectedEditElement;
+    if (id == null) return;
+    final nextMap = Map<String, double>.from(_ctrlCfg.elementScales)
+      ..[id] = nextScale.clamp(0.55, 1.75);
+    _updateControlConfig(_ctrlCfg.copyWith(elementScales: nextMap), persist: false);
+  }
+
   void _adjustSelectedElementScale(double delta) {
     final id = _selectedEditElement;
     if (id == null) return;
     HapticFeedback.selectionClick();
-    final cur = _ctrlCfg.scaleForElement(id);
-    final nextMap = Map<String, double>.from(_ctrlCfg.elementScales)
-      ..[id] = (cur + delta).clamp(0.65, 1.45);
-    _updateControlConfig(_ctrlCfg.copyWith(elementScales: nextMap), persist: false);
+    _setSelectedElementScale(_ctrlCfg.scaleForElement(id) + delta);
   }
 
   void _toggleSelectedElementHidden() {
@@ -2269,6 +2281,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       nextHidden.remove(id);
     }
     _updateControlConfig(_ctrlCfg.copyWith(hiddenElements: nextHidden), persist: false);
+  }
+
+  void _resetSelectedElement() {
+    final id = _selectedEditElement;
+    if (id == null) return;
+    HapticFeedback.selectionClick();
+    _updateControlConfig(
+      _ctrlCfg.resetElement(id, landscape: _landscape),
+      persist: false,
+    );
   }
 
   Future<void> _openControlsCustomizerSheet() async {
@@ -2519,12 +2541,23 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                         opacity: _controlOpacity,
                         hapticsEnabled: _hapticsEnabled,
                         config: _ctrlCfg,
+                        editMode: _editingControls,
+                        selectedEditElement: _selectedEditElement,
+                        onSelectEditElement: (id) =>
+                            setState(() => _selectedEditElement = id),
+                        onSelectedElementNormY: (ny) {
+                          if ((ny - _selectedEditNormY).abs() > 0.08) {
+                            setState(() => _selectedEditNormY = ny);
+                          }
+                        },
+                        onEditConfigChanged: (next) =>
+                            _updateControlConfig(next, persist: false),
                         onInputBatch: _sendInputBatch,
                       ),
                     ),
                   ),
 
-                // ── Modo Horizontal (overlay táctil ergonómico en los laterales) ──
+                // ── Modo Horizontal (overlay táctil libre botón por botón) ──
                 if (_landscape && _showTouchControls && _bootError == null)
                   Positioned.fill(
                     child: ArcadeTouchGamepad(
@@ -2540,16 +2573,22 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       selectedEditElement: _selectedEditElement,
                       onSelectEditElement: (id) =>
                           setState(() => _selectedEditElement = id),
+                      onSelectedElementNormY: (ny) {
+                        if ((ny - _selectedEditNormY).abs() > 0.08) {
+                          setState(() => _selectedEditNormY = ny);
+                        }
+                      },
                       onEditConfigChanged: (next) =>
                           _updateControlConfig(next, persist: false),
                       onInputBatch: _sendInputBatch,
                     ),
                   ),
 
-                // ── Barra flotante del Editor Visual Pro (Mover + Redimensionar + Ocultar) ──
+                // ── Barra flotante inteligente del Editor Libre (estilo PPSSPP / DuckStation) ──
                 if (_editingControls)
                   Positioned(
-                    top: 10,
+                    top: (_landscape && _selectedEditNormY < 0.34) ? null : 8,
+                    bottom: (_landscape && _selectedEditNormY < 0.34) ? 10 : null,
                     left: 8,
                     right: 8,
                     child: SafeArea(
@@ -2560,24 +2599,31 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             vertical: 6,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xF010121A),
+                            color: const Color(0xF20D1018),
                             borderRadius: BorderRadius.circular(18),
                             border: Border.all(
-                              color: const Color(0xFF38BDF8).withValues(alpha: 0.7),
+                              color: const Color(0xFF38BDF8)
+                                  .withValues(alpha: 0.65),
                             ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.55),
+                                blurRadius: 16,
+                              ),
+                            ],
                           ),
                           child: SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(Icons.open_with_rounded,
+                                const Icon(Icons.tune_rounded,
                                     size: 15, color: Color(0xFF38BDF8)),
                                 const SizedBox(width: 6),
                                 Text(
                                   _selectedEditElement != null
-                                      ? '${const {'dpad': 'D-Pad', 'stick': 'Stick', 'face': 'Botones', 'l': 'Gatillo L', 'r': 'Gatillo R', 'sys': 'Barra'}[_selectedEditElement] ?? _selectedEditElement} · ${(_ctrlCfg.scaleForElement(_selectedEditElement!) * 100).round()}%'
-                                      : 'Toca y arrastra',
+                                      ? '${ArcadeTouchGamepad.displayNameForElement(_selectedEditElement!, consoleId: widget.game.consoleId)} · ${(_ctrlCfg.scaleForElement(_selectedEditElement!) * 100).round()}%'
+                                      : 'Toca cualquier botón',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 11.5,
@@ -2585,13 +2631,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                   ),
                                 ),
                                 if (_selectedEditElement != null) ...[
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 6),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(
-                                      minWidth: 30,
-                                      minHeight: 30,
+                                      minWidth: 28,
+                                      minHeight: 28,
                                     ),
                                     icon: const Icon(
                                       Icons.remove_circle_outline_rounded,
@@ -2601,12 +2647,37 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                     onPressed: () =>
                                         _adjustSelectedElementScale(-0.08),
                                   ),
+                                  SizedBox(
+                                    width: 96,
+                                    height: 26,
+                                    child: SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        trackHeight: 2.6,
+                                        thumbShape: const RoundSliderThumbShape(
+                                          enabledThumbRadius: 6,
+                                        ),
+                                        overlayShape:
+                                            const RoundSliderOverlayShape(
+                                          overlayRadius: 11,
+                                        ),
+                                      ),
+                                      child: Slider(
+                                        value: _ctrlCfg.scaleForElement(
+                                            _selectedEditElement!),
+                                        min: 0.55,
+                                        max: 1.75,
+                                        activeColor: const Color(0xFF38BDF8),
+                                        inactiveColor: Colors.white24,
+                                        onChanged: _setSelectedElementScale,
+                                      ),
+                                    ),
+                                  ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(
-                                      minWidth: 30,
-                                      minHeight: 30,
+                                      minWidth: 28,
+                                      minHeight: 28,
                                     ),
                                     icon: const Icon(
                                       Icons.add_circle_outline_rounded,
@@ -2616,25 +2687,78 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                     onPressed: () =>
                                         _adjustSelectedElementScale(0.08),
                                   ),
-                                  TextButton(
+                                  TextButton.icon(
                                     style: TextButton.styleFrom(
                                       visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6),
                                       foregroundColor: const Color(0xFF7DD3FC),
                                     ),
                                     onPressed: _toggleSelectedElementHidden,
-                                    child: Text(
+                                    icon: Icon(
+                                      _ctrlCfg.isElementHidden(
+                                              _selectedEditElement!)
+                                          ? Icons.visibility_rounded
+                                          : Icons.visibility_off_rounded,
+                                      size: 14,
+                                    ),
+                                    label: Text(
                                       _ctrlCfg.isElementHidden(
                                               _selectedEditElement!)
                                           ? 'Mostrar'
                                           : 'Ocultar',
-                                      style: const TextStyle(fontSize: 11.5),
+                                      style: const TextStyle(fontSize: 11),
                                     ),
                                   ),
+                                  IconButton(
+                                    tooltip: 'Restablecer este botón',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.undo_rounded,
+                                      size: 16,
+                                      color: Color(0xFFCBD5E1),
+                                    ),
+                                    onPressed: _resetSelectedElement,
+                                  ),
                                 ],
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 2),
+                                IconButton(
+                                  tooltip: 'Cuadrícula magnética',
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  icon: Icon(
+                                    _ctrlCfg.snapToGrid
+                                        ? Icons.grid_on_rounded
+                                        : Icons.grid_off_rounded,
+                                    size: 16,
+                                    color: _ctrlCfg.snapToGrid
+                                        ? const Color(0xFF38BDF8)
+                                        : Colors.white54,
+                                  ),
+                                  onPressed: () {
+                                    HapticFeedback.selectionClick();
+                                    _updateControlConfig(
+                                      _ctrlCfg.copyWith(
+                                        snapToGrid: !_ctrlCfg.snapToGrid,
+                                      ),
+                                      persist: false,
+                                    );
+                                  },
+                                ),
                                 TextButton(
                                   style: TextButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6),
                                     foregroundColor: const Color(0xFFCBD5E1),
                                   ),
                                   onPressed: () => _updateControlConfig(
@@ -2642,24 +2766,27 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                     persist: false,
                                   ),
                                   child: const Text(
-                                    'Restablecer',
-                                    style: TextStyle(fontSize: 11.5),
+                                    'Todo',
+                                    style: TextStyle(fontSize: 11),
                                   ),
                                 ),
                                 const SizedBox(width: 4),
                                 FilledButton(
                                   style: FilledButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12),
                                     backgroundColor: accent,
                                     foregroundColor:
                                         accent.computeLuminance() > 0.55
                                             ? Colors.black
                                             : Colors.white,
                                   ),
-                                  onPressed: () => _exitControlEditor(save: true),
+                                  onPressed: () =>
+                                      _exitControlEditor(save: true),
                                   child: const Text(
                                     'Guardar',
-                                    style: TextStyle(fontSize: 12),
+                                    style: TextStyle(fontSize: 11.5),
                                   ),
                                 ),
                               ],
