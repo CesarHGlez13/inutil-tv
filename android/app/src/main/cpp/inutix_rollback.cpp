@@ -113,6 +113,7 @@ void RollbackEngine::start(int localSlot,
     maxRollbackDepth_ = 0;
     desyncCount_ = 0;
     lockTicks_ = 0;
+    windowStallTicks_ = 0;
     pingMs_ = 0;
     jitterMs_ = 0;
     needsResync_ = false;
@@ -124,6 +125,10 @@ void RollbackEngine::start(int localSlot,
     remoteChecksum_ = 0;
     lastLocalChecksumFrame_ = -1;
     lastLocalChecksum_ = 0;
+    crcHead_ = 0;
+    for (int i = 0; i < kCrcHistorySize; ++i) {
+        crcHistory_[i] = CrcEntry{};
+    }
     uint32_t now = nowMs();
     lastPingSentMs_ = 0;
     lastAutoDelayMs_ = now;
@@ -161,8 +166,11 @@ void RollbackEngine::start(int localSlot,
         auto& h = history_[f % kInputHistorySize];
         h.frame = f;
         h.masks[localSlot_] = 0;
+        h.predicted[localSlot_] = 0;
         h.confirmed[localSlot_] = true;
     }
+    lastRecordedLocalFrame_ = currentFrame_ + inputDelay_ - 1;
+    remoteNewestFrame_[localSlot_] = lastRecordedLocalFrame_;
 }
 
 void RollbackEngine::stop() {
@@ -776,6 +784,23 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
 
     const int maxCount = hasEcho ? kPacketRedundancy : kLegacyPacketRedundancy;
     int count = std::clamp<int>(pkt.inputCount, 1, maxCount);
+    const int32_t oldestRx = pkt.frame - (count - 1);
+    bool unrecoverableDivergence = false;
+
+    // 1. Detectar hueco permanente de paquetes (pérdida > 12 frames = >200 ms):
+    //    si el paquete más viejo recibido ya dejó atrás frames sin confirmar del mismo slot,
+    //    esos frames nunca llegarán y los mundos divergen ("yo vivo / tú muerto").
+    if (!syncHoldActive_ &&
+        remoteNewestFrame_[slot] >= currentFrame_ - kInputHistorySize + 16 &&
+        oldestRx > remoteNewestFrame_[slot] + 1) {
+        for (int32_t missed = remoteNewestFrame_[slot] + 1; missed < oldestRx; ++missed) {
+            if (missed < currentFrame_ - maxRollback_) {
+                unrecoverableDivergence = true;
+                break;
+            }
+        }
+    }
+
     for (int i = 0; i < count; ++i) {
         int32_t f = pkt.frame - i;
         if (f < 0 || f < currentFrame_ - kInputHistorySize + 4) continue;
@@ -783,6 +808,15 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
         if (h.frame != f) {
             h = FrameInputs{};
             h.frame = f;
+        }
+        // 2. Detectar misprediction tardía fuera de la ventana de rollback:
+        //    si ya simulamos el frame f con una predicción distinta y ya salió del stateRing,
+        //    NO se puede hacer rollback -> forzar resync inmediato del Host!
+        if (!syncHoldActive_ &&
+            f < currentFrame_ - maxRollback_ &&
+            !h.confirmed[slot] &&
+            h.predicted[slot] != pkt.inputs[i]) {
+            unrecoverableDivergence = true;
         }
         h.masks[slot] = pkt.inputs[i];
         h.confirmed[slot] = true;
@@ -792,20 +826,31 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
         }
     }
 
-    // Verificación CRC32 anti-desync solo para núcleos 2D deterministas (<1 MB).
-    // En PS1/N64/PSP, el savestate incluye buffers internos SPU/GPU/padding no deterministas
-    // cuyo CRC32 difiere entre equipos aunque estén en perfecta sincronía.
-    if (!heavyCore_ && pkt.checksum != 0 && pkt.ackFrame >= 180) {
-        int32_t chkFrame = pkt.ackFrame - (pkt.ackFrame % 180);
-        remoteChecksumFrame_ = chkFrame;
+    if (unrecoverableDivergence && (now - lastResyncReqMs_ > (heavyCore_ ? 7000u : 3500u))) {
+        desyncCount_++;
+        needsResync_ = true;
+        lastResyncReqMs_ = now;
+        RB_LOGI("Divergencia irrecuperable detectada (slot=%d frame=%d cur=%d) -> resync",
+                slot, pkt.frame, currentFrame_);
+    }
+
+    // 3. Verificación CRC32 multi-checkpoint (anillo de 8 checkpoints):
+    //    - Núcleos 2D: savestate cada 60 frames (1 s)
+    //    - Núcleos 3D pesados (PS1/N64): solo System RAM pura cada 180 frames (3 s, 0 falsos positivos)
+    if (!syncHoldActive_ && pkt.checksum != 0 && pkt.ackFrame >= 60) {
+        remoteChecksumFrame_ = pkt.ackFrame;
         remoteChecksum_ = pkt.checksum;
-        if (lastLocalChecksumFrame_ == chkFrame &&
-            lastLocalChecksum_ != 0 &&
-            lastLocalChecksum_ != remoteChecksum_ &&
-            (now - lastResyncReqMs_ > 8000)) {
+        uint32_t localCrc = 0;
+        const uint32_t crcCooldownMs = heavyCore_ ? 9000u : 4000u;
+        if (lookupChecksumLocked(pkt.ackFrame, localCrc) &&
+            localCrc != 0 &&
+            localCrc != pkt.checksum &&
+            (now - lastResyncReqMs_ > crcCooldownMs)) {
             desyncCount_++;
             needsResync_ = true;
             lastResyncReqMs_ = now;
+            RB_LOGI("Desync CRC32 detectado en frame=%d (local=%08x != remote=%08x) -> resync",
+                    pkt.ackFrame, localCrc, pkt.checksum);
         }
     }
 }
@@ -821,6 +866,15 @@ void RollbackEngine::resetTimelineToFrame(int32_t frame,
     peerStalled_ = false;
     syncHoldActive_ = false;
     lockTicks_ = 0;
+    windowStallTicks_ = 0;
+    remoteChecksumFrame_ = -1;
+    remoteChecksum_ = 0;
+    lastLocalChecksumFrame_ = -1;
+    lastLocalChecksum_ = 0;
+    crcHead_ = 0;
+    for (int i = 0; i < kCrcHistorySize; ++i) {
+        crcHistory_[i] = CrcEntry{};
+    }
     const uint32_t now = nowMs();
     lastResyncReqMs_ = now;
     for (int p = 0; p < kMaxPlayers; ++p) {
@@ -840,8 +894,11 @@ void RollbackEngine::resetTimelineToFrame(int32_t frame,
         auto& h = history_[f % kInputHistorySize];
         h.frame = f;
         h.masks[localSlot_] = 0;
+        h.predicted[localSlot_] = 0;
         h.confirmed[localSlot_] = true;
     }
+    lastRecordedLocalFrame_ = currentFrame_ + inputDelay_ - 1;
+    remoteNewestFrame_[localSlot_] = lastRecordedLocalFrame_;
     if (stateData && stateSize > 0) {
         auto& slot = stateRing_[currentFrame_ % ringCap_];
         slot.frame = currentFrame_;
@@ -850,15 +907,48 @@ void RollbackEngine::resetTimelineToFrame(int32_t frame,
     }
 }
 
-void RollbackEngine::recordLocalInput(int32_t targetFrame, uint16_t mask) {
-    auto& h = history_[targetFrame % kInputHistorySize];
-    if (h.frame != targetFrame) {
-        h = FrameInputs{};
-        h.frame = targetFrame;
+void RollbackEngine::recordChecksumLocked(int32_t frame, uint32_t crc) {
+    if (frame < 0 || crc == 0) return;
+    crcHistory_[crcHead_] = CrcEntry{frame, crc};
+    crcHead_ = (crcHead_ + 1) % kCrcHistorySize;
+    lastLocalChecksumFrame_ = frame;
+    lastLocalChecksum_ = crc;
+}
+
+bool RollbackEngine::lookupChecksumLocked(int32_t frame, uint32_t& outCrc) const {
+    if (frame < 0) return false;
+    for (int i = 0; i < kCrcHistorySize; ++i) {
+        if (crcHistory_[i].frame == frame && crcHistory_[i].crc != 0) {
+            outCrc = crcHistory_[i].crc;
+            return true;
+        }
     }
-    h.masks[localSlot_] = mask;
-    h.predicted[localSlot_] = mask;
-    h.confirmed[localSlot_] = true;
+    return false;
+}
+
+void RollbackEngine::recordLocalInput(int32_t targetFrame, uint16_t mask) {
+    // Registro INMUTABLE y SIN HUECOS:
+    // - Si autoDelay sube (+1), rellena TODOS los frames intermedios (lastRecordedLocalFrame_+1..targetFrame)
+    //   para evitar huecos no transmitidos.
+    // - Si autoDelay baja (-1), NUNCA sobrescribe un frame ya grabado/enviado (<= lastRecordedLocalFrame_).
+    if (targetFrame <= lastRecordedLocalFrame_) {
+        return;
+    }
+    int32_t startF = (lastRecordedLocalFrame_ >= 0) ? (lastRecordedLocalFrame_ + 1) : targetFrame;
+    if (targetFrame - startF > 32) {
+        startF = targetFrame;
+    }
+    for (int32_t f = startF; f <= targetFrame; ++f) {
+        auto& h = history_[f % kInputHistorySize];
+        if (h.frame != f) {
+            h = FrameInputs{};
+            h.frame = f;
+        }
+        h.masks[localSlot_] = mask;
+        h.predicted[localSlot_] = mask;
+        h.confirmed[localSlot_] = true;
+    }
+    lastRecordedLocalFrame_ = targetFrame;
     lastConfirmedMask_[localSlot_] = mask;
     if (targetFrame > remoteNewestFrame_[localSlot_]) {
         remoteNewestFrame_[localSlot_] = targetFrame;
@@ -1020,7 +1110,8 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
                                    const SaveStateFn& saveFn,
                                    const LoadStateFn& loadFn,
                                    const StepFrameFn& stepFn,
-                                   const SendPacketFn& relaySendFn) {
+                                   const SendPacketFn& relaySendFn,
+                                   const RamHashFn& ramHashFn) {
     pollUdp();
 
     int32_t rollbackFrom = -1;
@@ -1045,7 +1136,7 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             } else {
                 int32_t holdInputFrame = currentFrame_ + inputDelay_;
                 recordLocalInput(holdInputFrame, 0);
-                sendInputPacketLocked(holdInputFrame, relaySendFn);
+                sendInputPacketLocked(std::max(holdInputFrame, lastRecordedLocalFrame_), relaySendFn);
                 return 10;
             }
         }
@@ -1070,10 +1161,10 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             }
         }
 
-        // 2. Registrar entrada local en (currentFrame_ + inputDelay_) y enviarla al rival
+        // 2. Registrar entrada local inmutable en (currentFrame_ + inputDelay_) y enviarla al rival
         int32_t inputFrame = currentFrame_ + inputDelay_;
         recordLocalInput(inputFrame, localMask);
-        sendInputPacketLocked(inputFrame, relaySendFn);
+        sendInputPacketLocked(std::max(inputFrame, lastRecordedLocalFrame_), relaySendFn);
 
         // 3. Evaluar salud de rivales: NUNCA congelar si un rival cambia Wi-Fi <-> Datos o sale de la app
         int32_t minRemote = currentFrame_;
@@ -1102,6 +1193,24 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             }
         }
         peerStalled_ = anyStalled;
+
+        // 3b. Regla dura GGPO anti-desync: si el rival está vivo (<650 ms) y estamos a punto de
+        //     expulsar un frame sin confirmar del stateRing (currentFrame - confirmedFrame >= maxRollback),
+        //     esperar brevemente (máx. 14 ticks ~230 ms) en vez de sobrescribir el ring y desincronizar!
+        if (anyActiveRemote && !anyStalled && (currentFrame_ - confirmedFrame_) >= maxRollback_) {
+            if (windowStallTicks_ < 14) {
+                windowStallTicks_++;
+                return 6;
+            }
+            // Si superó 14 ticks (~230 ms) sin confirmarse, liberar para no congelar y pedir resync limpio
+            if (now - lastResyncReqMs_ > (heavyCore_ ? 9000u : 4500u)) {
+                needsResync_ = true;
+                lastResyncReqMs_ = now;
+            }
+            windowStallTicks_ = 0;
+        } else {
+            windowStallTicks_ = 0;
+        }
 
         // 4. Comprobar si algún frame pasado tuvo misprediction respecto a lo predicho
         rollbackFrom = findEarliestMispredictionLocked();
@@ -1168,10 +1277,22 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
                 }
                 stepFn(/*isRollback=*/true);
             }
+        } else {
+            // Si el ring ya no tenía el estado para rollbackFrom, NO ignorar silenciosamente:
+            // pedir resync autoritativo para evitar mundos paralelos ("yo vivo / tú muerto").
+            std::lock_guard<std::mutex> lk(mu_);
+            uint32_t nowMiss = nowMs();
+            if (nowMiss - lastResyncReqMs_ > (heavyCore_ ? 7000u : 3500u)) {
+                desyncCount_++;
+                needsResync_ = true;
+                lastResyncReqMs_ = nowMiss;
+            }
         }
     }
 
     // 5. Avanzar confirmedFrame_ hasta el último frame con todos los jugadores confirmados
+    bool allConfirmedUpToCurrent = false;
+    int32_t frameToRun = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
         while (confirmedFrame_ + 1 < currentFrame_) {
@@ -1187,19 +1308,19 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
             }
             if (!allOk) break;
             confirmedFrame_ = next;
-            if (!heavyCore_ && confirmedFrame_ > 0 && (confirmedFrame_ % 180) == 0) {
+            // Núcleos 2D deterministas: verificar CRC32 cada 60 frames (1 s) en anillo de 8 checkpoints
+            if (!heavyCore_ && confirmedFrame_ > 0 && (confirmedFrame_ % 60) == 0) {
                 auto& s = stateRing_[confirmedFrame_ % ringCap_];
                 if (s.frame == confirmedFrame_ &&
                     !s.data.empty() &&
                     s.data.size() < (1024u * 1024u)) {
                     s.crc = crc32(s.data.data(), s.data.size());
-                    lastLocalChecksumFrame_ = confirmedFrame_;
-                    lastLocalChecksum_ = s.crc;
+                    recordChecksumLocked(confirmedFrame_, s.crc);
                     uint32_t nowCrc = nowMs();
                     if (remoteChecksumFrame_ == confirmedFrame_ &&
                         remoteChecksum_ != 0 &&
                         remoteChecksum_ != s.crc &&
-                        (nowCrc - lastResyncReqMs_ > 8000)) {
+                        (nowCrc - lastResyncReqMs_ > 4000)) {
                         desyncCount_++;
                         needsResync_ = true;
                         lastResyncReqMs_ = nowCrc;
@@ -1209,20 +1330,50 @@ int RollbackEngine::stepSimulation(uint16_t localMask,
         }
 
         // Guardar predicciones usadas para currentFrame_ antes de ejecutar retro_run()
+        frameToRun = currentFrame_;
         simFrame_ = currentFrame_;
         auto& h = history_[currentFrame_ % kInputHistorySize];
         if (h.frame != currentFrame_) {
             h = FrameInputs{};
             h.frame = currentFrame_;
         }
+        bool curAllConfirmed = true;
         for (int p = 0; p < playerCount_; ++p) {
             h.predicted[p] = getInputFor(currentFrame_, p);
+            if (!h.confirmed[p]) curAllConfirmed = false;
         }
+        allConfirmedUpToCurrent = (confirmedFrame_ >= currentFrame_ - 1) && curAllConfirmed;
     }
 
     // 6. Guardar snapshot del frame actual en el ring-buffer y ejecutar 1 frame visible
-    saveRingState(currentFrame_, saveFn);
+    saveRingState(frameToRun, saveFn);
     stepFn(/*isRollback=*/false);
+
+    // 6b. Núcleos 3D pesados (PS1/N64): cada 180 frames (3 s) cuando TODOS los inputs hasta este
+    //     frame están 100% confirmados, verificar CRC32 de la System RAM pura (psxM = 2 MB en PS1,
+    //     sin padding SPU/GPU) -> detecta desync real ("yo vivo / tú muerto") con 0 falsos positivos!
+    if (heavyCore_ &&
+        ramHashFn &&
+        allConfirmedUpToCurrent &&
+        frameToRun > 0 &&
+        (frameToRun % 180) == 0) {
+        uint32_t ramCrc = ramHashFn();
+        if (ramCrc != 0) {
+            std::lock_guard<std::mutex> lk(mu_);
+            recordChecksumLocked(frameToRun, ramCrc);
+            uint32_t nowCrc = nowMs();
+            if (remoteChecksumFrame_ == frameToRun &&
+                remoteChecksum_ != 0 &&
+                remoteChecksum_ != ramCrc &&
+                (nowCrc - lastResyncReqMs_ > 9000)) {
+                desyncCount_++;
+                needsResync_ = true;
+                lastResyncReqMs_ = nowCrc;
+                RB_LOGI("Desync System RAM detectado en PS1/3D frame=%d (local=%08x != remote=%08x) -> resync",
+                        frameToRun, ramCrc, remoteChecksum_);
+            }
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lk(mu_);

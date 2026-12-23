@@ -82,6 +82,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   String _lastSentUdpCandidate = '';
   String _lastPeerUdpCandidate = '';
   bool _resyncInFlight = false;
+  DateTime? _lastGuestResyncReqAt;
   bool _recoveringSurface = false;
   bool _lifecyclePaused = false;
   bool _notifiedGuestReconnecting = false;
@@ -734,11 +735,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
               ? '$prefix$ping ms · ${m.fps} FPS'
               : 'En línea · ${m.fps} FPS';
         }
-        if (m.needsResync &&
-            !_isRollbackGuest &&
-            _mpHost.isRunning &&
-            !_resyncInFlight) {
-          unawaited(_triggerManualResync(silent: true));
+        if (m.needsResync) {
+          if (!_isRollbackGuest && _mpHost.isRunning && !_resyncInFlight) {
+            unawaited(_triggerManualResync(silent: true));
+          } else if (_isRollbackGuest) {
+            final now = DateTime.now();
+            if (_lastGuestResyncReqAt == null ||
+                now.difference(_lastGuestResyncReqAt!) >
+                    const Duration(seconds: 6)) {
+              _lastGuestResyncReqAt = now;
+              widget.rollbackClient?.requestRollbackResync();
+            }
+          }
         }
       } else {
         _perfBadgeNotifier.value = '${m.fps} FPS';
@@ -793,6 +801,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _lastPeerUdpCandidate = '';
     _rollbackActive = false;
     _rollbackPlayerCount = 2;
+    _lastGuestResyncReqAt = null;
   }
 
   /// Intercambia endpoint UDP público (STUN RFC 5389) + IP LAN a través del canal

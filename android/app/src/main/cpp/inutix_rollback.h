@@ -82,6 +82,7 @@ public:
     using LoadStateFn = std::function<bool(const uint8_t* data, size_t size)>;
     using StepFrameFn = std::function<void(bool isRollback)>;
     using SendPacketFn = std::function<void(const uint8_t* data, size_t size)>;
+    using RamHashFn = std::function<uint32_t()>;
 
     RollbackEngine();
     ~RollbackEngine();
@@ -139,7 +140,8 @@ public:
                        const SaveStateFn& saveFn,
                        const LoadStateFn& loadFn,
                        const StepFrameFn& stepFn,
-                       const SendPacketFn& relaySendFn);
+                       const SendPacketFn& relaySendFn,
+                       const RamHashFn& ramHashFn = nullptr);
 
     /// Consulta la máscara de botones determinista para un puerto en el frame actual de simulación.
     uint16_t activeInputForPort(int port) const;
@@ -165,11 +167,19 @@ private:
         std::vector<uint8_t> data;
     };
 
+    static constexpr int kCrcHistorySize = 8;
+    struct CrcEntry {
+        int32_t frame = -1;
+        uint32_t crc = 0;
+    };
+
     uint16_t getInputFor(int32_t frame, int port) const;
     void recordLocalInput(int32_t targetFrame, uint16_t mask);
     void saveRingState(int32_t frame, const SaveStateFn& saveFn);
     int32_t findEarliestMispredictionLocked() const;
     void sendInputPacketLocked(int32_t newestFrame, const SendPacketFn& relaySendFn);
+    void recordChecksumLocked(int32_t frame, uint32_t crc);
+    bool lookupChecksumLocked(int32_t frame, uint32_t& outCrc) const;
     static uint32_t nowMs();
 
     mutable std::mutex mu_;
@@ -189,6 +199,10 @@ private:
     int32_t currentFrame_ = 0;
     int32_t simFrame_ = 0;
     int32_t confirmedFrame_ = -1;
+    int32_t lastRecordedLocalFrame_ = -1;
+    int32_t windowStallTicks_ = 0;
+    CrcEntry crcHistory_[kCrcHistorySize]{};
+    int crcHead_ = 0;
     int32_t remoteNewestFrame_[kMaxPlayers] = {-1, -1, -1, -1};
     uint16_t lastConfirmedMask_[kMaxPlayers] = {0, 0, 0, 0};
     uint32_t lastRemoteRecvMs_[kMaxPlayers] = {0, 0, 0, 0};

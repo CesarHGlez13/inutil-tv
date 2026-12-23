@@ -237,7 +237,7 @@ void main() {
       expect(rb, contains('heavyCore_'));
       expect(rb, contains('const int level = (srcLen >= 512u * 1024u) ? 6 : 1;'));
       expect(rb, contains('if (f > rollbackFrom)'));
-      expect(rb, contains('if (!heavyCore_ && pkt.checksum != 0'));
+      expect(rb, contains('if (!syncHoldActive_ && pkt.checksum != 0'));
 
       expect(eng, contains('pcsx_rearmed_gpu_thread_rendering'));
       expect(eng, contains('pcsx_rearmed_spu_thread'));
@@ -245,6 +245,15 @@ void main() {
       expect(eng, contains('pcsx_rearmed_cd_readahead'));
       expect(eng, contains('pcsx_rearmed_memcard2'));
       expect(eng, contains('beginSyncHold(cf, 2200)'));
+      expect(eng, contains('RETRO_MEMORY_SYSTEM_RAM'));
+
+      // Guardias anti-desync definitivas ("yo vivo / tú muerto") en todas las consolas
+      expect(rb, contains('lastRecordedLocalFrame_'));
+      expect(rb, contains('windowStallTicks_'));
+      expect(rb, contains('unrecoverableDivergence'));
+      expect(rb, contains('recordChecksumLocked'));
+      expect(rb, contains('lookupChecksumLocked'));
+      expect(screen, contains('requestRollbackResync()'));
     });
   });
 }

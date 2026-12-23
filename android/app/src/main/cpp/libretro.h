@@ -49,6 +49,9 @@ extern "C" {
 #define RETRO_REGION_PAL  1
 
 #define RETRO_MEMORY_SAVE_RAM 0
+#define RETRO_MEMORY_RTC 1
+#define RETRO_MEMORY_SYSTEM_RAM 2
+#define RETRO_MEMORY_VIDEO_RAM 3
 
 #define RETRO_HW_FRAME_BUFFER_VALID ((void*)-1)
 

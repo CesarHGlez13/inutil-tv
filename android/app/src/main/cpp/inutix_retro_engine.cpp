@@ -619,6 +619,15 @@ void emulationLoop() {
         gEngine.outboxPackets.emplace_back(data, data + size);
     };
 
+    auto ramHashFn = []() -> uint32_t {
+        if (!gEngine.core.get_memory_data || !gEngine.core.get_memory_size) return 0;
+        size_t sz = gEngine.core.get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+        if (sz < 1024u || sz > (8u * 1024u * 1024u)) return 0;
+        const void* ptr = gEngine.core.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+        if (!ptr) return 0;
+        return inutix::RollbackEngine::crc32(reinterpret_cast<const uint8_t*>(ptr), sz);
+    };
+
     while (gEngine.running.load(std::memory_order_acquire)) {
         // Verificar si llegó un nuevo Surface desde Flutter al volver de segundo plano
         {
@@ -711,7 +720,7 @@ void emulationLoop() {
             int slot = gEngine.rollback.localSlot();
             uint16_t localMask = gEngine.inputMasks[slot].load(std::memory_order_relaxed);
             extraPacingMs = gEngine.rollback.stepSimulation(
-                localMask, saveFn, loadFn, stepFn, relaySendFn);
+                localMask, saveFn, loadFn, stepFn, relaySendFn, ramHashFn);
 
             int32_t cf = gEngine.rollback.currentFrame();
             if (gEngine.wantSnapshot.exchange(false, std::memory_order_acq_rel)) {
