@@ -34,6 +34,17 @@ class ArcadeScreen extends StatefulWidget {
   State<ArcadeScreen> createState() => _ArcadeScreenState();
 }
 
+enum ArcadeSortMode {
+  featured('Populares', Icons.auto_awesome_rounded),
+  multiplayer('Más jugadores', Icons.groups_rounded),
+  alpha('A – Z', Icons.sort_by_alpha_rounded),
+  lightest('Más ligeros', Icons.bolt_rounded);
+
+  final String label;
+  final IconData icon;
+  const ArcadeSortMode(this.label, this.icon);
+}
+
 class _ArcadeScreenState extends State<ArcadeScreen> {
   final _service = ArcadeCatalogService.instance;
   final _searchCtrl = TextEditingController();
@@ -44,27 +55,46 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   );
   final _scrollCtrl = ScrollController();
 
-  static const _genres = [
-    'Todos',
-    'Español',
-    'Destacados',
-    'Plataformas',
-    'Aventura / RPG',
-    'Acción',
-    'Carreras',
+  static const _allGenres = [
     'Peleas',
+    'Acción',
+    'Plataformas',
+    'Carreras',
+    'Aventura / RPG',
     'Deportes',
-    'Descargados',
+    'Puzzle / Estrategia',
+    'Clásico',
   ];
 
+  // Estado combinable real (Consola + Facetas + Género + Saga + Ordenamiento)
   String _selectedConsole = 'all';
-  String _selectedGenre = 'Todos';
+  bool _onlyMultiplayer = false;
+  bool _onlySpanish = false;
+  bool _onlyFavorites = false;
+  bool _onlyDownloaded = false;
+  bool _onlyFeatured = false;
+  String? _selectedGenre;
+  String? _selectedSaga;
+  ArcadeSortMode _sortMode = ArcadeSortMode.featured;
   String _searchQuery = '';
   int _visibleLimit = 60;
   int _lastFilteredCount = 0;
 
+  bool get _hasAnyFilter =>
+      _onlyMultiplayer ||
+      _onlySpanish ||
+      _onlyFavorites ||
+      _onlyDownloaded ||
+      _onlyFeatured ||
+      _selectedGenre != null ||
+      _selectedSaga != null ||
+      _searchQuery.isNotEmpty;
+
+  bool get _consoleSupportsMp =>
+      _selectedConsole == 'all' ||
+      ArcadeCatalogService.consoleSupportsMultiplayer(_selectedConsole);
+
   List<ArcadeGame> get _heroGames {
-    // Selección variada de consolas para el Hero deslizable
     final all = ArcadeCatalogService.featuredClassics;
     final picked = <ArcadeGame>[];
     final preferred = [
@@ -103,6 +133,8 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   Future<void> _bootstrap() async {
     await _service.initialize();
+    unawaited(_service.loadConsoleCatalog('arcade'));
+    unawaited(_service.loadConsoleCatalog('ps1'));
     unawaited(_service.loadConsoleCatalog('snes'));
     unawaited(_service.loadConsoleCatalog('gba'));
   }
@@ -128,64 +160,100 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     super.dispose();
   }
 
+  void _scrollToTop() {
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
   void _selectConsole(String consoleId) {
     HapticFeedback.selectionClick();
     setState(() {
       _selectedConsole = consoleId;
-      if (_selectedGenre == 'Multijugador' ||
-          (consoleId == 'all' && _selectedGenre == 'Español')) {
-        _selectedGenre = 'Todos';
+      // Si el usuario entra a una portátil (1J local), desactivar filtro multijugador
+      // para nunca mostrar una pantalla fantasma de 0 juegos.
+      if (consoleId != 'all' &&
+          !ArcadeCatalogService.consoleSupportsMultiplayer(consoleId)) {
+        _onlyMultiplayer = false;
       }
       _visibleLimit = 60;
     });
     if (consoleId != 'all') {
       unawaited(_service.loadConsoleCatalog(consoleId));
     }
-    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
-      _scrollCtrl.animateTo(
-        0,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
-    }
+    _scrollToTop();
   }
 
-  void _selectSpanishSection() {
+  void _toggleMultiplayerFilter() {
     HapticFeedback.selectionClick();
+    if (!_consoleSupportsMp) {
+      final cname = ArcadeCatalogService.consoleById(_selectedConsole).shortName;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 3),
+            content: Text(
+              '$cname es consola portátil (1 jugador local). Multijugador 2–4J disponible en PS1, Maquinitas, N64, SNES, Genesis y NES.',
+            ),
+          ),
+        );
+      return;
+    }
     setState(() {
-      _selectedConsole = 'all';
-      _selectedGenre = 'Español';
+      _onlyMultiplayer = !_onlyMultiplayer;
+      if (_onlyMultiplayer && _sortMode == ArcadeSortMode.featured) {
+        _sortMode = ArcadeSortMode.multiplayer;
+      }
       _visibleLimit = 60;
     });
-    for (final cid in const ['snes', 'gba', 'nds', 'psp', 'gbc', 'nes']) {
-      unawaited(_service.loadConsoleCatalog(cid));
-    }
-    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
-      _scrollCtrl.animateTo(
-        0,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
+    if (_onlyMultiplayer && _selectedConsole == 'all') {
+      for (final cid in const ['arcade', 'ps1', 'n64', 'snes', 'md', 'nes']) {
+        unawaited(_service.loadConsoleCatalog(cid));
+      }
     }
   }
 
   void _selectMultiplayerSection() {
     HapticFeedback.selectionClick();
     setState(() {
-      _selectedConsole = 'all';
-      _selectedGenre = 'Multijugador';
+      if (_selectedConsole != 'all' &&
+          !ArcadeCatalogService.consoleSupportsMultiplayer(_selectedConsole)) {
+        _selectedConsole = 'all';
+      }
+      _onlyMultiplayer = true;
+      _sortMode = ArcadeSortMode.multiplayer;
       _visibleLimit = 60;
     });
-    for (final cid in const ['arcade', 'n64', 'ps1', 'snes', 'md', 'nes']) {
-      unawaited(_service.loadConsoleCatalog(cid));
+    if (_selectedConsole == 'all') {
+      for (final cid in const ['arcade', 'ps1', 'n64', 'snes', 'md', 'nes']) {
+        unawaited(_service.loadConsoleCatalog(cid));
+      }
+    } else {
+      unawaited(_service.loadConsoleCatalog(_selectedConsole));
     }
-    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 220) {
-      _scrollCtrl.animateTo(
-        0,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOutCubic,
-      );
-    }
+    _scrollToTop();
+  }
+
+  void _clearAllFilters() {
+    HapticFeedback.selectionClick();
+    _searchCtrl.clear();
+    setState(() {
+      _onlyMultiplayer = false;
+      _onlySpanish = false;
+      _onlyFavorites = false;
+      _onlyDownloaded = false;
+      _onlyFeatured = false;
+      _selectedGenre = null;
+      _selectedSaga = null;
+      _searchQuery = '';
+      _sortMode = ArcadeSortMode.featured;
+      _visibleLimit = 60;
+    });
   }
 
   void _onSearchChanged(String raw) {
@@ -205,87 +273,123 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     }
   }
 
-  List<ArcadeGame> _computeFilteredGames() {
-    if (_selectedGenre == 'Descargados') {
-      return _service.downloadedGames.where(_matchesConsoleAndQuery).toList();
-    }
-
+  /// Pool deduplicado de la consola seleccionada (o todas) respetando Perfil Niños y búsqueda.
+  List<ArcadeGame> _consoleBasePool() {
+    final isKids = ProfileService.instance.isKidsMode;
     final out = <ArcadeGame>[];
-    final seenKeys = <String>{};
+    final seen = <String>{};
 
-    void addIfMatches(ArcadeGame g) {
+    void add(ArcadeGame g) {
+      if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) return;
+      if (_selectedConsole != 'all' && g.consoleId != _selectedConsole) return;
+      if (!_matchesQuery(g)) return;
       final key = '${g.consoleId}|${g.title.toLowerCase()}';
-      if (seenKeys.contains(key)) return;
-      if (!_matchesConsoleAndQuery(g)) return;
-      if (_selectedGenre == 'Destacados' && !g.isFeatured) return;
-      if (_selectedGenre == 'Multijugador' && !g.isMultiplayer) return;
-      if (_selectedGenre == 'Español' && !g.isSpanish) return;
-      if (_selectedGenre != 'Todos' &&
-          _selectedGenre != 'Destacados' &&
-          _selectedGenre != 'Multijugador' &&
-          _selectedGenre != 'Español' &&
-          g.genre != _selectedGenre) {
-        return;
-      }
-      seenKeys.add(key);
-      out.add(g);
+      if (seen.add(key)) out.add(g);
     }
 
     for (final g in ArcadeCatalogService.featuredClassics) {
-      addIfMatches(g);
+      add(g);
     }
-
-    if (_selectedGenre != 'Destacados') {
-      final consoleIds = _selectedConsole == 'all'
-          ? ArcadeCatalogService.consoles.map((c) => c.id)
-          : [_selectedConsole];
-      for (final cid in consoleIds) {
-        for (final g in _service.cachedGamesForConsole(cid)) {
-          addIfMatches(g);
-        }
+    for (final g in _service.favoriteGames) {
+      add(g);
+    }
+    for (final g in _service.downloadedGames) {
+      add(g);
+    }
+    final consoleIds = _selectedConsole == 'all'
+        ? ArcadeCatalogService.consoles.map((c) => c.id)
+        : [_selectedConsole];
+    for (final cid in consoleIds) {
+      for (final g in _service.cachedGamesForConsole(cid)) {
+        add(g);
       }
     }
+    return out;
+  }
 
-    if (_selectedGenre == 'Multijugador') {
-      out.sort((a, b) {
-        if (a.isFeatured != b.isFeatured) return a.isFeatured ? -1 : 1;
-        if (a.maxPlayers != b.maxPlayers) {
-          return b.maxPlayers.compareTo(a.maxPlayers);
-        }
-        return a.title.compareTo(b.title);
-      });
+  List<ArcadeGame> _computeFilteredGames(List<ArcadeGame> pool) {
+    final favIds = _service.favoriteIds;
+    final out = pool.where((g) {
+      if (_onlyMultiplayer && !g.isMultiplayer) return false;
+      if (_onlySpanish && !g.isSpanish) return false;
+      if (_onlyFavorites && !favIds.contains(g.id)) return false;
+      if (_onlyDownloaded && !_service.isDownloaded(g)) return false;
+      if (_onlyFeatured && !g.isFeatured) return false;
+      if (_selectedGenre != null && g.genre != _selectedGenre) return false;
+      if (_selectedSaga != null &&
+          ArcadeCatalogService.inferSagaId(g.title) != _selectedSaga) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    switch (_sortMode) {
+      case ArcadeSortMode.featured:
+        out.sort((a, b) {
+          if (a.isFeatured != b.isFeatured) return a.isFeatured ? -1 : 1;
+          if (a.isSpanish != b.isSpanish) return a.isSpanish ? -1 : 1;
+          return a.title.compareTo(b.title);
+        });
+        break;
+      case ArcadeSortMode.multiplayer:
+        out.sort((a, b) {
+          if (a.maxPlayers != b.maxPlayers) {
+            return b.maxPlayers.compareTo(a.maxPlayers);
+          }
+          if (a.isFeatured != b.isFeatured) return a.isFeatured ? -1 : 1;
+          return a.title.compareTo(b.title);
+        });
+        break;
+      case ArcadeSortMode.alpha:
+        out.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+        break;
+      case ArcadeSortMode.lightest:
+        out.sort((a, b) {
+          final sa = a.sizeBytes <= 0 ? 1 << 30 : a.sizeBytes;
+          final sb = b.sizeBytes <= 0 ? 1 << 30 : b.sizeBytes;
+          if (sa != sb) return sa.compareTo(sb);
+          return a.title.compareTo(b.title);
+        });
+        break;
     }
 
     return out;
   }
 
-  List<ArcadeGame> _railMultiplayerGames({int limit = 16}) {
+  List<ArcadeGame> _railMultiplayerGames({
+    String? consoleId,
+    int limit = 16,
+  }) {
     final isKids = ProfileService.instance.isKidsMode;
     final seen = <String>{};
     final out = <ArcadeGame>[];
     for (final g in ArcadeCatalogService.featuredClassics) {
       if (!g.isMultiplayer) continue;
+      if (consoleId != null && g.consoleId != consoleId) continue;
       if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
       final key = '${g.consoleId}|${g.title.toLowerCase()}';
       if (seen.add(key)) out.add(g);
     }
-    out.sort((a, b) {
-      if (a.maxPlayers != b.maxPlayers) {
-        return b.maxPlayers.compareTo(a.maxPlayers);
-      }
-      return a.title.compareTo(b.title);
-    });
-    if (out.length >= limit) return out.take(limit).toList();
-    for (final cid in const ['n64', 'ps1', 'snes', 'md', 'nes']) {
+    final cids = consoleId != null
+        ? [consoleId]
+        : const ['arcade', 'n64', 'ps1', 'snes', 'md', 'nes'];
+    for (final cid in cids) {
       for (final g in _service.cachedGamesForConsole(cid)) {
         if (!g.isMultiplayer) continue;
         if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
         final key = '${g.consoleId}|${g.title.toLowerCase()}';
         if (seen.add(key)) out.add(g);
-        if (out.length >= limit) return out;
+        if (out.length >= limit * 2) break;
       }
     }
-    return out;
+    out.sort((a, b) {
+      if (a.isFeatured != b.isFeatured) return a.isFeatured ? -1 : 1;
+      if (a.maxPlayers != b.maxPlayers) {
+        return b.maxPlayers.compareTo(a.maxPlayers);
+      }
+      return a.title.compareTo(b.title);
+    });
+    return out.take(limit).toList();
   }
 
   List<ArcadeGame> _railGamesForConsoles(List<String> consoleIds,
@@ -311,14 +415,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     return out;
   }
 
-  bool _matchesConsoleAndQuery(ArcadeGame g) {
-    if (ProfileService.instance.isKidsMode &&
-        !ArcadeCatalogService.isAllowedForKids(g)) {
-      return false;
-    }
-    if (_selectedConsole != 'all' && g.consoleId != _selectedConsole) {
-      return false;
-    }
+  bool _matchesQuery(ArcadeGame g) {
     if (_searchQuery.isEmpty) return true;
     final q = _searchQuery.toLowerCase();
     final c = ArcadeCatalogService.consoleById(g.consoleId);
@@ -381,6 +478,211 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     return '${(bytes / 1024).round()} KB';
   }
 
+  String _activeSummaryTitle() {
+    final parts = <String>[];
+    if (_selectedConsole != 'all') {
+      parts.add(ArcadeCatalogService.consoleById(_selectedConsole).fullName);
+    }
+    if (_selectedSaga != null) {
+      final s = ArcadeCatalogService.sagas
+          .where((x) => x.id == _selectedSaga)
+          .firstOrNull;
+      if (s != null) parts.add('Saga ${s.label}');
+    }
+    if (_onlyMultiplayer) parts.add('Multijugador');
+    if (_onlySpanish) parts.add('Español');
+    if (_onlyFavorites) parts.add('Favoritos');
+    if (_onlyDownloaded) parts.add('Descargados');
+    if (_onlyFeatured) parts.add('Destacados');
+    if (_selectedGenre != null) parts.add(_selectedGenre!);
+    if (_searchQuery.isNotEmpty) {
+      return '«$_searchQuery»${parts.isNotEmpty ? ' · ${parts.join(' · ')}' : ''}';
+    }
+    if (parts.isEmpty) return 'Explorar catálogo';
+    return parts.join(' · ');
+  }
+
+  Future<void> _openGenrePicker(List<ArcadeGame> pool) async {
+    HapticFeedback.selectionClick();
+    final counts = <String, int>{};
+    for (final g in pool) {
+      if (_onlyMultiplayer && !g.isMultiplayer) continue;
+      if (_onlySpanish && !g.isSpanish) continue;
+      counts[g.genre] = (counts[g.genre] ?? 0) + 1;
+    }
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+    final subtitle = AppColors.contentSubtitleFor(context);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.elevatedSurfaceFor(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.category_rounded, color: accent, size: 19),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Filtrar por género',
+                    style: TextStyle(
+                      color: heading,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _modalPill(
+                    label: 'Todos los géneros (${pool.length})',
+                    active: _selectedGenre == null,
+                    accent: accent,
+                    onAccent: onAccent,
+                    subtitle: subtitle,
+                    onTap: () {
+                      setState(() {
+                        _selectedGenre = null;
+                        _visibleLimit = 60;
+                      });
+                      Navigator.of(ctx).pop();
+                    },
+                  ),
+                  for (final genre in _allGenres)
+                    if ((counts[genre] ?? 0) > 0)
+                      _modalPill(
+                        label: '$genre (${counts[genre]})',
+                        active: _selectedGenre == genre,
+                        accent: accent,
+                        onAccent: onAccent,
+                        subtitle: subtitle,
+                        onTap: () {
+                          setState(() {
+                            _selectedGenre = genre;
+                            _visibleLimit = 60;
+                          });
+                          Navigator.of(ctx).pop();
+                        },
+                      ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSortPicker() async {
+    HapticFeedback.selectionClick();
+    final accent = AppColors.accentFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+    final subtitle = AppColors.contentSubtitleFor(context);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.elevatedSurfaceFor(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.swap_vert_rounded, color: accent, size: 20),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Ordenar catálogo',
+                    style: TextStyle(
+                      color: heading,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              for (final m in ArcadeSortMode.values)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  leading: Icon(
+                    m.icon,
+                    color: _sortMode == m ? accent : subtitle,
+                    size: 20,
+                  ),
+                  title: Text(
+                    m.label,
+                    style: TextStyle(
+                      color: _sortMode == m ? accent : heading,
+                      fontWeight:
+                          _sortMode == m ? FontWeight.w800 : FontWeight.w600,
+                    ),
+                  ),
+                  trailing: _sortMode == m
+                      ? Icon(Icons.check_rounded, color: accent, size: 18)
+                      : null,
+                  onTap: () {
+                    setState(() => _sortMode = m);
+                    Navigator.of(ctx).pop();
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _modalPill({
+    required String label,
+    required bool active,
+    required Color accent,
+    required Color onAccent,
+    required Color subtitle,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? accent : Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: active ? accent : Colors.white.withValues(alpha: 0.14),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: active ? onAccent : subtitle,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isTv = TvModeService.of(context);
@@ -392,12 +694,21 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final elevated = AppColors.elevatedSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
 
-    final games = _computeFilteredGames();
+    final basePool = _consoleBasePool();
+    final games = _computeFilteredGames(basePool);
     _lastFilteredCount = games.length;
     final visibleGames = games.take(_visibleLimit).toList();
-    final showEditorialDiscovery = _searchQuery.isEmpty &&
-        _selectedConsole == 'all' &&
-        _selectedGenre == 'Todos';
+
+    // Contadores reales en vivo para la consola seleccionada
+    final mpCount = basePool.where((g) => g.isMultiplayer).length;
+    final espCount = basePool.where((g) => g.isSpanish).length;
+    final favIds = _service.favoriteIds;
+    final favCount = basePool.where((g) => favIds.contains(g.id)).length;
+    final dlCount = basePool.where((g) => _service.isDownloaded(g)).length;
+
+    final showEditorialDiscovery =
+        _selectedConsole == 'all' && !_hasAnyFilter;
+    final showConsoleHub = _selectedConsole != 'all' && !_hasAnyFilter;
     final isConsoleLoading = _selectedConsole != 'all' &&
         _service.isConsoleLoading(_selectedConsole);
     final screenW = MediaQuery.of(context).size.width;
@@ -414,8 +725,9 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
             if (_selectedConsole != 'all') {
               await _service.loadConsoleCatalog(_selectedConsole);
             } else {
+              await _service.loadConsoleCatalog('arcade');
+              await _service.loadConsoleCatalog('ps1');
               await _service.loadConsoleCatalog('snes');
-              await _service.loadConsoleCatalog('gba');
             }
           },
           child: CustomScrollView(
@@ -511,12 +823,8 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         TvFocusable(
                           borderRadius: BorderRadius.circular(18),
                           onTap: () => setState(() {
-                            if (_selectedGenre == 'Descargados') {
-                              _selectedGenre = 'Todos';
-                            } else {
-                              _selectedConsole = 'all';
-                              _selectedGenre = 'Descargados';
-                            }
+                            _onlyDownloaded = !_onlyDownloaded;
+                            _visibleLimit = 60;
                           }),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
@@ -524,14 +832,10 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                               vertical: 6,
                             ),
                             decoration: BoxDecoration(
-                              color: _selectedGenre == 'Descargados'
-                                  ? accent
-                                  : cardSurface,
+                              color: _onlyDownloaded ? accent : cardSurface,
                               borderRadius: BorderRadius.circular(18),
                               border: Border.all(
-                                color: _selectedGenre == 'Descargados'
-                                    ? accent
-                                    : border,
+                                color: _onlyDownloaded ? accent : border,
                                 width: 0.8,
                               ),
                             ),
@@ -541,17 +845,14 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                                 Icon(
                                   Icons.download_done_rounded,
                                   size: 14,
-                                  color: _selectedGenre == 'Descargados'
-                                      ? onAccent
-                                      : accent,
+                                  color: _onlyDownloaded ? onAccent : accent,
                                 ),
                                 const SizedBox(width: 5),
                                 Text(
                                   '${_service.downloadedGames.length} · ${_formatStorage(_service.totalDownloadedBytes)}',
                                   style: TextStyle(
-                                    color: _selectedGenre == 'Descargados'
-                                        ? onAccent
-                                        : heading,
+                                    color:
+                                        _onlyDownloaded ? onAccent : heading,
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -566,7 +867,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 ),
               ),
 
-              // ── Buscador sobrio idéntico a Películas / Series / Anime ────
+              // ── Buscador sobrio ──────────────────────────────────────────
               if (!isTv)
                 SliverToBoxAdapter(
                   child: Padding(
@@ -591,8 +892,9 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         style: TextStyle(color: heading, fontSize: 13.5),
                         decoration: InputDecoration(
                           filled: false,
-                          hintText:
-                              'Buscar entre +22,000 juegos (PSP, KOF, PS1, Mario…)',
+                          hintText: _selectedConsole == 'all'
+                              ? 'Buscar entre +22,000 juegos (PS1, KOF, Mario, PSP…)'
+                              : 'Buscar en ${ArcadeCatalogService.consoleById(_selectedConsole).fullName}…',
                           hintStyle: TextStyle(color: subtitle, fontSize: 13),
                           prefixIcon: Padding(
                             padding: const EdgeInsets.all(12),
@@ -624,7 +926,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                   ),
                 ),
 
-              // ── Chips limpios de Consolas (mismo estilo que Películas) ───
+              // ── FILA 1: Plataformas limpias (SIN mezclar filtros globales) ──
               SliverToBoxAdapter(
                 child: SizedBox(
                   height: 36,
@@ -637,29 +939,14 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       _editorialChip(
                         context,
                         label: 'Todo',
-                        selected: _selectedConsole == 'all' &&
-                            _selectedGenre != 'Multijugador' &&
-                            _selectedGenre != 'Español',
+                        selected: _selectedConsole == 'all',
                         onTap: () => _selectConsole('all'),
-                      ),
-                      _editorialChip(
-                        context,
-                        label: 'Español',
-                        selected: _selectedConsole == 'all' &&
-                            _selectedGenre == 'Español',
-                        onTap: _selectSpanishSection,
-                      ),
-                      _editorialChip(
-                        context,
-                        label: 'Multijugador',
-                        selected: _selectedConsole == 'all' &&
-                            _selectedGenre == 'Multijugador',
-                        onTap: _selectMultiplayerSection,
                       ),
                       for (final c in ArcadeCatalogService.consoles)
                         _editorialChip(
                           context,
                           label: c.shortName,
+                          accentOverride: Color(c.accentHex),
                           selected: _selectedConsole == c.id,
                           onTap: () => _selectConsole(c.id),
                         ),
@@ -668,12 +955,200 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 ),
               ),
 
-              // ── Descubrimiento Cinematográfico (estilo Inicio + Cine) ────
-              if (showEditorialDiscovery) ...[
-                // 1) Hero Carousel Full-Bleed deslizable
+              // ── FILA 2: Filtros Combinables Pro (aplican a LA CONSOLA ACTIVA) ──
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 8, bottom: 6),
+                  child: SizedBox(
+                    height: 34,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: appPagePaddingHorizontal,
+                      ),
+                      children: [
+                        _facetChip(
+                          context,
+                          icon: _consoleSupportsMp
+                              ? Icons.groups_rounded
+                              : Icons.person_rounded,
+                          label: _consoleSupportsMp
+                              ? (mpCount > 0
+                                  ? 'Multijugador ($mpCount)'
+                                  : 'Multijugador')
+                              : 'Solo 1J (portátil)',
+                          selected: _onlyMultiplayer,
+                          disabled: !_consoleSupportsMp,
+                          onTap: _toggleMultiplayerFilter,
+                        ),
+                        _facetChip(
+                          context,
+                          icon: Icons.translate_rounded,
+                          label: espCount > 0
+                              ? 'Español ($espCount)'
+                              : 'Español',
+                          selected: _onlySpanish,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _onlySpanish = !_onlySpanish;
+                              _visibleLimit = 60;
+                            });
+                            if (_onlySpanish && _selectedConsole == 'all') {
+                              for (final cid in const [
+                                'snes',
+                                'gba',
+                                'nds',
+                                'psp',
+                                'ps1',
+                                'nes',
+                              ]) {
+                                unawaited(_service.loadConsoleCatalog(cid));
+                              }
+                            }
+                          },
+                        ),
+                        _facetChip(
+                          context,
+                          icon: _onlyFavorites
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_border_rounded,
+                          label: favCount > 0
+                              ? 'Favoritos ($favCount)'
+                              : 'Favoritos',
+                          selected: _onlyFavorites,
+                          activeColor: const Color(0xFFEF4444),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _onlyFavorites = !_onlyFavorites;
+                              _visibleLimit = 60;
+                            });
+                          },
+                        ),
+                        _facetChip(
+                          context,
+                          icon: Icons.category_rounded,
+                          label: _selectedGenre ?? 'Género',
+                          selected: _selectedGenre != null,
+                          trailingChevron: true,
+                          onTap: () => _openGenrePicker(basePool),
+                        ),
+                        _facetChip(
+                          context,
+                          icon: Icons.star_rounded,
+                          label: 'Destacados',
+                          selected: _onlyFeatured,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _onlyFeatured = !_onlyFeatured;
+                              _visibleLimit = 60;
+                            });
+                          },
+                        ),
+                        if (dlCount > 0 || _onlyDownloaded)
+                          _facetChip(
+                            context,
+                            icon: Icons.offline_pin_rounded,
+                            label: 'Descargados ($dlCount)',
+                            selected: _onlyDownloaded,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                _onlyDownloaded = !_onlyDownloaded;
+                                _visibleLimit = 60;
+                              });
+                            },
+                          ),
+                        _facetChip(
+                          context,
+                          icon: _sortMode.icon,
+                          label: _sortMode.label,
+                          selected: _sortMode != ArcadeSortMode.featured,
+                          trailingChevron: true,
+                          onTap: _openSortPicker,
+                        ),
+                        if (_hasAnyFilter)
+                          _facetChip(
+                            context,
+                            icon: Icons.close_rounded,
+                            label: 'Limpiar',
+                            selected: false,
+                            onTap: _clearAllFilters,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              // ── HUB DEDICADO POR CONSOLA (al elegir PS1, Maquinitas, PSP, SNES…) ──
+              if (showConsoleHub) ...[
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 14, bottom: 8),
+                    padding: const EdgeInsets.fromLTRB(
+                      appPagePaddingHorizontal,
+                      8,
+                      appPagePaddingHorizontal,
+                      12,
+                    ),
+                    child: _ConsoleHubBanner(
+                      console:
+                          ArcadeCatalogService.consoleById(_selectedConsole),
+                      totalGames: basePool.length,
+                      mpCount: mpCount,
+                      espCount: espCount,
+                      dlCount: dlCount,
+                      loading: isConsoleLoading,
+                      onTapMultiplayer: _consoleSupportsMp && mpCount > 0
+                          ? _toggleMultiplayerFilter
+                          : null,
+                      onTapSpanish: espCount > 0
+                          ? () => setState(() {
+                                _onlySpanish = true;
+                                _visibleLimit = 60;
+                              })
+                          : null,
+                    ),
+                  ),
+                ),
+                if (_consoleSupportsMp &&
+                    _railMultiplayerGames(consoleId: _selectedConsole)
+                        .isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title:
+                          'Multijugador en ${ArcadeCatalogService.consoleById(_selectedConsole).shortName} (2–4J)',
+                      games: _railMultiplayerGames(consoleId: _selectedConsole),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: _toggleMultiplayerFilter,
+                    ),
+                  ),
+                if (_railGamesForConsoles([_selectedConsole], limit: 12)
+                    .isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title:
+                          'Imprescindibles de ${ArcadeCatalogService.consoleById(_selectedConsole).fullName}',
+                      games:
+                          _railGamesForConsoles([_selectedConsole], limit: 12),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => setState(() {
+                        _onlyFeatured = true;
+                        _visibleLimit = 60;
+                      }),
+                    ),
+                  ),
+              ],
+
+              // ── Descubrimiento Editorial Home (cuando Todo y sin filtros) ──
+              if (showEditorialDiscovery) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 8),
                     child: _ArcadeHeroCarousel(
                       games: _heroGames,
                       service: _service,
@@ -682,8 +1157,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     ),
                   ),
                 ),
-
-                // 1b) Carrusel visual de Consolas (PSP, Maquinitas, PS1, SNES, N64, NDS…)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: 10),
@@ -693,8 +1166,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     ),
                   ),
                 ),
-
-                // 2) Seguir jugando (estilo «Seguir viendo» con tarjetas 16:10)
                 if (_service.recentGames.isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContinuePlayingRail(
@@ -704,31 +1175,73 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onDetails: _showGameDetails,
                     ),
                   ),
-
-                // 2.5) Sección Multijugador (2–4J En Línea y Local Wi-Fi)
+                if (_service.favoriteGames.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Tus Favoritos',
+                      games: _service.favoriteGames,
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => setState(() {
+                        _onlyFavorites = true;
+                        _visibleLimit = 60;
+                      }),
+                    ),
+                  ),
+                // Riel visual de Sagas / Colecciones (Mario, Pokémon, KOF, Metal Slug, DBZ…)
+                SliverToBoxAdapter(
+                  child: _ArcadeSagasRail(
+                    selectedSaga: _selectedSaga,
+                    onSelectSaga: (sagaId) {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _selectedSaga = sagaId;
+                        _visibleLimit = 60;
+                      });
+                      for (final c in ArcadeCatalogService.consoles) {
+                        unawaited(_service.loadConsoleCatalog(c.id));
+                      }
+                      _scrollToTop();
+                    },
+                  ),
+                ),
                 if (_railMultiplayerGames().isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
-                      title: 'Multijugador (2–4J)',
+                      title: 'Multijugador (2–4J · En Línea y Local)',
                       games: _railMultiplayerGames(),
                       service: _service,
                       onTap: _showGameDetails,
                       onMore: _selectMultiplayerSection,
                     ),
                   ),
-
-                // 3) Top 10 hoy en Arcade (estilo Netflix / Top 10 Inicio)
                 SliverToBoxAdapter(
                   child: _ArcadeTop10Rail(
                     games: _top10Games,
                     onTap: _showGameDetails,
                   ),
                 ),
-
-                // 4) Rieles curados por consola estilo ContentRail
                 SliverToBoxAdapter(
                   child: _ArcadeContentRail(
-                    title: 'PlayStation 1 · Clásicos 32-bit',
+                    title: 'Maquinitas · Neo Geo y Capcom',
+                    games: _railGamesForConsoles(const ['arcade']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('arcade'),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'PlayStation Portable (PSP · 2× HD)',
+                    games: _railGamesForConsoles(const ['psp']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('psp'),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
+                    title: 'PlayStation 1 · Clásicos 32-bit HD',
                     games: _railGamesForConsoles(const ['ps1']),
                     service: _service,
                     onTap: _showGameDetails,
@@ -755,8 +1268,8 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 ),
                 SliverToBoxAdapter(
                   child: _ArcadeContentRail(
-                    title: 'Joyas de Game Boy Advance',
-                    games: _railGamesForConsoles(const ['gba']),
+                    title: 'Nintendo DS y Game Boy Advance',
+                    games: _railGamesForConsoles(const ['nds', 'gba']),
                     service: _service,
                     onTap: _showGameDetails,
                     onMore: () => _selectConsole('gba'),
@@ -772,7 +1285,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     onMore: () => _selectConsole('md'),
                   ),
                 ),
-
                 if (_service.downloadedGames.isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
@@ -784,40 +1296,12 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                   ),
               ],
 
-              // ── Chips de Género (estilo Películas) ───────────────────────
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 8),
-                  child: SizedBox(
-                    height: 36,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: appPagePaddingHorizontal,
-                      ),
-                      children: [
-                        for (final g in _genres)
-                          _editorialChip(
-                            context,
-                            label: g,
-                            selected: _selectedGenre == g,
-                            onTap: () => setState(() {
-                              _selectedGenre = g;
-                              _visibleLimit = 60;
-                            }),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // ── Encabezado de Cuadrícula (idéntico a MoviesScreen) ───────
+              // ── Encabezado de Cuadrícula ─────────────────────────────────
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
                     appPagePaddingHorizontal,
-                    2,
+                    10,
                     appPagePaddingHorizontal,
                     8,
                   ),
@@ -826,18 +1310,13 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     children: [
                       Expanded(
                         child: Text(
-                          _searchQuery.isNotEmpty
-                              ? 'Resultados para «$_searchQuery»'
-                              : (_selectedConsole == 'all'
-                                  ? (_selectedGenre == 'Todos'
-                                      ? 'Explorar catálogo'
-                                      : _selectedGenre)
-                                  : '${ArcadeCatalogService.consoleById(_selectedConsole).fullName} · $_selectedGenre'),
+                          _activeSummaryTitle(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: appListCardTitleStyle(context),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       if (isConsoleLoading)
                         SizedBox(
                           width: 15,
@@ -861,7 +1340,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 ),
               ),
 
-              // ── Cuadrícula Editorial 2:3 (aspectRatio 0.56 como Cine) ────
+              // ── Cuadrícula Editorial 2:3 ─────────────────────────────────
               if (visibleGames.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
@@ -880,7 +1359,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                           Text(
                             isConsoleLoading
                                 ? 'Indexando catálogo completo de la consola…'
-                                : 'No se encontraron juegos con este filtro.',
+                                : 'No hay juegos que coincidan con estos filtros.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: heading,
@@ -888,6 +1367,13 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
+                          if (_hasAnyFilter && !isConsoleLoading) ...[
+                            const SizedBox(height: 12),
+                            FilledButton.tonal(
+                              onPressed: _clearAllFilters,
+                              child: const Text('Limpiar filtros'),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -953,9 +1439,11 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     required String label,
     required bool selected,
     required VoidCallback onTap,
+    Color? accentOverride,
   }) {
-    final accent = AppColors.accentFor(context);
-    final onAccent = AppColors.onAccentFor(context);
+    final accent = accentOverride ?? AppColors.accentFor(context);
+    final onAccent =
+        accent.computeLuminance() > 0.55 ? Colors.black : Colors.white;
     final surface = AppColors.cardSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
     final subColor = AppColors.contentSubtitleFor(context);
@@ -973,7 +1461,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: selected ? accent : border,
-            width: 0.8,
+            width: 0.85,
           ),
         ),
         child: Text(
@@ -984,6 +1472,355 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
             fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _facetChip(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    bool disabled = false,
+    bool trailingChevron = false,
+    Color? activeColor,
+  }) {
+    final accent = activeColor ?? AppColors.accentFor(context);
+    final onAccent =
+        accent.computeLuminance() > 0.55 ? Colors.black : Colors.white;
+    final surface = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final subColor = AppColors.contentSubtitleFor(context);
+
+    final fg = selected
+        ? onAccent
+        : (disabled ? subColor.withValues(alpha: 0.48) : subColor);
+
+    return TvFocusable(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      margin: const EdgeInsets.only(right: 7),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected
+              ? accent
+              : (disabled ? surface.withValues(alpha: 0.45) : surface),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected
+                ? accent
+                : (disabled ? border.withValues(alpha: 0.45) : border),
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: fg),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                color: fg,
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+            if (trailingChevron) ...[
+              const SizedBox(width: 2),
+              Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: fg),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Hub Editorial por Consola (estilo Daijisho / SteamOS / Game Pass):
+/// muestra identidad visual, motor nativo HD, métricas reales y accesos directos.
+class _ConsoleHubBanner extends StatelessWidget {
+  final ArcadeConsole console;
+  final int totalGames;
+  final int mpCount;
+  final int espCount;
+  final int dlCount;
+  final bool loading;
+  final VoidCallback? onTapMultiplayer;
+  final VoidCallback? onTapSpanish;
+
+  const _ConsoleHubBanner({
+    required this.console,
+    required this.totalGames,
+    required this.mpCount,
+    required this.espCount,
+    required this.dlCount,
+    required this.loading,
+    this.onTapMultiplayer,
+    this.onTapSpanish,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final color = Color(console.accentHex);
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final supportsMp =
+        ArcadeCatalogService.consoleSupportsMultiplayer(console.id);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            color.withValues(alpha: isDark ? 0.28 : 0.16),
+            AppColors.cardSurfaceFor(context),
+          ],
+        ),
+        border: Border.all(
+          color: color.withValues(alpha: isDark ? 0.42 : 0.28),
+          width: 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  console.shortName.toUpperCase(),
+                  style: TextStyle(
+                    color: color.computeLuminance() > 0.55
+                        ? Colors.black
+                        : Colors.white,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  ArcadeCatalogService.consoleCoreName(console.id),
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                console.yearRange,
+                style: TextStyle(
+                  color: sub,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            console.fullName,
+            style: TextStyle(
+              color: heading,
+              fontSize: 19,
+              fontWeight: FontWeight.w900,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            loading
+                ? 'Cargando biblioteca completa…'
+                : '$totalGames juegos${supportsMp ? ' · $mpCount multijugador' : ' · Portátil 1J'}${espCount > 0 ? ' · $espCount en español' : ''}${dlCount > 0 ? ' · $dlCount offline' : ''}',
+            style: TextStyle(
+              color: sub,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (onTapMultiplayer != null || onTapSpanish != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (onTapMultiplayer != null)
+                  GestureDetector(
+                    onTap: onTapMultiplayer,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: color.withValues(alpha: 0.5)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.groups_rounded, size: 14, color: heading),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Ver Multijugador ($mpCount)',
+                            style: TextStyle(
+                              color: heading,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (onTapSpanish != null)
+                  GestureDetector(
+                    onTap: onTapSpanish,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0x28059669),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0x66059669)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.translate_rounded,
+                            size: 13.5,
+                            color: Color(0xFF6EE7B7),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'En Español ($espCount)',
+                            style: const TextStyle(
+                              color: Color(0xFF6EE7B7),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Riel horizontal de Sagas Icónicas (Mario, Pokémon, KOF, Metal Slug, DBZ…).
+class _ArcadeSagasRail extends StatelessWidget {
+  final String? selectedSaga;
+  final ValueChanged<String> onSelectSaga;
+
+  const _ArcadeSagasRail({
+    required this.selectedSaga,
+    required this.onSelectSaga,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final heading = AppColors.contentHeadingFor(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              appPagePaddingHorizontal,
+              0,
+              appPagePaddingHorizontal,
+              8,
+            ),
+            child: Text(
+              'Explorar por Saga',
+              style: appSectionTitleStyle(context),
+            ),
+          ),
+          SizedBox(
+            height: 46,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(
+                horizontal: appPagePaddingHorizontal,
+              ),
+              itemCount: ArcadeCatalogService.sagas.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, idx) {
+                final s = ArcadeCatalogService.sagas[idx];
+                final c = Color(s.colorHex);
+                final active = selectedSaga == s.id;
+                return TvFocusable(
+                  borderRadius: BorderRadius.circular(13),
+                  onTap: () => onSelectSaga(s.id),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(13),
+                      gradient: LinearGradient(
+                        colors: [
+                          c.withValues(alpha: active ? 0.85 : (isDark ? 0.28 : 0.16)),
+                          c.withValues(alpha: active ? 0.55 : (isDark ? 0.12 : 0.08)),
+                        ],
+                      ),
+                      border: Border.all(
+                        color: c.withValues(alpha: active ? 0.95 : 0.42),
+                        width: active ? 1.4 : 0.9,
+                      ),
+                    ),
+                    child: Text(
+                      s.label,
+                      style: TextStyle(
+                        color: active ? Colors.white : heading,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.1,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -1,6 +1,7 @@
 package dev.cesar.tubotv
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.view.InputDevice
@@ -14,6 +15,9 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 import kotlin.math.abs
@@ -79,6 +83,7 @@ object InutixRetroNative {
     external fun nativeGetPublicUdpEndpoint(): String
     external fun nativeSetUdpRelay(host: String?, port: Int, token: Long)
     external fun nativeSetFastForwardSpeed(multiplier: Float)
+    external fun nativeCaptureFrameRgba(): ByteArray?
 }
 
 class InutixRetroPlugin(
@@ -634,6 +639,25 @@ class InutixRetroPlugin(
             "saveState" -> {
                 val path = call.argument<String>("path") ?: ""
                 val ok = InutixRetroNative.ensureLoaded() && InutixRetroNative.nativeSaveStateFile(path)
+                if (ok && path.isNotEmpty()) {
+                    try {
+                        val raw = InutixRetroNative.nativeCaptureFrameRgba()
+                        if (raw != null && raw.size > 8) {
+                            val hdr = ByteBuffer.wrap(raw, 0, 8).order(ByteOrder.LITTLE_ENDIAN)
+                            val w = hdr.int
+                            val h = hdr.int
+                            if (w in 16..1024 && h in 16..1024 && raw.size >= 8 + w * h * 4) {
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(raw, 8, w * h * 4))
+                                FileOutputStream("$path.jpg").use { fos ->
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 80, fos)
+                                }
+                                bmp.recycle()
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
                 result.success(ok)
             }
             "loadState" -> {

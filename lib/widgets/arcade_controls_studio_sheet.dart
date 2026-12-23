@@ -130,17 +130,23 @@ class _ArcadeControlsStudioSheetState extends State<ArcadeControlsStudioSheet> {
     super.dispose();
   }
 
+  String _slotFilePath(int s) => s == 1
+      ? '${widget.saveBasePath}.native'
+      : '${widget.saveBasePath}.slot$s.native';
+
   Future<void> _refreshSlotInfo() async {
     final map = <int, DateTime?>{};
     for (var s = 1; s <= 5; s++) {
-      final path = s == 1
-          ? '${widget.saveBasePath}.native'
-          : '${widget.saveBasePath}.slot$s.native';
+      final path = _slotFilePath(s);
       final f = File(path);
       if (await f.exists()) {
         map[s] = (await f.stat()).modified;
       } else {
         map[s] = null;
+      }
+      final thumb = File('$path.jpg');
+      if (await thumb.exists()) {
+        await FileImage(thumb).evict();
       }
     }
     if (mounted) setState(() => _slotTimestamps = map);
@@ -1164,103 +1170,130 @@ class _ArcadeControlsStudioSheetState extends State<ArcadeControlsStudioSheet> {
         ),
 
         if (widget.isNativeActive) ...[
-          _sectionLabel('5 Ranuras de Guardado Rápido'),
+          _sectionLabel('5 Ranuras de Guardado Rápido (con captura real)'),
           for (var s = 1; s <= 5; s++)
-            Container(
-              margin: const EdgeInsets.only(bottom: 7),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: _activeSlot == s
-                    ? accent.withValues(alpha: 0.14)
-                    : Colors.white.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: _activeSlot == s
-                      ? accent
-                      : Colors.white.withValues(alpha: 0.10),
-                ),
-              ),
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () {
-                      setState(() => _activeSlot = s);
-                      widget.onSaveSlotSelected(s);
-                    },
-                    child: Row(
-                      children: [
-                        Icon(
-                          _slotTimestamps[s] != null
-                              ? Icons.bookmark_rounded
-                              : Icons.bookmark_border_rounded,
-                          size: 18,
-                          color: _slotTimestamps[s] != null
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFF64748B),
-                        ),
-                        const SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+            Builder(
+              builder: (_) {
+                final thumbFile = File('${_slotFilePath(s)}.jpg');
+                final hasThumb =
+                    _slotTimestamps[s] != null && thumbFile.existsSync();
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _activeSlot == s
+                        ? accent.withValues(alpha: 0.14)
+                        : Colors.white.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _activeSlot == s
+                          ? accent
+                          : Colors.white.withValues(alpha: 0.10),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      GestureDetector(
+                        onTap: () {
+                          setState(() => _activeSlot = s);
+                          widget.onSaveSlotSelected(s);
+                        },
+                        child: Row(
                           children: [
-                            Text(
-                              'Ranura $s${_activeSlot == s ? ' · Activa' : ''}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                width: 64,
+                                height: 42,
+                                color: Colors.black.withValues(alpha: 0.45),
+                                child: hasThumb
+                                    ? Image.file(
+                                        thumbFile,
+                                        key: ValueKey(
+                                          'slot_${s}_${_slotTimestamps[s]?.millisecondsSinceEpoch}',
+                                        ),
+                                        fit: BoxFit.cover,
+                                        gaplessPlayback: true,
+                                      )
+                                    : Icon(
+                                        _slotTimestamps[s] != null
+                                            ? Icons.bookmark_rounded
+                                            : Icons.bookmark_border_rounded,
+                                        size: 18,
+                                        color: _slotTimestamps[s] != null
+                                            ? const Color(0xFF10B981)
+                                            : const Color(0xFF64748B),
+                                      ),
                               ),
                             ),
-                            Text(
-                              _slotTimestamps[s] != null
-                                  ? 'Guardada ${fmtDate(_slotTimestamps[s]!)}'
-                                  : 'Vacía',
-                              style: const TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 11,
-                              ),
+                            const SizedBox(width: 10),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Ranura $s${_activeSlot == s ? ' · Activa' : ''}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  _slotTimestamps[s] != null
+                                      ? 'Guardada ${fmtDate(_slotTimestamps[s]!)}'
+                                      : 'Vacía',
+                                  style: const TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      ],
-                    ),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () async {
+                          setState(() => _activeSlot = s);
+                          widget.onSaveSlotSelected(s);
+                          await widget.onSaveToSlot(s);
+                          await _refreshSlotInfo();
+                        },
+                        child: const Text('Guardar'),
+                      ),
+                      const SizedBox(width: 4),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          backgroundColor: _slotTimestamps[s] != null
+                              ? accent
+                              : Colors.white.withValues(alpha: 0.10),
+                          foregroundColor: _slotTimestamps[s] != null
+                              ? onAccent
+                              : const Color(0xFF64748B),
+                        ),
+                        onPressed: _slotTimestamps[s] == null
+                            ? null
+                            : () async {
+                                setState(() => _activeSlot = s);
+                                widget.onSaveSlotSelected(s);
+                                Navigator.of(context).pop();
+                                await widget.onLoadFromSlot(s);
+                              },
+                        child: const Text('Cargar'),
+                      ),
+                    ],
                   ),
-                  const Spacer(),
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      foregroundColor: Colors.white,
-                    ),
-                    onPressed: () async {
-                      setState(() => _activeSlot = s);
-                      widget.onSaveSlotSelected(s);
-                      await widget.onSaveToSlot(s);
-                      await _refreshSlotInfo();
-                    },
-                    child: const Text('Guardar'),
-                  ),
-                  const SizedBox(width: 4),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      backgroundColor: _slotTimestamps[s] != null
-                          ? accent
-                          : Colors.white.withValues(alpha: 0.10),
-                      foregroundColor: _slotTimestamps[s] != null
-                          ? onAccent
-                          : const Color(0xFF64748B),
-                    ),
-                    onPressed: _slotTimestamps[s] == null
-                        ? null
-                        : () async {
-                            setState(() => _activeSlot = s);
-                            widget.onSaveSlotSelected(s);
-                            Navigator.of(context).pop();
-                            await widget.onLoadFromSlot(s);
-                          },
-                    child: const Text('Cargar'),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
         ],
       ],

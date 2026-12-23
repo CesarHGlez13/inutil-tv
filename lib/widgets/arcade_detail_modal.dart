@@ -569,6 +569,48 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                 ),
               ),
 
+              // ── Botón Favorito (❤️) superior derecha ──────────────────────
+              Positioned(
+                top: 8,
+                right: 12,
+                child: SafeArea(
+                  child: Builder(
+                    builder: (_) {
+                      final isFav = _service.isFavorite(game.id);
+                      return TvFocusable(
+                        borderRadius: BorderRadius.circular(22),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          unawaited(_service.toggleFavorite(game));
+                        },
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: isFav
+                                ? const Color(0xFFEF4444).withValues(alpha: 0.85)
+                                : Colors.black.withValues(alpha: 0.56),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: isFav
+                                  ? Colors.white.withValues(alpha: 0.55)
+                                  : Colors.white.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          child: Icon(
+                            isFav
+                                ? Icons.favorite_rounded
+                                : Icons.favorite_border_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+
               // ── Barra CTA inferior fija (píldora blanca Jugar + Descargar/Borrar) ──
               Positioned(
                 left: 0,

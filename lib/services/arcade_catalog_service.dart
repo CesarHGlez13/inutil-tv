@@ -187,6 +187,77 @@ class ArcadeCatalogService extends ChangeNotifier {
       '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
   static const String _kRecentKey = 'inutix_arcade_recent_v1';
   static const String _kDownloadedMetaKey = 'inutix_arcade_downloaded_meta_v1';
+  static const String _kFavoritesKey = 'inutix_arcade_favorites_v1';
+
+  /// Consolas que soportan 2–4 jugadores reales en el emulador (sobremesa / arcade).
+  /// Las portátiles (PSP, NDS, GBA, GBC, GB) son de 1 jugador local.
+  static bool consoleSupportsMultiplayer(String consoleId) {
+    switch (consoleId.toLowerCase().trim()) {
+      case 'arcade':
+      case 'ps1':
+      case 'n64':
+      case 'snes':
+      case 'md':
+      case 'nes':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  static String consoleCoreName(String consoleId) {
+    switch (consoleId.toLowerCase().trim()) {
+      case 'psp':
+        return 'PPSSPP 2× HD';
+      case 'arcade':
+        return 'FinalBurn Neo';
+      case 'ps1':
+        return 'PCSX-ReARMed 2× HD';
+      case 'n64':
+        return 'ParaLLEl N64';
+      case 'snes':
+        return 'Snes9x';
+      case 'nds':
+        return 'melonDS Táctil';
+      case 'gba':
+        return 'mGBA';
+      case 'md':
+        return 'Genesis Plus GX';
+      case 'nes':
+        return 'FCEUmm';
+      case 'gbc':
+      case 'gb':
+        return 'Gambatte';
+      default:
+        return 'Libretro';
+    }
+  }
+
+  /// Sagas icónicas curadas para descubrimiento editorial (estilo Daijisho / Game Pass).
+  static const List<({String id, String label, int colorHex, List<String> keywords})> sagas = [
+    (id: 'mario', label: 'Mario', colorHex: 0xFFEF4444, keywords: ['mario', 'yoshi', 'luigi', 'wario']),
+    (id: 'pokemon', label: 'Pokémon', colorHex: 0xFFFACC15, keywords: ['pokemon', 'pokémon']),
+    (id: 'kof', label: 'King of Fighters', colorHex: 0xFFF97316, keywords: ['king of fighters', 'kof', 'fatal fury', 'garou']),
+    (id: 'mslug', label: 'Metal Slug', colorHex: 0xFF22C55E, keywords: ['metal slug']),
+    (id: 'dbz', label: 'Dragon Ball', colorHex: 0xFFFB923C, keywords: ['dragon ball', 'dragonball', 'dbz', 'tenkaichi', 'budokai']),
+    (id: 'sf', label: 'Street Fighter', colorHex: 0xFF3B82F6, keywords: ['street fighter', 'marvel vs', 'capcom', 'darkstalkers']),
+    (id: 'zelda', label: 'Zelda', colorHex: 0xFF10B981, keywords: ['zelda']),
+    (id: 'crash', label: 'Crash', colorHex: 0xFFEA580C, keywords: ['crash bandicoot', 'crash team', 'crash bash', 'crash nitro']),
+    (id: 'sonic', label: 'Sonic', colorHex: 0xFF2563EB, keywords: ['sonic']),
+    (id: 'megaman', label: 'Mega Man', colorHex: 0xFF0EA5E9, keywords: ['mega man', 'megaman', 'rockman']),
+    (id: 'ff', label: 'Final Fantasy', colorHex: 0xFF8B5CF6, keywords: ['final fantasy', 'chrono', 'dragon quest', 'kingdom hearts']),
+    (id: 're', label: 'Survival Horror', colorHex: 0xFFDC2626, keywords: ['resident evil', 'silent hill', 'dino crisis', 'castlevania', 'parasite eve']),
+  ];
+
+  static String? inferSagaId(String title) {
+    final l = title.toLowerCase();
+    for (final s in sagas) {
+      for (final kw in s.keywords) {
+        if (l.contains(kw)) return s.id;
+      }
+    }
+    return null;
+  }
 
   static const List<ArcadeConsole> consoles = [
     ArcadeConsole(
@@ -1390,11 +1461,47 @@ class ArcadeCatalogService extends ChangeNotifier {
   final Set<String> _loadingConsoles = {};
   final Map<String, ArcadeDownloadState> _downloads = {};
   final Map<String, ArcadeGame> _downloadedGames = {};
+  final Map<String, ArcadeGame> _favoriteGames = {};
   List<ArcadeGame> _recentGames = [];
 
   List<ArcadeGame> get recentGames => List.unmodifiable(_recentGames);
   List<ArcadeGame> get downloadedGames =>
       List.unmodifiable(_downloadedGames.values);
+  List<ArcadeGame> get favoriteGames =>
+      List.unmodifiable(_favoriteGames.values);
+  Set<String> get favoriteIds => _favoriteGames.keys.toSet();
+
+  bool isFavorite(String gameId) => _favoriteGames.containsKey(gameId);
+
+  Future<void> toggleFavorite(ArcadeGame game) async {
+    await initialize();
+    if (_favoriteGames.containsKey(game.id)) {
+      _favoriteGames.remove(game.id);
+    } else {
+      _favoriteGames[game.id] = game;
+    }
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(
+        _kFavoritesKey,
+        jsonEncode(_favoriteGames.values.map((g) => g.toJson()).toList()),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  int downloadedCountForConsole(String consoleId) =>
+      _downloadedGames.values.where((g) => g.consoleId == consoleId).length;
+
+  int downloadedBytesForConsole(String consoleId) {
+    var total = 0;
+    for (final g in _downloadedGames.values) {
+      if (g.consoleId != consoleId) continue;
+      final f = localRomFileSync(g);
+      if (f != null && f.existsSync()) total += f.lengthSync();
+    }
+    return total;
+  }
 
   bool isConsoleLoading(String consoleId) =>
       _loadingConsoles.contains(consoleId);
@@ -1437,6 +1544,17 @@ class ArcadeCatalogService extends ChangeNotifier {
               .whereType<Map>()
               .map((m) => ArcadeGame.fromJson(Map<String, dynamic>.from(m)))
               .toList();
+        }
+      }
+
+      final rawFav = sp.getString(_kFavoritesKey);
+      if (rawFav != null && rawFav.isNotEmpty) {
+        final decoded = jsonDecode(rawFav);
+        if (decoded is List) {
+          for (final item in decoded.whereType<Map>()) {
+            final g = ArcadeGame.fromJson(Map<String, dynamic>.from(item));
+            if (g.id.isNotEmpty) _favoriteGames[g.id] = g;
+          }
         }
       }
 
@@ -1901,73 +2019,363 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   static String inferGenre(String title) {
     final l = title.toLowerCase();
+    // 1. Carreras
     if (l.contains('mario kart') ||
         l.contains('f-zero') ||
         l.contains('need for speed') ||
         l.contains('gran turismo') ||
         l.contains('crash team racing') ||
+        l.contains('crash nitro') ||
+        l.contains('diddy kong racing') ||
         l.contains('racing') ||
+        l.contains('racer') ||
         l.contains('rally') ||
         l.contains('grand prix') ||
         l.contains('ridge racer') ||
-        l.contains('outrun')) {
+        l.contains('outrun') ||
+        l.contains('out run') ||
+        l.contains('midnight club') ||
+        l.contains('burnout') ||
+        l.contains('wipeout') ||
+        l.contains('cruis\'n') ||
+        l.contains('top gear') ||
+        l.contains('road rash') ||
+        l.contains('micro machines') ||
+        l.contains('excitebike') ||
+        l.contains('motocross') ||
+        l.contains('formula 1') ||
+        l.contains('f1 ') ||
+        l.contains('nascar') ||
+        l.contains('kart') ||
+        l.contains('speedway') ||
+        l.contains('drift') ||
+        l.contains('daytona') ||
+        l.contains('sega rally') ||
+        l.contains('initial d') ||
+        l.contains('test drive') ||
+        l.contains('super off road') ||
+        l.contains('wave race') ||
+        l.contains('rc pro') ||
+        l.contains('driver')) {
       return 'Carreras';
     }
+    // 2. Peleas / Beat 'em Up
     if (l.contains('street fighter') ||
         l.contains('mortal kombat') ||
         l.contains('king of fighters') ||
         l.contains('smash') ||
         l.contains('tekken') ||
         l.contains('fatal fury') ||
+        l.contains('samurai shodown') ||
+        l.contains('art of fighting') ||
+        l.contains('garou') ||
+        l.contains('last blade') ||
+        l.contains('darkstalkers') ||
+        l.contains('vampire savior') ||
+        l.contains('marvel vs') ||
+        l.contains('x-men vs') ||
+        l.contains('capcom vs') ||
+        l.contains('snk vs') ||
+        l.contains('svc chaos') ||
+        l.contains('killer instinct') ||
+        l.contains('soul blade') ||
+        l.contains('soulcalibur') ||
+        l.contains('virtua fighter') ||
+        l.contains('bloody roar') ||
+        l.contains('guilty gear') ||
+        l.contains('dead or alive') ||
+        l.contains('dragon ball') ||
+        l.contains('budokai') ||
+        l.contains('tenkaichi') ||
+        l.contains('naruto') ||
+        l.contains('bleach') ||
         l.contains('streets of rage') ||
         l.contains('double dragon') ||
-        l.contains('final fight')) {
+        l.contains('final fight') ||
+        l.contains('cadillacs') ||
+        l.contains('captain commando') ||
+        l.contains('golden axe') ||
+        l.contains('river city') ||
+        l.contains('battletoads') ||
+        l.contains('turtles in time') ||
+        l.contains('teenage mutant ninja') ||
+        l.contains('simpsons') ||
+        l.contains('x-men') ||
+        l.contains('punisher') ||
+        l.contains('alien vs') ||
+        l.contains('knights of the round') ||
+        l.contains('sengoku') ||
+        l.contains('world heroes') ||
+        l.contains('power stone') ||
+        l.contains('fighting') ||
+        l.contains('fighter') ||
+        l.contains('kombat') ||
+        l.contains('brawl') ||
+        l.contains('karate') ||
+        l.contains('kung fu') ||
+        l.contains('wrestle') ||
+        l.contains('wwf') ||
+        l.contains('wcw') ||
+        l.contains('wwe') ||
+        l.contains('smackdown') ||
+        l.contains('ufc') ||
+        l.contains('punch-out') ||
+        l.contains('punch out') ||
+        l.contains('boxing')) {
       return 'Peleas';
     }
+    // 3. Aventura / RPG
     if (l.contains('pokemon') ||
+        l.contains('pokémon') ||
         l.contains('zelda') ||
         l.contains('final fantasy') ||
         l.contains('chrono') ||
         l.contains('dragon quest') ||
+        l.contains('dragon warrior') ||
         l.contains('fire emblem') ||
         l.contains('golden sun') ||
         l.contains('earthbound') ||
+        l.contains('mother ') ||
         l.contains('breath of fire') ||
         l.contains('castlevania') ||
-        l.contains('harvest moon')) {
+        l.contains('harvest moon') ||
+        l.contains('kingdom hearts') ||
+        l.contains('persona') ||
+        l.contains('shin megami') ||
+        l.contains('suikoden') ||
+        l.contains('xenogears') ||
+        l.contains('vagrant story') ||
+        l.contains('legend of dragoon') ||
+        l.contains('legend of mana') ||
+        l.contains('secret of mana') ||
+        l.contains('trials of mana') ||
+        l.contains('seiken densetsu') ||
+        l.contains('tales of ') ||
+        l.contains('star ocean') ||
+        l.contains('wild arms') ||
+        l.contains('grandia') ||
+        l.contains('lunar') ||
+        l.contains('lufia') ||
+        l.contains('phantasy star') ||
+        l.contains('shining force') ||
+        l.contains('monster hunter') ||
+        l.contains('digimon') ||
+        l.contains('yu-gi-oh') ||
+        l.contains('yugioh') ||
+        l.contains('mario & luigi') ||
+        l.contains('paper mario') ||
+        l.contains('super mario rpg') ||
+        l.contains('phoenix wright') ||
+        l.contains('ace attorney') ||
+        l.contains('professor layton') ||
+        l.contains('animal crossing') ||
+        l.contains('tomb raider') ||
+        l.contains('legacy of kain') ||
+        l.contains('soul reaver') ||
+        l.contains('parasite eve') ||
+        l.contains('valkyrie profile') ||
+        l.contains('tactics ogre') ||
+        l.contains('disgaea') ||
+        l.contains('ys ') ||
+        l.contains('alundra') ||
+        l.contains('illusion of gaia') ||
+        l.contains('terranigma') ||
+        l.contains('rpg') ||
+        l.contains('quest') ||
+        l.contains('chronicle') ||
+        l.contains('fantasy') ||
+        l.contains('adventure')) {
       return 'Aventura / RPG';
     }
+    // 4. Deportes
+    if (l.contains('fifa') ||
+        l.contains('winning eleven') ||
+        l.contains('pro evolution') ||
+        l.contains('pes ') ||
+        l.contains('iss ') ||
+        l.contains('superstar soccer') ||
+        l.contains('soccer') ||
+        l.contains('football') ||
+        l.contains('futbol') ||
+        l.contains('nba') ||
+        l.contains('basketball') ||
+        l.contains('nfl') ||
+        l.contains('madden') ||
+        l.contains('nhl') ||
+        l.contains('hockey') ||
+        l.contains('mlb') ||
+        l.contains('baseball') ||
+        l.contains('tennis') ||
+        l.contains('golf') ||
+        l.contains('tony hawk') ||
+        l.contains('skate') ||
+        l.contains('snowboard') ||
+        l.contains('ssx') ||
+        l.contains('olympic') ||
+        l.contains('track & field') ||
+        l.contains('windjammers') ||
+        l.contains('sidekicks') ||
+        l.contains('tecmo bowl') ||
+        l.contains('volleyball') ||
+        l.contains('bowling') ||
+        l.contains('fishing') ||
+        l.contains('billiards') ||
+        l.contains('pool')) {
+      return 'Deportes';
+    }
+    // 5. Plataformas
     if (l.contains('mario') ||
         l.contains('sonic') ||
         l.contains('donkey kong') ||
         l.contains('kirby') ||
         l.contains('yoshi') ||
+        l.contains('wario') ||
         l.contains('rayman') ||
         l.contains('aladdin') ||
+        l.contains('lion king') ||
         l.contains('crash') ||
         l.contains('spyro') ||
-        l.contains('banjo')) {
+        l.contains('banjo') ||
+        l.contains('conker') ||
+        l.contains('klonoa') ||
+        l.contains('ape escape') ||
+        l.contains('oddworld') ||
+        l.contains('gex') ||
+        l.contains('earthworm jim') ||
+        l.contains('boogerman') ||
+        l.contains('ristar') ||
+        l.contains('ducktales') ||
+        l.contains('chip \'n dale') ||
+        l.contains('mickey') ||
+        l.contains('donald') ||
+        l.contains('tiny toon') ||
+        l.contains('looney tunes') ||
+        l.contains('adventure island') ||
+        l.contains('wonder boy') ||
+        l.contains('bonk') ||
+        l.contains('bubsy') ||
+        l.contains('joe & mac') ||
+        l.contains('prehistorik') ||
+        l.contains('prince of persia') ||
+        l.contains('flashback') ||
+        l.contains('another world') ||
+        l.contains('daxter') ||
+        l.contains('ratchet') ||
+        l.contains('locoroco') ||
+        l.contains('tomba') ||
+        l.contains('pandemonium') ||
+        l.contains('croc') ||
+        l.contains('chameleon twist') ||
+        l.contains('giana')) {
       return 'Plataformas';
     }
-    if (l.contains('fifa') ||
-        l.contains('nba') ||
-        l.contains('nfl') ||
-        l.contains('soccer') ||
-        l.contains('tennis') ||
-        l.contains('golf') ||
-        l.contains('baseball') ||
-        l.contains('tony hawk') ||
-        l.contains('boxing')) {
-      return 'Deportes';
+    // 6. Estrategia / Puzzle
+    if (l.contains('tetris') ||
+        l.contains('puzzle') ||
+        l.contains('puyo') ||
+        l.contains('dr. mario') ||
+        l.contains('columns') ||
+        l.contains('arkanoid') ||
+        l.contains('bust-a-move') ||
+        l.contains('bust a move') ||
+        l.contains('bubble bobble') ||
+        l.contains('bomberman') ||
+        l.contains('pac-man') ||
+        l.contains('pacman') ||
+        l.contains('lemmings') ||
+        l.contains('advance wars') ||
+        l.contains('command & conquer') ||
+        l.contains('warcraft') ||
+        l.contains('starcraft') ||
+        l.contains('civilization') ||
+        l.contains('simcity') ||
+        l.contains('chess') ||
+        l.contains('mahjong') ||
+        l.contains('monopoly') ||
+        l.contains('mario party') ||
+        l.contains('lumines') ||
+        l.contains('patapon') ||
+        l.contains('brain age') ||
+        l.contains('picross') ||
+        l.contains('lode runner') ||
+        l.contains('dig dug') ||
+        l.contains('qix')) {
+      return 'Puzzle / Estrategia';
     }
+    // 7. Acción / Disparos
     if (l.contains('metroid') ||
         l.contains('contra') ||
         l.contains('mega man') ||
+        l.contains('megaman') ||
         l.contains('metal slug') ||
+        l.contains('metal gear') ||
         l.contains('star fox') ||
+        l.contains('starfox') ||
         l.contains('goldeneye') ||
+        l.contains('perfect dark') ||
         l.contains('doom') ||
-        l.contains('resident evil')) {
+        l.contains('quake') ||
+        l.contains('duke nukem') ||
+        l.contains('turok') ||
+        l.contains('resident evil') ||
+        l.contains('silent hill') ||
+        l.contains('dino crisis') ||
+        l.contains('grand theft auto') ||
+        l.contains('gta') ||
+        l.contains('god of war') ||
+        l.contains('devil may cry') ||
+        l.contains('ninja gaiden') ||
+        l.contains('shinobi') ||
+        l.contains('strider') ||
+        l.contains('ghouls') ||
+        l.contains('ghosts \'n') ||
+        l.contains('gunstar') ||
+        l.contains('shock troopers') ||
+        l.contains('sunset riders') ||
+        l.contains('wild guns') ||
+        l.contains('twisted metal') ||
+        l.contains('syphon filter') ||
+        l.contains('medal of honor') ||
+        l.contains('call of duty') ||
+        l.contains('spider-man') ||
+        l.contains('batman') ||
+        l.contains('star wars') ||
+        l.contains('007') ||
+        l.contains('gradius') ||
+        l.contains('r-type') ||
+        l.contains('darius') ||
+        l.contains('raiden') ||
+        l.contains('galaga') ||
+        l.contains('1942') ||
+        l.contains('1943') ||
+        l.contains('1944') ||
+        l.contains('blazing star') ||
+        l.contains('pulstar') ||
+        l.contains('strikers 1945') ||
+        l.contains('dodonpachi') ||
+        l.contains('ikaruga') ||
+        l.contains('einhander') ||
+        l.contains('ace combat') ||
+        l.contains('after burner') ||
+        l.contains('space harrier') ||
+        l.contains('robotron') ||
+        l.contains('smash tv') ||
+        l.contains('gauntlet') ||
+        l.contains('medievil') ||
+        l.contains('tenchu') ||
+        l.contains('splatterhouse') ||
+        l.contains('robocop') ||
+        l.contains('terminator') ||
+        l.contains('rambo') ||
+        l.contains('shooter') ||
+        l.contains('strike') ||
+        l.contains('commando') ||
+        l.contains('soldier') ||
+        l.contains('war') ||
+        l.contains('gun') ||
+        l.contains('blast') ||
+        l.contains('alien') ||
+        l.contains('ninja')) {
       return 'Acción';
     }
     return 'Clásico';

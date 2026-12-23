@@ -90,6 +90,33 @@ void main() {
       expect(emerald.title, contains('Esmeralda'));
       expect(emerald.fileName, 'Pokemon - Edicion Esmeralda (Spain).zip');
     });
+
+    test('inferGenre clasifica con precisión +180 franquicias y consoleSupportsMultiplayer distingue sobremesa vs portátiles', () {
+      expect(ArcadeCatalogService.inferGenre('Tekken 3 (USA)'), 'Peleas');
+      expect(ArcadeCatalogService.inferGenre('Samurai Shodown II'), 'Peleas');
+      expect(ArcadeCatalogService.inferGenre('Cadillacs and Dinosaurs'), 'Peleas');
+      expect(ArcadeCatalogService.inferGenre('Midnight Club 3'), 'Carreras');
+      expect(ArcadeCatalogService.inferGenre('Winning Eleven 2002'), 'Deportes');
+      expect(ArcadeCatalogService.inferGenre('Kingdom Hearts Birth by Sleep'), 'Aventura / RPG');
+      expect(ArcadeCatalogService.inferGenre('Advance Wars'), 'Puzzle / Estrategia');
+      expect(ArcadeCatalogService.inferGenre('God of War: Chains of Olympus'), 'Acción');
+      expect(ArcadeCatalogService.inferGenre('Sunset Riders'), 'Acción');
+
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('ps1'), isTrue);
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('arcade'), isTrue);
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('n64'), isTrue);
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('snes'), isTrue);
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('psp'), isFalse);
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('gba'), isFalse);
+      expect(ArcadeCatalogService.consoleSupportsMultiplayer('nds'), isFalse);
+
+      expect(ArcadeCatalogService.inferSagaId('The King of Fighters 98'), 'kof');
+      expect(ArcadeCatalogService.inferSagaId('Metal Slug X'), 'mslug');
+      expect(ArcadeCatalogService.inferSagaId('Crash Team Racing'), 'crash');
+      expect(ArcadeCatalogService.inferSagaId('Dragon Ball Z: Tenkaichi Tag Team'), 'dbz');
+      expect(ArcadeCatalogService.consoleCoreName('ps1'), contains('2× HD'));
+      expect(ArcadeCatalogService.consoleCoreName('psp'), contains('2× HD'));
+    });
   });
 
   group('Inutix Arcade · ArcadeControlConfig y Mando Táctil Pro', () {

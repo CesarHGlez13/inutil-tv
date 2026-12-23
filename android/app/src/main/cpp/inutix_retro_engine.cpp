@@ -6,6 +6,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <jni.h>
 
@@ -144,6 +145,13 @@ struct EngineState {
     uint64_t snapshotSeq = 0;
     std::vector<uint8_t> latestStateRaw;
     int32_t latestStateFrame = 0;
+
+    // Miniatura RGBA ligera del último frame para Save States con captura real (estilo Delta/PPSSPP)
+    std::mutex thumbMu;
+    std::vector<uint8_t> lastThumbRgba;
+    unsigned lastThumbW = 0;
+    unsigned lastThumbH = 0;
+    uint32_t thumbFrameCounter = 0;
 
     std::thread emuThread;
 };
@@ -331,6 +339,84 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
     }
 }
 
+void captureSoftwareThumb(const void* data, unsigned width, unsigned height, size_t pitch, unsigned pixelFormat) {
+    const unsigned step = std::max(1u, width / 240u);
+    const unsigned tw = std::max(1u, width / step);
+    const unsigned th = std::max(1u, height / step);
+    std::vector<uint8_t> rgba(static_cast<size_t>(tw) * th * 4u);
+    const auto* base = static_cast<const uint8_t*>(data);
+
+    for (unsigned y = 0; y < th; ++y) {
+        const uint8_t* row = base + static_cast<size_t>(y * step) * pitch;
+        uint8_t* dst = rgba.data() + static_cast<size_t>(y) * tw * 4u;
+        if (pixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
+            const auto* src32 = reinterpret_cast<const uint32_t*>(row);
+            for (unsigned x = 0; x < tw; ++x) {
+                uint32_t px = src32[x * step];
+                dst[x * 4 + 0] = static_cast<uint8_t>((px >> 16) & 0xFF);
+                dst[x * 4 + 1] = static_cast<uint8_t>((px >> 8) & 0xFF);
+                dst[x * 4 + 2] = static_cast<uint8_t>(px & 0xFF);
+                dst[x * 4 + 3] = 255;
+            }
+        } else if (pixelFormat == RETRO_PIXEL_FORMAT_RGB565) {
+            const auto* src16 = reinterpret_cast<const uint16_t*>(row);
+            for (unsigned x = 0; x < tw; ++x) {
+                uint16_t px = src16[x * step];
+                uint8_t r = static_cast<uint8_t>((px >> 11) & 0x1F);
+                uint8_t g = static_cast<uint8_t>((px >> 5) & 0x3F);
+                uint8_t b = static_cast<uint8_t>(px & 0x1F);
+                dst[x * 4 + 0] = static_cast<uint8_t>((r << 3) | (r >> 2));
+                dst[x * 4 + 1] = static_cast<uint8_t>((g << 2) | (g >> 4));
+                dst[x * 4 + 2] = static_cast<uint8_t>((b << 3) | (b >> 2));
+                dst[x * 4 + 3] = 255;
+            }
+        } else {
+            const auto* src16 = reinterpret_cast<const uint16_t*>(row);
+            for (unsigned x = 0; x < tw; ++x) {
+                uint16_t px = src16[x * step];
+                uint8_t r = static_cast<uint8_t>((px >> 10) & 0x1F);
+                uint8_t g = static_cast<uint8_t>((px >> 5) & 0x1F);
+                uint8_t b = static_cast<uint8_t>(px & 0x1F);
+                dst[x * 4 + 0] = static_cast<uint8_t>((r << 3) | (r >> 2));
+                dst[x * 4 + 1] = static_cast<uint8_t>((g << 3) | (g >> 2));
+                dst[x * 4 + 2] = static_cast<uint8_t>((b << 3) | (b >> 2));
+                dst[x * 4 + 3] = 255;
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lk(gEngine.thumbMu);
+    gEngine.lastThumbRgba.swap(rgba);
+    gEngine.lastThumbW = tw;
+    gEngine.lastThumbH = th;
+}
+
+void captureHwThumb(unsigned width, unsigned height, bool bottomLeftOrigin) {
+    if (width == 0 || height == 0 || width > 1920 || height > 1200) return;
+    std::vector<uint8_t> full(static_cast<size_t>(width) * height * 4u);
+    glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                 GL_RGBA, GL_UNSIGNED_BYTE, full.data());
+    const unsigned step = std::max(1u, width / 240u);
+    const unsigned tw = std::max(1u, width / step);
+    const unsigned th = std::max(1u, height / step);
+    std::vector<uint8_t> rgba(static_cast<size_t>(tw) * th * 4u);
+    for (unsigned y = 0; y < th; ++y) {
+        unsigned srcY = bottomLeftOrigin ? (height - 1u - (y * step)) : (y * step);
+        const uint8_t* srcRow = full.data() + static_cast<size_t>(srcY) * width * 4u;
+        uint8_t* dstRow = rgba.data() + static_cast<size_t>(y) * tw * 4u;
+        for (unsigned x = 0; x < tw; ++x) {
+            const uint8_t* s = srcRow + static_cast<size_t>(x * step) * 4u;
+            dstRow[x * 4 + 0] = s[0];
+            dstRow[x * 4 + 1] = s[1];
+            dstRow[x * 4 + 2] = s[2];
+            dstRow[x * 4 + 3] = 255;
+        }
+    }
+    std::lock_guard<std::mutex> lk(gEngine.thumbMu);
+    gEngine.lastThumbRgba.swap(rgba);
+    gEngine.lastThumbW = tw;
+    gEngine.lastThumbH = th;
+}
+
 void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size_t pitch) {
     if (!data || width == 0 || height == 0) return;
     if (gEngine.inRollbackFrame.load(std::memory_order_relaxed)) return;
@@ -338,10 +424,17 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
     gEngine.videoWidth = width;
     gEngine.videoHeight = height;
     gEngine.gl.setCrtFilter(gEngine.crtFilter.load(std::memory_order_relaxed));
+    const bool takeThumb = ((++gEngine.thumbFrameCounter) % 15u) == 1u;
 
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        if (takeThumb) {
+            captureHwThumb(width, height, gEngine.hwCallback.bottom_left_origin);
+        }
         gEngine.gl.presentHwFrame(width, height, gEngine.hwCallback.bottom_left_origin);
         return;
+    }
+    if (takeThumb) {
+        captureSoftwareThumb(data, width, height, pitch, gEngine.pixelFormat);
     }
     gEngine.gl.presentSoftwareFrame(data, width, height, pitch, gEngine.pixelFormat);
 }
@@ -815,15 +908,17 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
 
     // Opciones óptimas por núcleo para 60 FPS fluidos hasta en MediaTek gama media/baja
     gEngine.coreVars.clear();
-    // PS1
+    // PS1 (2x NEON HD real + 60 FPS)
     gEngine.coreVars["pcsx_rearmed_bios"] = "auto";
     gEngine.coreVars["pcsx_rearmed_drc"] = "enabled";
+    gEngine.coreVars["pcsx_rearmed_neon_enhancement_enable"] = "enabled";
+    gEngine.coreVars["pcsx_rearmed_neon_enhancement_no_main"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_neon_interlace_enable"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_dithering"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_frameskip_type"] = "disabled";
-    // PSP (PPSSPP)
+    // PSP (PPSSPP — 2x HD 960x544 con auto-frameskip seguro)
     gEngine.coreVars["ppsspp_cpu_core"] = "jit";
-    gEngine.coreVars["ppsspp_internal_resolution"] = "480x272";
+    gEngine.coreVars["ppsspp_internal_resolution"] = "960x544";
     gEngine.coreVars["ppsspp_rendering_mode"] = "buffered";
     gEngine.coreVars["ppsspp_auto_frameskip"] = "enabled";
     gEngine.coreVars["ppsspp_frameskip"] = "1";
@@ -1061,9 +1156,20 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSaveStateFile(
     if (path.empty() || !gEngine.running.load()) return JNI_FALSE;
 
     std::vector<uint8_t> raw;
-    {
-        std::lock_guard<std::mutex> lk(gEngine.snapshotMu);
+    // Solicitar SIEMPRE un snapshot fresco del instante actual (corrige bug de guardar estado viejo)
+    if (!gEngine.paused.load(std::memory_order_relaxed)) {
+        std::unique_lock<std::mutex> lk(gEngine.snapshotMu);
+        uint64_t prevSeq = gEngine.snapshotSeq;
+        gEngine.wantSnapshot.store(true, std::memory_order_release);
+        gEngine.snapshotCv.wait_for(lk, std::chrono::milliseconds(80), [&] {
+            return gEngine.snapshotSeq != prevSeq || !gEngine.running.load();
+        });
         raw = gEngine.latestStateRaw;
+    } else {
+        if (!serializeCoreInto(raw)) {
+            std::lock_guard<std::mutex> lk(gEngine.snapshotMu);
+            raw = gEngine.latestStateRaw;
+        }
     }
     if (raw.empty()) {
         bool wasPaused = gEngine.paused.exchange(true);
@@ -1076,6 +1182,22 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSaveStateFile(
     if (!f) return JNI_FALSE;
     f.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
     return f.good() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeCaptureFrameRgba(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lk(gEngine.thumbMu);
+    if (gEngine.lastThumbRgba.empty() || gEngine.lastThumbW == 0 || gEngine.lastThumbH == 0) {
+        return nullptr;
+    }
+    const size_t total = 8u + gEngine.lastThumbRgba.size();
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(total));
+    if (!arr) return nullptr;
+    uint32_t hdr[2] = { gEngine.lastThumbW, gEngine.lastThumbH };
+    env->SetByteArrayRegion(arr, 0, 8, reinterpret_cast<const jbyte*>(hdr));
+    env->SetByteArrayRegion(arr, 8, static_cast<jsize>(gEngine.lastThumbRgba.size()),
+                            reinterpret_cast<const jbyte*>(gEngine.lastThumbRgba.data()));
+    return arr;
 }
 
 JNIEXPORT jboolean JNICALL
