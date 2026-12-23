@@ -383,6 +383,16 @@ class ArcadeNativeRetroService {
     } catch (_) {}
   }
 
+  /// Actualiza en vivo el conteo de jugadores (2–4) cuando entra J3/J4 a una sala activa.
+  Future<void> setRollbackPlayerCount(int playerCount) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setRollbackPlayerCount', {
+        'playerCount': playerCount.clamp(2, 4),
+      });
+    } catch (_) {}
+  }
+
   /// Si `delayFrames < 0` activa el modo adaptativo automático para datos móviles.
   Future<void> setRollbackDelay(int delayFrames) async {
     if (!_isAndroid) return;

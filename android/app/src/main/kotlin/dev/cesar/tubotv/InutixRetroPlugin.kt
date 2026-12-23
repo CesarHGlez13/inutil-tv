@@ -71,6 +71,7 @@ object InutixRetroNative {
     ): Int
 
     external fun nativeStopRollback()
+    external fun nativeSetRollbackPlayerCount(playerCount: Int)
     external fun nativeSetRollbackDelay(delayFrames: Int)
     external fun nativeFeedRollbackPacket(packet: ByteArray)
     external fun nativeDrainOutboundPackets(): ByteArray?
@@ -150,6 +151,8 @@ class InutixRetroPlugin(
     private var swapAB: Boolean = false
     @Volatile
     private var analogDeadzone: Float = 0.16f
+    @Volatile
+    private var rollbackLocalSlot: Int = -1
     private val touchMasks = IntArray(4)
     private val hwKeyMasks = IntArray(4)
     private val hwHatMasks = IntArray(4)
@@ -169,6 +172,7 @@ class InutixRetroPlugin(
     }
 
     private fun slotForDevice(deviceId: Int, isGamepad: Boolean): Int {
+        if (rollbackLocalSlot in 0..3) return rollbackLocalSlot
         if (!isGamepad) return 0
         deviceToSlot[deviceId]?.let { return it }
         val next = deviceToSlot.size.coerceAtMost(3)
@@ -499,6 +503,7 @@ class InutixRetroPlugin(
                 }
                 sessionActive = true
                 captureHardwareInput = true
+                rollbackLocalSlot = -1
                 announcedGamepadConnected = false
                 deviceToSlot.clear()
                 touchMasks.fill(0)
@@ -519,6 +524,7 @@ class InutixRetroPlugin(
             "stopSession" -> {
                 sessionActive = false
                 captureHardwareInput = false
+                rollbackLocalSlot = -1
                 deviceToSlot.clear()
                 touchMasks.fill(0)
                 hwKeyMasks.fill(0)
@@ -690,6 +696,7 @@ class InutixRetroPlugin(
                 val udpLocalPort = call.argument<Int>("udpLocalPort") ?: 0
                 val peerHost = call.argument<String>("peerHost")
                 val peerPort = call.argument<Int>("peerPort") ?: 0
+                rollbackLocalSlot = localSlot.coerceIn(0, 3)
                 val boundPort = if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeStartRollback(
                         localSlot,
@@ -706,7 +713,15 @@ class InutixRetroPlugin(
                 }
                 result.success(boundPort)
             }
+            "setRollbackPlayerCount" -> {
+                val playerCount = call.argument<Int>("playerCount") ?: 2
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetRollbackPlayerCount(playerCount)
+                }
+                result.success(true)
+            }
             "stopRollback" -> {
+                rollbackLocalSlot = -1
                 if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeStopRollback()
                 }

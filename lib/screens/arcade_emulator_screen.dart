@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -67,6 +68,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   WebViewController? _controller;
   ArcadeNativeSessionInfo? _nativeSession;
   bool _rollbackActive = false;
+  int _rollbackPlayerCount = 2;
   /// `-1` = Automático adaptativo (optimiza 1..5f según ping/jitter en datos móviles).
   int _rollbackDelay = -1;
   Timer? _nativeMetricsTimer;
@@ -74,6 +76,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   StreamSubscription<Uint8List>? _rbOutboundSub;
   StreamSubscription<Uint8List>? _rbPacketSub;
   StreamSubscription<({int frame, int delay, Uint8List data})>? _rbStateSub;
+  StreamSubscription<({int frame, int delay, int playerCount})>? _rbSyncSub;
   StreamSubscription<Map<String, dynamic>>? _rbIceSub;
   int _localUdpPort = 0;
   String _lastSentUdpCandidate = '';
@@ -310,7 +313,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         if (!_notifiedGuestReconnecting) {
           _notifiedGuestReconnecting = true;
           if (_isNativeActive) {
-            unawaited(_nativeRetro.notifyPeerSilent(0));
+            for (var s = 0; s < _rollbackPlayerCount; s++) {
+              if (s != c.playerSlot) {
+                unawaited(_nativeRetro.notifyPeerSilent(s));
+              }
+            }
           }
           _showToast('Reconectando a la partida…');
         }
@@ -776,20 +783,28 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _rbPacketSub = null;
     _rbStateSub?.cancel();
     _rbStateSub = null;
+    _rbSyncSub?.cancel();
+    _rbSyncSub = null;
     _rbIceSub?.cancel();
     _rbIceSub = null;
     _localUdpPort = 0;
     _lastSentUdpCandidate = '';
     _lastPeerUdpCandidate = '';
     _rollbackActive = false;
+    _rollbackPlayerCount = 2;
   }
 
   /// Intercambia endpoint UDP público (STUN RFC 5389) + IP LAN a través del canal
   /// `rtc_ice` existente en `api.inutix.com` para NAT hole-punching P2P directo.
   void _scheduleUdpEndpointBroadcast({int? targetSlot}) {
-    if (!_isNativeActive || _localUdpPort <= 0) return;
+    // P2P 1-a-1 directo solo aplica a sesiones de 2 jugadores; en 3-4J se usa Direct UDP Relay (star) o WS.
+    if (!_isNativeActive || _localUdpPort <= 0 || _rollbackPlayerCount > 2) return;
     Future<void> emitOnce() async {
-      if (!mounted || !_isNativeActive || !_rollbackActive || _localUdpPort <= 0) {
+      if (!mounted ||
+          !_isNativeActive ||
+          !_rollbackActive ||
+          _localUdpPort <= 0 ||
+          _rollbackPlayerCount > 2) {
         return;
       }
       final pub = await _nativeRetro.getPublicUdpEndpoint();
@@ -821,7 +836,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   }
 
   void _handleUdpIceCandidate(String candidate) {
-    if (!candidate.startsWith('inutix-udp:') || !_isNativeActive) return;
+    if (!candidate.startsWith('inutix-udp:') ||
+        !_isNativeActive ||
+        _rollbackPlayerCount > 2) {
+      return;
+    }
     final body = candidate.substring('inutix-udp:'.length);
     final parts = body.split('|');
     (String, int) parseEp(String ep) {
@@ -850,9 +869,27 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     if (c == null || !_isNativeActive) return;
     _rbPacketSub?.cancel();
     _rbStateSub?.cancel();
+    _rbSyncSub?.cancel();
     _rbIceSub?.cancel();
+    _rollbackPlayerCount = max(
+      _rollbackPlayerCount,
+      max(c.rollbackPlayerCount, c.playerSlot + 1),
+    ).clamp(2, 4);
     _rbPacketSub = c.rollbackPackets.listen((pkt) {
       unawaited(_nativeRetro.feedRollbackPacket(pkt));
+    });
+    _rbSyncSub = c.rollbackSyncEvents.listen((ev) {
+      final nextCount = max(
+        _rollbackPlayerCount,
+        max(ev.playerCount, c.playerSlot + 1),
+      ).clamp(2, 4);
+      if (nextCount != _rollbackPlayerCount) {
+        _rollbackPlayerCount = nextCount;
+        if (_rollbackActive) {
+          unawaited(_nativeRetro.setRollbackPlayerCount(_rollbackPlayerCount));
+        }
+        if (mounted) setState(() {});
+      }
     });
     _rbIceSub = c.rtcSignals.listen((sig) {
       if (sig['t'] == 'rtc_ice') {
@@ -863,15 +900,20 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       }
     });
     _rbStateSub = c.rollbackStates.listen((snap) async {
-      await _nativeRetro.applyCompressedState(snap.data, snap.frame);
+      final targetCount = max(
+        _rollbackPlayerCount,
+        max(c.rollbackPlayerCount, c.playerSlot + 1),
+      ).clamp(2, 4);
+      _rollbackPlayerCount = targetCount;
       if (!_rollbackActive) {
         final boundPort = await _nativeRetro.startRollback(
           localSlot: c.playerSlot,
-          playerCount: 2,
+          playerCount: targetCount,
           inputDelay: _rollbackDelay < 0 ? -1 : snap.delay,
           maxRollback: _maxRollbackForConsole,
           initialFrame: snap.frame,
         );
+        await _nativeRetro.applyCompressedState(snap.data, snap.frame);
         _localUdpPort = boundPort;
         _rollbackActive = true;
         if (c.hasUdpRelay) {
@@ -882,15 +924,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           ));
         }
         _startRollbackPacketPump();
-        _scheduleUdpEndpointBroadcast();
+        if (targetCount <= 2) {
+          _scheduleUdpEndpointBroadcast();
+        }
         c.reportTransport(ArcadeNetTransport.ggpoRollback);
         if (mounted) {
-          _showToast('¡Conectado a la partida!');
+          _showToast('¡Conectado como Jugador ${c.playerSlot + 1}!');
           setState(() {});
         }
       } else {
+        await _nativeRetro.setRollbackPlayerCount(targetCount);
+        await _nativeRetro.applyCompressedState(snap.data, snap.frame);
         if (mounted) {
-          debugPrint('[ArcadeMP] Resync aplicado en frame=${snap.frame}');
+          debugPrint('[ArcadeMP] Resync aplicado en frame=${snap.frame} (${targetCount}J)');
         }
       }
     });
@@ -900,30 +946,58 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   Future<void> _handleHostRollbackReady(int slot, int udpPort) async {
     if (!_isNativeActive || !mounted) return;
+    final requiredCount = max(
+      _mpHost.requiredRollbackPlayerCount,
+      slot + 1,
+    ).clamp(2, 4);
     if (_rollbackActive) {
-      // Si el invitado reconectó tras cambiar Wi-Fi <-> Datos o volver de segundo plano,
-      // NO reiniciamos el contador de frames del anfitrión: enviamos snapshot en vivo.
-      await _triggerManualResync(silent: true, targetSlot: slot);
-      _lastSentUdpCandidate = '';
-      _scheduleUdpEndpointBroadcast(targetSlot: slot);
+      final countGrew = requiredCount > _rollbackPlayerCount;
+      if (countGrew) {
+        _rollbackPlayerCount = requiredCount;
+        await _nativeRetro.setRollbackPlayerCount(_rollbackPlayerCount);
+      }
+      final metrics = await _nativeRetro.getMetrics();
+      _mpHost.sendRollbackSync(
+        frame: metrics.currentFrame,
+        delay: metrics.inputDelay.clamp(1, 5),
+        playerCount: _rollbackPlayerCount,
+        targetSlot: countGrew ? null : slot,
+      );
+      // Si se unió J3/J4 (creció el número de jugadores), sincronizamos a TODOS
+      // para que J1, J2 y J3 compartan exactamente el mismo frame y puertos Multitap.
+      // Si solo reconectó un jugador existente, enviamos snapshot dirigido.
+      await _triggerManualResync(
+        silent: true,
+        targetSlot: countGrew ? null : slot,
+      );
+      if (_rollbackPlayerCount <= 2) {
+        _lastSentUdpCandidate = '';
+        _scheduleUdpEndpointBroadcast(targetSlot: slot);
+      }
       if (mounted) {
-        _showToast('Jugador ${slot + 1} reconectado');
+        _showToast(
+          countGrew
+              ? 'Jugador ${slot + 1} se unió (${_rollbackPlayerCount}J activos)'
+              : 'Jugador ${slot + 1} reconectado',
+        );
         setState(() {});
       }
       return;
     }
-    final snap = await _nativeRetro.captureCompressedState();
-    if (snap == null || snap.isEmpty) return;
-    final total = _mpHost.totalPlayers.clamp(2, 4);
+    _rollbackPlayerCount = requiredCount;
     final boundPort = await _nativeRetro.startRollback(
       localSlot: 0,
-      playerCount: total,
+      playerCount: requiredCount,
       inputDelay: _rollbackDelay,
       maxRollback: _maxRollbackForConsole,
       initialFrame: 0,
     );
     _localUdpPort = boundPort;
     _rollbackActive = true;
+    final snap = await _nativeRetro.captureCompressedState();
+    if (snap == null || snap.isEmpty) return;
+    final startMetrics = await _nativeRetro.getMetrics();
+    final syncFrame = startMetrics.currentFrame;
     if (_mpHost.hasUdpRelay) {
       unawaited(_nativeRetro.setUdpRelay(
         host: _mpHost.udpRelayHost,
@@ -932,13 +1006,23 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       ));
     }
     _startRollbackPacketPump();
-    _mpHost.sendRollbackState(
-      snap,
-      frame: 0,
-      delay: _rollbackDelay < 0 ? 2 : _rollbackDelay,
+    final initialDelay = _rollbackDelay < 0 ? 2 : _rollbackDelay;
+    _mpHost.sendRollbackSync(
+      frame: syncFrame,
+      delay: initialDelay,
+      playerCount: requiredCount,
       targetSlot: slot,
     );
-    _scheduleUdpEndpointBroadcast(targetSlot: slot);
+    _mpHost.sendRollbackState(
+      snap,
+      frame: syncFrame,
+      delay: initialDelay,
+      playerCount: requiredCount,
+      targetSlot: slot,
+    );
+    if (requiredCount <= 2) {
+      _scheduleUdpEndpointBroadcast(targetSlot: slot);
+    }
     if (mounted) {
       _showToast('Jugador ${slot + 1} se unió a la partida');
       setState(() {});
@@ -958,13 +1042,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     if (_resyncInFlight) return;
     _resyncInFlight = true;
     try {
-      final metrics = await _nativeRetro.getMetrics();
       final snap = await _nativeRetro.captureCompressedState();
+      final metrics = await _nativeRetro.getMetrics();
       if (snap != null && snap.isNotEmpty) {
         _mpHost.sendRollbackState(
           snap,
           frame: metrics.currentFrame,
           delay: metrics.inputDelay.clamp(1, 5),
+          playerCount: _rollbackPlayerCount,
           targetSlot: targetSlot,
         );
         if (!silent && mounted) {

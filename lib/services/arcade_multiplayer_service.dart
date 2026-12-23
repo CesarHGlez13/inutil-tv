@@ -429,6 +429,28 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     return 1 + activeGuests;
   }
 
+  /// Conteo de jugadores que requiere GGPO para cubrir tanto `totalPlayers` como
+  /// el índice de slot activo más alto (ej. si J3 ocupa slot=2 -> mínimo 3).
+  int get requiredRollbackPlayerCount {
+    var highestSlot = 1;
+    if (isOnline) {
+      for (final p in _onlinePlayers.values) {
+        if (!p.isSpectator && p.slot >= 1 && p.slot < 4 && p.slot > highestSlot) {
+          highestSlot = p.slot;
+        }
+      }
+    } else {
+      for (final g in _guests.values) {
+        if (!g.isSpectator && g.slot >= 1 && g.slot < 4 && g.slot > highestSlot) {
+          highestSlot = g.slot;
+        }
+      }
+    }
+    final byTotal = totalPlayers;
+    final needed = (highestSlot + 1) > byTotal ? (highestSlot + 1) : byTotal;
+    return needed.clamp(2, 4);
+  }
+
   int get spectatorCount => isOnline
       ? _onlinePlayers.values.where((p) => p.isSpectator).length
       : _guests.values.where((g) => g.isSpectator).length;
@@ -779,6 +801,7 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
           't': 'welcome',
           'slot': slot,
           'playerNumber': slot + 1,
+          'playerCount': requiredRollbackPlayerCount,
           'gameTitle': _game?.title ?? '',
           'gameId': _game?.id ?? '',
           'archiveId': _game?.archiveId ?? '',
@@ -1392,6 +1415,7 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     Uint8List compressedState, {
     required int frame,
     int delay = 1,
+    int? playerCount,
     int? targetSlot,
   }) {
     if (!_running || compressedState.isEmpty) return;
@@ -1399,7 +1423,52 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
       't': 'rb_state',
       'frame': frame,
       'delay': delay,
+      'playerCount': (playerCount ?? requiredRollbackPlayerCount).clamp(2, 4),
       'd': base64Encode(compressedState),
+    };
+    if (targetSlot != null) map['slot'] = targetSlot;
+    final payload = jsonEncode(map);
+    if (isOnline) {
+      if (_onlineSocket?.readyState == WebSocket.open) {
+        try {
+          _onlineSocket!.add(payload);
+        } catch (_) {}
+      }
+      return;
+    }
+    if (targetSlot != null) {
+      final g = _guests[targetSlot];
+      if (g != null && g.socket.readyState == WebSocket.open) {
+        try {
+          g.socket.add(payload);
+        } catch (_) {}
+      }
+      return;
+    }
+    for (final g in _guests.values) {
+      if (g.isSpectator) continue;
+      if (g.socket.readyState == WebSocket.open) {
+        try {
+          g.socket.add(payload);
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Notifica a los invitados cambios de configuración GGPO en vivo (p. ej. `playerCount` 2 -> 3/4).
+  void sendRollbackSync({
+    required int frame,
+    required int delay,
+    required int playerCount,
+    int? targetSlot,
+  }) {
+    if (!_running) return;
+    final map = <String, dynamic>{
+      't': 'rb_sync',
+      'frame': frame,
+      'delay': delay,
+      'playerCount': playerCount.clamp(2, 4),
+      'mode': 'rollback',
     };
     if (targetSlot != null) map['slot'] = targetSlot;
     final payload = jsonEncode(map);
@@ -1789,6 +1858,8 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       StreamController<Uint8List>.broadcast();
   final StreamController<({int frame, int delay, Uint8List data})> _rbStateCtrl =
       StreamController<({int frame, int delay, Uint8List data})>.broadcast();
+  final StreamController<({int frame, int delay, int playerCount})> _rbSyncCtrl =
+      StreamController<({int frame, int delay, int playerCount})>.broadcast();
   final List<ArcadeChatMessage> _chatLog = [];
 
   bool _connected = false;
@@ -1796,6 +1867,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   bool _isLan = false;
   bool _isSpectator = false;
   int _playerSlot = 1;
+  int _rollbackPlayerCount = 2;
   String _gameTitle = '';
   String _gameId = '';
   String _archiveId = '';
@@ -1835,6 +1907,9 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   Stream<Uint8List> get rollbackPackets => _rbPacketCtrl.stream;
   Stream<({int frame, int delay, Uint8List data})> get rollbackStates =>
       _rbStateCtrl.stream;
+  Stream<({int frame, int delay, int playerCount})> get rollbackSyncEvents =>
+      _rbSyncCtrl.stream;
+  int get rollbackPlayerCount => _rollbackPlayerCount;
 
   bool get isConnected => _connected;
   bool get isReconnecting => _reconnecting;
@@ -2291,6 +2366,16 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
               _reconnectAttempt = 0;
               _playerSlot = (msg['slot'] as num?)?.toInt() ?? 1;
               _isSpectator = msg['spectator'] == true || _playerSlot >= 100;
+              final welcomeCount = (msg['playerCount'] as num?)?.toInt();
+              if (welcomeCount != null && welcomeCount >= 2) {
+                _rollbackPlayerCount = max(_rollbackPlayerCount, welcomeCount.clamp(2, 4));
+              }
+              if (!_isSpectator && _playerSlot >= 0 && _playerSlot < 4) {
+                _rollbackPlayerCount = max(
+                  _rollbackPlayerCount,
+                  (_playerSlot + 1).clamp(2, 4),
+                );
+              }
               _gameTitle = (msg['gameTitle'] ?? '').toString();
               _gameId = (msg['gameId'] ?? '').toString();
               _archiveId = (msg['archiveId'] ?? '').toString();
@@ -2344,6 +2429,10 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
                 } catch (_) {}
               }
             } else if (type == 'rb_state') {
+              final pc = (msg['playerCount'] as num?)?.toInt();
+              if (pc != null && pc >= 2) {
+                _rollbackPlayerCount = max(_rollbackPlayerCount, pc.clamp(2, 4));
+              }
               final d = msg['d'];
               if (d is String && d.isNotEmpty && !_rbStateCtrl.isClosed) {
                 try {
@@ -2354,6 +2443,18 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
                   ));
                 } catch (_) {}
               }
+            } else if (type == 'rb_sync') {
+              final pc = ((msg['playerCount'] as num?)?.toInt() ?? _rollbackPlayerCount)
+                  .clamp(2, 4);
+              _rollbackPlayerCount = max(_rollbackPlayerCount, pc);
+              if (!_rbSyncCtrl.isClosed) {
+                _rbSyncCtrl.add((
+                  frame: (msg['frame'] as num?)?.toInt() ?? 0,
+                  delay: (msg['delay'] as num?)?.toInt() ?? 1,
+                  playerCount: _rollbackPlayerCount,
+                ));
+              }
+              _safeNotify();
             } else if (type == 'rtc_offer' ||
                 type == 'rtc_answer' ||
                 type == 'rtc_ice') {
@@ -2363,6 +2464,12 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
             } else if (type == 'slot_assigned') {
               _playerSlot = (msg['slot'] as num?)?.toInt() ?? _playerSlot;
               _isSpectator = msg['spectator'] == true || _playerSlot >= 100;
+              if (!_isSpectator && _playerSlot >= 0 && _playerSlot < 4) {
+                _rollbackPlayerCount = max(
+                  _rollbackPlayerCount,
+                  (_playerSlot + 1).clamp(2, 4),
+                );
+              }
               _lastSentValues.clear();
               _safeNotify();
             } else if (type == 'chat') {
@@ -2565,6 +2672,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     _removeHandoffListener();
     if (clearSavedParams) {
       _savedCode = '';
+      _rollbackPlayerCount = 2;
     }
     _connected = false;
     _mirrorEnabled = false;
@@ -2598,6 +2706,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     unawaited(_rtcSignalCtrl.close());
     unawaited(_rbPacketCtrl.close());
     unawaited(_rbStateCtrl.close());
+    unawaited(_rbSyncCtrl.close());
     mirrorFrameNotifier.dispose();
     latestChatNotifier.dispose();
     super.dispose();

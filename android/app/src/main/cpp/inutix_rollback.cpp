@@ -90,7 +90,11 @@ void RollbackEngine::start(int localSlot,
     std::lock_guard<std::mutex> lk(mu_);
     active_ = true;
     localSlot_ = std::clamp(localSlot, 0, kMaxPlayers - 1);
-    playerCount_ = std::clamp(playerCount, 2, kMaxPlayers);
+    playerCount_ = std::clamp(std::max(playerCount, localSlot_ + 1), 2, kMaxPlayers);
+    if (playerCount_ > 2) {
+        // P2P 1-a-1 solo aplica a 2J; en 3-4J se usa Direct UDP Relay (star) o WS broadcast.
+        udpDirect_ = false;
+    }
     autoDelay_ = (inputDelay < 0);
     inputDelay_ = autoDelay_ ? 2 : std::clamp(inputDelay, 0, 6);
     maxRollback_ = std::clamp(maxRollback, 2, kStateRingSize - 2);
@@ -123,6 +127,7 @@ void RollbackEngine::start(int localSlot,
         remoteReportedLag_[p] = 0;
         remoteHasLag_[p] = false;
         slotStalled_[p] = false;
+        lastSlotUdpRecvMs_[p] = 0;
     }
     lastRelativeAdvantage_ = 0;
     lastSentLocalMask_ = 0;
@@ -152,6 +157,35 @@ void RollbackEngine::stop() {
     peerStalled_ = false;
     lockTicks_ = 0;
     closeUdpSocket();
+}
+
+void RollbackEngine::setPlayerCount(int playerCount) {
+    std::lock_guard<std::mutex> lk(mu_);
+    int next = std::clamp(std::max(playerCount, localSlot_ + 1), 2, kMaxPlayers);
+    const uint32_t now = nowMs();
+    if (next > playerCount_) {
+        for (int p = playerCount_; p < next; ++p) {
+            if (p == localSlot_) continue;
+            remoteNewestFrame_[p] = currentFrame_ - 1;
+            lastConfirmedMask_[p] = 0;
+            lastRemoteRecvMs_[p] = now;
+            lastRemoteTs_[p] = 0;
+            remoteReportedLag_[p] = 0;
+            remoteHasLag_[p] = false;
+            slotStalled_[p] = false;
+            lastSlotUdpRecvMs_[p] = 0;
+        }
+    }
+    playerCount_ = next;
+    if (playerCount_ > 2 && udpDirect_) {
+        udpDirect_ = false;
+        RB_LOGI("3-4J activo (playerCount=%d): desactivando P2P 1-a-1 a favor de UDP Relay/WS broadcast", playerCount_);
+    }
+}
+
+int RollbackEngine::playerCount() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return playerCount_;
 }
 
 void RollbackEngine::setInputDelay(int frames) {
@@ -394,7 +428,7 @@ void RollbackEngine::pollUdp() {
         if (discoveredPubHost_.empty() && (now - lastStunProbeMs_ > 2500)) {
             needStun = true;
         }
-        if (!udpDirect_ && (now - lastPunchMs_ > 120) &&
+        if (playerCount_ == 2 && !udpDirect_ && (now - lastPunchMs_ > 120) &&
             ((!peerHost_.empty() && peerPort_ > 0) || (!peerLocalHost_.empty() && peerLocalPort_ > 0))) {
             needPunch = true;
             lastPunchMs_ = now;
@@ -403,7 +437,7 @@ void RollbackEngine::pollUdp() {
             lHost = peerLocalHost_;
             lPort = peerLocalPort_;
         }
-        if (!udpDirect_ && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0 &&
+        if ((!udpDirect_ || playerCount_ > 2) && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0 &&
             (!udpRelayActive_ && (now - lastUdpRelayKeepaliveMs_ > 400))) {
             needRelayPing = true;
             lastUdpRelayKeepaliveMs_ = now;
@@ -504,27 +538,32 @@ void RollbackEngine::pollUdp() {
             continue;
         }
 
-        // 2. Paquete GGPO directo del rival -> aprender IP:puerto real y activar UDP Directo!
+        // 2. Paquete GGPO directo del rival -> aprender IP:puerto real y activar UDP Directo
+        //    (exclusivamente en partidas 2J; en 3-4J se mantiene Relay UDP/WS multi-peer).
         if (static_cast<size_t>(n) == sizeof(RollbackPacket) ||
             static_cast<size_t>(n) == sizeof(RollbackPacketV1)) {
             char fromIp[INET_ADDRSTRLEN]{};
             ::inet_ntop(AF_INET, &from.sin_addr, fromIp, sizeof(fromIp));
             int fromPort = ntohs(from.sin_port);
             bool newlyDirect = false;
+            bool allowDirect = false;
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                if (!udpDirect_) newlyDirect = true;
-                udpDirect_ = true;
-                lastUdpRecvMs_ = nowMs();
-                if (fromPort > 0 && fromIp[0] != '\0') {
-                    learnedPeerHost_ = fromIp;
-                    learnedPeerPort_ = fromPort;
+                if (playerCount_ == 2) {
+                    allowDirect = true;
+                    if (!udpDirect_) newlyDirect = true;
+                    udpDirect_ = true;
+                    lastUdpRecvMs_ = nowMs();
+                    if (fromPort > 0 && fromIp[0] != '\0') {
+                        learnedPeerHost_ = fromIp;
+                        learnedPeerPort_ = fromPort;
+                    }
                 }
             }
             if (newlyDirect) {
                 RB_LOGI("P2P UDP DIRECT LOCKED (%s:%d)", fromIp, fromPort);
             }
-            ingestRemotePacket(buf, static_cast<size_t>(n), true, false);
+            ingestRemotePacket(buf, static_cast<size_t>(n), allowDirect, false);
         }
     }
 }
@@ -559,13 +598,24 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
     std::lock_guard<std::mutex> lk(mu_);
     if (!active_) return;
 
-    // Si UDP Directo o Direct UDP Relay ya está activo, descartar paquetes rezagados de TCP/WSS
-    // para que los ecos viejos de ~300 ms no contaminen el RTT real.
-    if (!fromUdp && (udpDirect_ || udpRelayActive_)) {
-        return;
-    }
-
     const uint32_t now = nowMs();
+
+    // En 3-4J validamos UDP por slot: solo descartamos paquetes WS rezagados de un slot
+    // si ESE MISMO slot ya está llegando por UDP (<2.5s), evitando cortar a J3/J4 si
+    // su red bloquea UDP pero J2 sí está en Direct UDP Relay.
+    const int rxSlot = static_cast<int>(pkt.slot);
+    if (fromUdp && rxSlot >= 0 && rxSlot < kMaxPlayers && rxSlot != localSlot_) {
+        lastSlotUdpRecvMs_[rxSlot] = now;
+    }
+    if (!fromUdp) {
+        if (playerCount_ == 2 && (udpDirect_ || udpRelayActive_)) {
+            return;
+        }
+        if (playerCount_ > 2 && rxSlot >= 0 && rxSlot < kMaxPlayers &&
+            lastSlotUdpRecvMs_[rxSlot] != 0 && (now - lastSlotUdpRecvMs_[rxSlot] < 2500)) {
+            return;
+        }
+    }
 
     if (pkt.type == kTypePong) {
         if (now >= pkt.timestampMs) {
@@ -616,7 +666,23 @@ void RollbackEngine::ingestRemotePacket(const uint8_t* data, size_t len,
 
     if (pkt.type != kTypeInput) return;
     int slot = static_cast<int>(pkt.slot);
-    if (slot < 0 || slot >= playerCount_ || slot == localSlot_) return;
+    if (slot < 0 || slot >= kMaxPlayers || slot == localSlot_) return;
+    if (slot >= playerCount_) {
+        // Defensa en profundidad 3-4J: si llega paquete de J3/J4 antes del rb_sync,
+        // expandir automáticamente playerCount_ y desactivar P2P 1-a-1.
+        for (int p = playerCount_; p <= slot; ++p) {
+            if (p == localSlot_) continue;
+            remoteNewestFrame_[p] = currentFrame_ - 1;
+            lastConfirmedMask_[p] = 0;
+            lastRemoteRecvMs_[p] = now;
+            lastRemoteTs_[p] = 0;
+            remoteReportedLag_[p] = 0;
+            remoteHasLag_[p] = false;
+            slotStalled_[p] = false;
+        }
+        playerCount_ = slot + 1;
+        if (playerCount_ > 2) udpDirect_ = false;
+    }
 
     const bool wasStalled = slotStalled_[slot];
     slotStalled_[slot] = false;
@@ -835,14 +901,16 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
             }
             return false;
         };
-        if (!learnedPeerHost_.empty() && learnedPeerPort_ > 0) {
-            sentUdp = trySendUdp(learnedPeerHost_, learnedPeerPort_);
-        } else {
-            if (trySendUdp(peerHost_, peerPort_)) sentUdp = true;
-            if (trySendUdp(peerLocalHost_, peerLocalPort_)) sentUdp = true;
+        if (playerCount_ == 2) {
+            if (!learnedPeerHost_.empty() && learnedPeerPort_ > 0) {
+                sentUdp = trySendUdp(learnedPeerHost_, learnedPeerPort_);
+            } else {
+                if (trySendUdp(peerHost_, peerPort_)) sentUdp = true;
+                if (trySendUdp(peerLocalHost_, peerLocalPort_)) sentUdp = true;
+            }
         }
-        // Nivel 2: Direct UDP Relay del servidor (60B, 0 Cloudflare / 0 TCP HOL) cuando no hay P2P directo
-        if (!udpDirect_ && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0) {
+        // Nivel 2: Direct UDP Relay del servidor (60B, 0 Cloudflare / 0 TCP HOL) — soporta 2-4J en estrella
+        if ((!udpDirect_ || playerCount_ > 2) && !udpRelayIp_.empty() && udpRelayPort_ > 0 && udpRelayToken_ != 0) {
             uint8_t wrap[8 + sizeof(RollbackPacket)]{};
             wrap[0] = 'I'; wrap[1] = 'X'; wrap[2] = 'U'; wrap[3] = 1;
             std::memcpy(wrap + 4, &udpRelayToken_, 4);
@@ -858,7 +926,8 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
         }
     }
 
-    // Nivel 1 (P2P UDP) o Nivel 2 (Direct UDP Relay) activos -> CERO tráfico TCP WebSocket!
+    // Nivel 1 (P2P UDP 2J) o Nivel 2 (Direct UDP Relay) activos -> CERO tráfico TCP WebSocket!
+    // En 3-4J solo omitimos WebSocket si TODOS los rivales activos están respondiendo por UDP Relay.
     uint32_t now = nowMs();
     if (udpDirect_ && (now - lastUdpRecvMs_ > 2500)) {
         udpDirect_ = false;
@@ -866,8 +935,20 @@ void RollbackEngine::sendInputPacketLocked(int32_t newestFrame,
     if (udpRelayActive_ && (now - lastUdpRelayRecvMs_ > 2500)) {
         udpRelayActive_ = false;
     }
-    const bool anyUdpActive = (sentUdp && udpDirect_) || (sentRelayUdp && udpRelayActive_);
-    if (!anyUdpActive) {
+    bool allRemoteOnUdp = false;
+    if (playerCount_ == 2) {
+        allRemoteOnUdp = (sentUdp && udpDirect_) || (sentRelayUdp && udpRelayActive_);
+    } else if (sentRelayUdp && udpRelayActive_) {
+        allRemoteOnUdp = true;
+        for (int p = 0; p < playerCount_; ++p) {
+            if (p == localSlot_ || slotStalled_[p]) continue;
+            if (lastSlotUdpRecvMs_[p] == 0 || (now - lastSlotUdpRecvMs_[p] > 2500)) {
+                allRemoteOnUdp = false;
+                break;
+            }
+        }
+    }
+    if (!allRemoteOnUdp) {
         const uint16_t curMask = pkt.inputs[0];
         const bool inputChanged = (curMask != lastSentLocalMask_);
         const bool throttleTcp = (pingMs_ >= 90) && !inputChanged &&

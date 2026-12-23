@@ -92,6 +92,9 @@ public:
                int maxRollback,
                int32_t initialFrame = 0);
     void stop();
+    /// Actualiza dinámicamente el número de jugadores (2–4) cuando entra J3/J4 en vivo.
+    void setPlayerCount(int playerCount);
+    int playerCount() const;
     /// Si `frames < 0` reactiva el modo automático adaptativo para datos móviles.
     void setInputDelay(int frames);
     /// Marca que el rival se desconectó/reconectando para liberar bloqueo de frames al instante.
@@ -230,6 +233,8 @@ private:
     bool udpRelayActive_ = false;
     uint32_t lastUdpRelayRecvMs_ = 0;
     uint32_t lastUdpRelayKeepaliveMs_ = 0;
+    // Seguimiento UDP por slot para no descartar paquetes WS de J3/J4 si solo J2 usa UDP
+    uint32_t lastSlotUdpRecvMs_[kMaxPlayers] = {0, 0, 0, 0};
 };
 
 } // namespace inutix

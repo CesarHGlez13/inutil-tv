@@ -126,6 +126,7 @@ struct EngineState {
     std::atomic<int> measuredFps{60};
 
     std::atomic<bool> pendingReset{false};
+    std::atomic<int> pendingControllerPortPlayers{0};
     std::mutex stateOpMu;
     std::vector<uint8_t> pendingLoadState;
     bool hasPendingLoadState = false;
@@ -526,6 +527,24 @@ void loadSramFromDisk() {
     if (f) f.read(static_cast<char*>(ptr), static_cast<std::streamsize>(sz));
 }
 
+void applyControllerPortsForPlayers(int playerCount) {
+    if (!gEngine.gameLoaded || !gEngine.core.set_controller_port_device) return;
+    const bool isSnes = gEngine.coreName.find("Snes9x") != std::string::npos ||
+                        gEngine.coreName.find("SNES") != std::string::npos;
+    if (isSnes) {
+        // SNES: puerto 1 = RETRO_DEVICE_MULTITAP (257 = (1<<8)|JOYPAD) para 3-4J (Bomberman, NBA Jam, Secret of Mana)
+        constexpr unsigned kSnesMultitap = (1u << 8) | RETRO_DEVICE_JOYPAD;
+        gEngine.core.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+        gEngine.core.set_controller_port_device(1, playerCount >= 3 ? kSnesMultitap : RETRO_DEVICE_JOYPAD);
+        gEngine.core.set_controller_port_device(2, RETRO_DEVICE_JOYPAD);
+        gEngine.core.set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
+    } else {
+        for (unsigned p = 0; p < 4; ++p) {
+            gEngine.core.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+        }
+    }
+}
+
 void emulationLoop() {
     using namespace std::chrono;
 
@@ -640,6 +659,13 @@ void emulationLoop() {
 
         if (gEngine.pendingReset.exchange(false)) {
             if (gEngine.core.reset) gEngine.core.reset();
+        }
+        {
+            int pendingPorts = gEngine.pendingControllerPortPlayers.exchange(
+                0, std::memory_order_acq_rel);
+            if (pendingPorts > 0) {
+                applyControllerPortsForPlayers(pendingPorts);
+            }
         }
         {
             std::vector<uint8_t> toLoad;
@@ -916,6 +942,10 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["pcsx_rearmed_neon_interlace_enable"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_dithering"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_frameskip_type"] = "disabled";
+    // Multitap PS1 en modo auto: activa 3-4 jugadores en juegos compatibles (CTR, Crash Bash, Bomberman) sin romper 1P/2P
+    gEngine.coreVars["pcsx_rearmed_multitap"] = "auto";
+    gEngine.coreVars["pcsx_rearmed_multitap1"] = "auto";
+    gEngine.coreVars["pcsx_rearmed_multitap2"] = "disabled";
     // PSP (PPSSPP — 2x HD 960x544 con auto-frameskip seguro)
     gEngine.coreVars["ppsspp_cpu_core"] = "jit";
     gEngine.coreVars["ppsspp_internal_resolution"] = "960x544";
@@ -993,6 +1023,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.muted.store(false);
     gEngine.fastForward.store(false);
     gEngine.pointerPressed.store(false);
+    gEngine.pendingControllerPortPlayers.store(0, std::memory_order_relaxed);
     for (int i = 0; i < 4; ++i) {
         gEngine.inputMasks[i].store(0);
         gEngine.analogLX[i].store(0);
@@ -1298,7 +1329,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStartRollback(
     std::string peerHost = hostC ? hostC : "";
     if (hostC) env->ReleaseStringUTFChars(peerHostJ, hostC);
 
-    gEngine.rollback.start(localSlot, playerCount, inputDelay, maxRollback, initialFrame);
+    int effectiveCount = std::clamp(std::max<int>(playerCount, localSlot + 1), 2, 4);
+    gEngine.pendingControllerPortPlayers.store(effectiveCount, std::memory_order_release);
+    gEngine.rollback.start(localSlot, effectiveCount, inputDelay, maxRollback, initialFrame);
     if (!peerHost.empty() && peerPort > 0) {
         gEngine.rollback.bindUdpSocket(udpLocalPort, peerHost, peerPort);
     } else if (udpLocalPort >= 0) {
@@ -1308,8 +1341,17 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStartRollback(
 }
 
 JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetRollbackPlayerCount(
+    JNIEnv*, jobject, jint playerCount) {
+    int clamped = std::clamp<int>(playerCount, 2, 4);
+    gEngine.pendingControllerPortPlayers.store(clamped, std::memory_order_release);
+    gEngine.rollback.setPlayerCount(clamped);
+}
+
+JNIEXPORT void JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeStopRollback(JNIEnv*, jobject) {
     gEngine.rollback.stop();
+    gEngine.pendingControllerPortPlayers.store(2, std::memory_order_release);
 }
 
 JNIEXPORT void JNICALL
