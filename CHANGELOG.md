@@ -1,5 +1,12 @@
 # Changelog — Inutix TV
 
+## 3.3.93 — 2026-12-23
+- **Inutix Arcade con nuevo diseño nativo y catálogo profesional:** tarjetas con arte real por consola y por saga integradas al tema de la app, filtros combinables por consola (Multijugador, Español, Favoritos y Género), Hub dedicado por sistema, gráficos 2× HD en PlayStation 1 y PSP, y 5 ranuras de guardado con miniatura real de tu partida.
+- **Editor libre de controles táctiles botón por botón:** acomoda cada botón individualmente en pantalla sin cajas rígidas, con cruceta continua, posiciones independientes en vertical y horizontal, y compatibilidad total en Maquinitas (Neo Geo y Capcom) sin cierres inesperados.
+- **Multijugador Arcade en línea más rápido:** nueva conexión directa de baja latencia para partidas fluidas a 60 FPS en Wi-Fi y datos móviles.
+- **Reproducción optimizada en datos móviles y Audio Espacial:** pre-selección de servidores válidos antes de reproducir, arranque directo sin cambios innecesarios de servidor al usar Audio Espacial o Modo Noche, saltos estables al adelantar minutos largos y mayor disponibilidad en estrenos de Películas, Series y Anime.
+- **TV en Vivo más confiable:** apertura directa sin pantalla negra en señales como Multimedios y Canal 6, con recuperación automática de transmisión.
+
 ## 3.3.92 — 2026-12-21
 - **Inutix Arcade renovado con 11 consolas y +22,000 juegos:** ahora incluye PSP, Maquinitas (Neo Geo y Capcom) y Nintendo DS junto a PS1, N64, SNES, GBA, NES, Sega Genesis y Game Boy, con carátulas HD y juego 100% sin internet.
 - **Más de 1,300 juegos en Español con filtro dedicado:** nueva pestaña Español y etiqueta ESP en el catálogo de Arcade; ahora los juegos multi-idioma y clásicos destacados inician automáticamente en español.

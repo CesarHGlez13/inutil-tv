@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.92';
+  static const String appVersion = '3.3.93';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,11 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Inutix Arcade con nuevo diseño nativo y catálogo profesional: tarjetas con arte real por consola y por saga, filtros combinables (Multijugador, Español, Favoritos y Género), Hub dedicado por sistema, gráficos 2× HD en PlayStation 1 y PSP, y 5 ranuras de guardado con miniatura real de tu partida',
+    'Editor libre de controles táctiles botón por botón: acomoda cada botón de forma individual en pantalla sin cajas rígidas, con cruceta continua, perfiles independientes en vertical y horizontal, y compatibilidad total en Maquinitas (Neo Geo y Capcom) sin cierres inesperados',
+    'Multijugador Arcade en línea de ultra baja latencia (~35 ms) para partidas fluidas a 60 FPS en Wi-Fi y datos móviles',
+    'Reproducción optimizada en datos móviles y Audio Espacial: pre-selección de servidores válidos antes de reproducir, arranque directo sin cambios innecesarios de servidor, saltos estables al adelantar minutos largos y mayor disponibilidad en estrenos de Películas, Series y Anime',
+    'TV en Vivo más confiable: apertura directa sin pantalla negra en señales como Multimedios y Canal 6, con recuperación automática de transmisión',
     'Inutix Arcade renovado con 11 consolas y +22,000 juegos: ahora incluye PSP, Maquinitas (Neo Geo y Capcom) y Nintendo DS junto a PS1, N64, SNES, GBA, NES, Sega Genesis y Game Boy, con carátulas HD y juego 100% sin internet',
     'Más de 1,300 juegos en Español con filtro dedicado: nueva pestaña Español y etiqueta ESP en Arcade; ahora los juegos multi-idioma y clásicos destacados inician automáticamente en español',
     'Personalización total de controles y pantalla: mueve los botones libremente donde quieras en pantalla, elige diseños rápidos (Estándar, Compacto, Dedos grandes o Modo Zurdo), ajusta tamaño, opacidad, zona muerta, vibración, botón TURBO de disparo rápido, combo A+B, relación de pantalla y 3 ranuras de guardado',
