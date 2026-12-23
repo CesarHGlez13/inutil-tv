@@ -494,6 +494,13 @@ class StreamValidator {
       return false;
     }
 
+    // BMP-wrapped TS segments (ej. StreamWish /stream/... sobre ibyteimg.com
+    // con 58 B de cabecera BMP 'BM' antes del 0x47): exigimos sincronización
+    // MPEG-TS real (0x47 cada 188B) para rechazar BMPs huecos o de error.
+    if (bytes[0] == 0x42 && bytes[1] == 0x4D) {
+      return findMpegTsSyncOffset(bytes) >= 0;
+    }
+
     // Segmentos HLS cifrados con AES-128 tienen alta entropía binaria (>= 188B)
     if (bytes.length >= 188) {
       var nonAscii = 0;

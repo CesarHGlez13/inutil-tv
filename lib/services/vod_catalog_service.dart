@@ -2852,20 +2852,47 @@ class VodCatalogService {
       }
     }
 
-    final pfHits = await _pelisflix.search(item.title);
-    final match = _pickBestMatch(pfHits, item.title, isSeries: false);
-    if (match != null && match.slug.isNotEmpty && match.slug != directSlug) {
+    final pfHits =
+        await _pelisflix.search(item.title, includeDuplicateSlugs: true);
+    final triedSlugs = <String>{if (directSlug.isNotEmpty) directSlug};
+    final targetNorm = StreamValidator.normalizeTitle(item.title);
+
+    // Ordenamos los resultados: primero mejor coincidencia, conservando TODOS
+    // los slugs alternos del mismo título (ej. avengers-doomsday-3 cuando
+    // avengers-doomsday devuelve 0 servidores).
+    final candidates = <VodItem>[];
+    final best = _pickBestMatch(pfHits, item.title, isSeries: false);
+    if (best != null) candidates.add(best);
+    for (final h in pfHits) {
+      if (h.isSeries || h.slug.isEmpty) continue;
+      if (candidates.any((c) => c.slug == h.slug)) continue;
+      final hNorm = StreamValidator.normalizeTitle(h.title);
+      if (hNorm == targetNorm ||
+          (targetNorm.length >= 4 &&
+              (hNorm.contains(targetNorm) || targetNorm.contains(hNorm)))) {
+        candidates.add(h);
+      }
+    }
+
+    for (final cand in candidates.take(4)) {
+      if (!triedSlugs.add(cand.slug)) continue;
       final searchSources = await _pelisflix.resolveAllStreamSources(
-        match.slug,
+        cand.slug,
         onStatus: onStatus,
         preferredAudioLang: desiredLang,
       );
       if (searchSources.isNotEmpty) {
-        return _mergePrioritizedSources(
+        directSources = _mergePrioritizedSources(
           searchSources,
           directSources,
           desiredLang: desiredLang,
         );
+        if (AudioLanguagePriority.hasDesiredLanguage(
+          directSources,
+          desiredLang: desiredLang,
+        )) {
+          return directSources;
+        }
       }
     }
     return directSources;

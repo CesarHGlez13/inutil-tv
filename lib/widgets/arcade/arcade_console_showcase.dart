@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/arcade_catalog_service.dart';
+import '../../services/artwork_cache_service.dart';
 import '../../theme/app_colors.dart';
+import '../fast_artwork.dart';
 import '../tv_focusable.dart';
 
-/// Carrusel visual de consolas de Inutix Arcade (PSP, Maquinitas, PS1, SNES,
-/// N64, Nintendo DS, GBA, Genesis, NES, GBC) con estética de consola moderna.
+/// Carrusel visual de consolas de Inutix Arcade alineado 100% a la paleta
+/// editorial sobria de Inutix TV (superficies Carbon/Tema + imagen real de fondo
+/// por consola, igual que las categorías de Películas en Buscar — cero colores neón).
 class ArcadeConsoleShowcase extends StatelessWidget {
   final String selectedConsoleId;
   final ValueChanged<String> onSelectConsole;
@@ -41,26 +44,77 @@ class ArcadeConsoleShowcase extends StatelessWidget {
   static String? _badgeFor(String id) {
     switch (id) {
       case 'psp':
-        return '3D HD';
+        return '2× HD';
+      case 'ps1':
+        return '2× HD';
       case 'arcade':
         return '2–4J';
       case 'nds':
         return 'Táctil';
-      case 'ps1':
       case 'n64':
-        return '3D';
+        return '4J';
       default:
         return null;
     }
   }
 
+  /// Nombres Libretro verificados (HTTP 200 en Named_Boxarts y Named_Snaps)
+  /// por consola para garantizar arte real en todas las tarjetas y Hubs.
+  static const Map<String, (String repo, String name)> _verifiedConsoleArt = {
+    'psp': ('Sony_-_PlayStation_Portable', 'God of War - Chains of Olympus (USA)'),
+    'arcade': ('FBNeo_-_Arcade_Games', 'Metal Slug - Super Vehicle-001'),
+    'ps1': ('Sony_-_PlayStation', 'Crash Bandicoot 2 - Cortex Strikes Back (USA)'),
+    'snes': ('Nintendo_-_Super_Nintendo_Entertainment_System', 'Super Mario World (USA)'),
+    'n64': ('Nintendo_-_Nintendo_64', 'Super Mario 64 (USA)'),
+    'nds': ('Nintendo_-_Nintendo_DS', 'Pokemon - Platinum Version (USA)'),
+    'gba': ('Nintendo_-_Game_Boy_Advance', 'Pokemon - Emerald Version (USA, Europe)'),
+    'nes': ('Nintendo_-_Nintendo_Entertainment_System', 'Super Mario Bros. 3 (USA)'),
+    'md': ('Sega_-_Mega_Drive_-_Genesis', 'Sonic The Hedgehog 2 (World)'),
+    'gbc': ('Nintendo_-_Game_Boy_Color', 'Pokemon - Gold Version (USA, Europe) (SGB Enhanced) (GB Compatible)'),
+    'gb': ('Nintendo_-_Game_Boy', 'Super Mario Land (World)'),
+  };
+
+  /// Devuelve el arte emblemático (`Named_Boxarts`) de cada consola
+  /// para usarlo como fondo editorial (estilo categorías de Películas).
+  static String? artworkUrlForConsole(String consoleId) {
+    final curated = _verifiedConsoleArt[consoleId];
+    if (curated != null) {
+      return 'https://raw.githubusercontent.com/libretro-thumbnails/'
+          '${curated.$1}/master/Named_Boxarts/${Uri.encodeComponent(curated.$2)}.png';
+    }
+    for (final g in ArcadeCatalogService.featuredClassics) {
+      if (g.consoleId == consoleId && g.boxartUrl.isNotEmpty) {
+        return g.boxartUrl;
+      }
+    }
+    return null;
+  }
+
+  /// Devuelve la captura panorámica (`Named_Snaps`) emblemática para el Hub de consola.
+  static String? backdropUrlForConsole(String consoleId) {
+    final curated = _verifiedConsoleArt[consoleId];
+    if (curated != null) {
+      return 'https://raw.githubusercontent.com/libretro-thumbnails/'
+          '${curated.$1}/master/Named_Snaps/${Uri.encodeComponent(curated.$2)}.png';
+    }
+    for (final g in ArcadeCatalogService.featuredClassics) {
+      if (g.consoleId == consoleId && g.backdropUrl.isNotEmpty) {
+        return g.backdropUrl;
+      }
+    }
+    return artworkUrlForConsole(consoleId);
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
     final heading = AppColors.contentHeadingFor(context);
     final sub = AppColors.contentSubtitleFor(context);
     final cardBg = AppColors.cardSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
+    final radius = AppColors.cardRadiusFor(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -82,15 +136,16 @@ class ArcadeConsoleShowcase extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
-                  color: AppColors.accentFor(context).withValues(alpha: 0.16),
+                  color: cardBg,
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: border, width: 0.8),
                 ),
                 child: Text(
                   '${ArcadeCatalogService.consoles.length} sistemas',
                   style: TextStyle(
-                    color: AppColors.accentFor(context),
+                    color: sub,
                     fontSize: 11,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -106,120 +161,168 @@ class ArcadeConsoleShowcase extends StatelessWidget {
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, index) {
               final c = ArcadeCatalogService.consoles[index];
-              final color = Color(c.accentHex);
               final selected = selectedConsoleId == c.id;
               final badge = _badgeFor(c.id);
+              final artUrl = artworkUrlForConsole(c.id);
 
               return TvFocusable(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(radius),
                 onTap: () {
                   HapticFeedback.selectionClick();
                   onSelectConsole(c.id);
                 },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  width: 132,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: selected
-                          ? [
-                              color.withValues(alpha: isDark ? 0.42 : 0.28),
-                              color.withValues(alpha: isDark ? 0.16 : 0.10),
-                            ]
-                          : [
-                              color.withValues(alpha: isDark ? 0.16 : 0.08),
-                              cardBg,
-                            ],
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(radius),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    width: 152,
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(radius),
+                      border: Border.all(
+                        color: selected ? accent : border,
+                        width: selected ? 1.5 : 0.9,
+                      ),
                     ),
-                    border: Border.all(
-                      color: selected
-                          ? color
-                          : (isDark
-                              ? color.withValues(alpha: 0.28)
-                              : border),
-                      width: selected ? 1.6 : 1.0,
-                    ),
-                    boxShadow: selected
-                        ? [
-                            BoxShadow(
-                              color: color.withValues(alpha: 0.25),
-                              blurRadius: 14,
-                              offset: const Offset(0, 4),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: color.withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Icon(
-                              _iconFor(c.id),
-                              size: 17,
-                              color: isDark ? Colors.white : color,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (badge != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: color.withValues(alpha: 0.22),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                badge,
-                                style: TextStyle(
-                                  color: isDark ? Colors.white : color,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w800,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        // Carátula real inclinada a la derecha (1:1 con categorías de Buscar Películas)
+                        if (artUrl != null && artUrl.isNotEmpty)
+                          Positioned(
+                            right: -10,
+                            top: -6,
+                            bottom: -6,
+                            width: 86,
+                            child: Transform.rotate(
+                              angle: 0.14,
+                              child: Opacity(
+                                opacity: isDark ? 0.56 : 0.45,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: FastArtwork(
+                                    url: artUrl,
+                                    tier: ArtworkTier.thumbnail,
+                                    cacheWidth: 220,
+                                    fit: BoxFit.cover,
+                                    errorWidget: const SizedBox.shrink(),
+                                  ),
                                 ),
                               ),
                             ),
-                        ],
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            c.shortName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: heading,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.2,
+                          )
+                        else
+                          Positioned(
+                            right: -6,
+                            bottom: -8,
+                            child: Transform.rotate(
+                              angle: -0.14,
+                              child: Icon(
+                                _iconFor(c.id),
+                                size: 54,
+                                color: heading.withValues(alpha: 0.10),
+                              ),
                             ),
                           ),
-                          Text(
-                            c.yearRange,
-                            maxLines: 1,
-                            style: TextStyle(
-                              color: sub,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
+                        // Degradado lateral del color de superficie del tema para máxima legibilidad
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  cardBg.withValues(alpha: 0.96),
+                                  cardBg.withValues(alpha: 0.72),
+                                  Colors.transparent,
+                                ],
+                                stops: const [0.0, 0.56, 1.0],
+                              ),
                             ),
                           ),
-                        ],
-                      ),
-                    ],
+                        ),
+                        // Contenido editorial limpio
+                        Padding(
+                          padding: const EdgeInsets.all(11),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: selected
+                                          ? accent
+                                          : heading.withValues(alpha: 0.10),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Icon(
+                                      _iconFor(c.id),
+                                      size: 15,
+                                      color: selected ? onAccent : heading,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  if (badge != null)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black
+                                            .withValues(alpha: isDark ? 0.62 : 0.72),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.14),
+                                          width: 0.6,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        badge,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    c.shortName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: heading,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: -0.2,
+                                    ),
+                                  ),
+                                  Text(
+                                    c.yearRange,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      color: sub,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               );

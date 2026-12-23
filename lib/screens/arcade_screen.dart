@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
+import '../services/artwork_cache_service.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
@@ -13,6 +14,7 @@ import '../theme/inutil_icons.dart';
 import '../widgets/arcade/arcade_console_showcase.dart';
 import '../widgets/arcade_detail_modal.dart';
 import '../widgets/arcade_poster_card.dart';
+import '../widgets/fast_artwork.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_emulator_screen.dart';
 import 'arcade_multiplayer_controller_screen.dart';
@@ -946,7 +948,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         _editorialChip(
                           context,
                           label: c.shortName,
-                          accentOverride: Color(c.accentHex),
                           selected: _selectedConsole == c.id,
                           onTap: () => _selectConsole(c.id),
                         ),
@@ -1541,8 +1542,8 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 }
 
-/// Hub Editorial por Consola (estilo Daijisho / SteamOS / Game Pass):
-/// muestra identidad visual, motor nativo HD, métricas reales y accesos directos.
+/// Hub Editorial por Consola con fondo real de imagen de la plataforma y
+/// paleta 100% sobria nativa de Inutix TV (cero bloques de color neón de IA).
 class _ConsoleHubBanner extends StatelessWidget {
   final ArcadeConsole console;
   final int totalGames;
@@ -1567,182 +1568,227 @@ class _ConsoleHubBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final color = Color(console.accentHex);
-    final heading = AppColors.contentHeadingFor(context);
-    final sub = AppColors.contentSubtitleFor(context);
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
+    final cardSurface = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
     final supportsMp =
         ArcadeCatalogService.consoleSupportsMultiplayer(console.id);
+    final bgUrl = ArcadeConsoleShowcase.backdropUrlForConsole(console.id);
+    final baseShade = isDark ? const Color(0xFF0E1016) : const Color(0xFF141720);
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            color.withValues(alpha: isDark ? 0.28 : 0.16),
-            AppColors.cardSurfaceFor(context),
-          ],
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        decoration: BoxDecoration(
+          color: baseShade,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: border, width: 0.9),
         ),
-        border: Border.all(
-          color: color.withValues(alpha: isDark ? 0.42 : 0.28),
-          width: 1.0,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  console.shortName.toUpperCase(),
-                  style: TextStyle(
-                    color: color.computeLuminance() > 0.55
-                        ? Colors.black
-                        : Colors.white,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.6,
+        child: Stack(
+          children: [
+            // Imagen de fondo real de la consola (estilo categorías de Cine / Hero)
+            if (bgUrl != null && bgUrl.isNotEmpty)
+              Positioned.fill(
+                child: Opacity(
+                  opacity: 0.42,
+                  child: FastArtwork(
+                    url: bgUrl,
+                    tier: ArtworkTier.backdrop,
+                    cacheWidth: 720,
+                    fit: BoxFit.cover,
+                    errorWidget: const SizedBox.shrink(),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+            // Velo editorial oscuro (68–92%) para contraste impecable sin ruido de color
+            Positioned.fill(
+              child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  ArcadeCatalogService.consoleCoreName(console.id),
-                  style: TextStyle(
-                    color: heading,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      baseShade.withValues(alpha: 0.94),
+                      baseShade.withValues(alpha: 0.78),
+                      baseShade.withValues(alpha: 0.42),
+                    ],
+                    stops: const [0.0, 0.58, 1.0],
                   ),
                 ),
               ),
-              const Spacer(),
-              Text(
-                console.yearRange,
-                style: TextStyle(
-                  color: sub,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            console.fullName,
-            style: TextStyle(
-              color: heading,
-              fontSize: 19,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.4,
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            loading
-                ? 'Cargando biblioteca completa…'
-                : '$totalGames juegos${supportsMp ? ' · $mpCount multijugador' : ' · Portátil 1J'}${espCount > 0 ? ' · $espCount en español' : ''}${dlCount > 0 ? ' · $dlCount offline' : ''}',
-            style: TextStyle(
-              color: sub,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          if (onTapMultiplayer != null || onTapSpanish != null) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                if (onTapMultiplayer != null)
-                  GestureDetector(
-                    onTap: onTapMultiplayer,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.22),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: color.withValues(alpha: 0.5)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.groups_rounded, size: 14, color: heading),
-                          const SizedBox(width: 5),
-                          Text(
-                            'Ver Multijugador ($mpCount)',
-                            style: TextStyle(
-                              color: heading,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                            ),
+            Padding(
+              padding: const EdgeInsets.all(15),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          console.shortName.toUpperCase(),
+                          style: TextStyle(
+                            color: onAccent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.6,
                           ),
-                        ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            width: 0.6,
+                          ),
+                        ),
+                        child: Text(
+                          ArcadeCatalogService.consoleCoreName(console.id),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        console.yearRange,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.72),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 9),
+                  Text(
+                    console.fullName,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.4,
                     ),
                   ),
-                if (onTapSpanish != null)
-                  GestureDetector(
-                    onTap: onTapSpanish,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0x28059669),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0x66059669)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.translate_rounded,
-                            size: 13.5,
-                            color: Color(0xFF6EE7B7),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'En Español ($espCount)',
-                            style: const TextStyle(
-                              color: Color(0xFF6EE7B7),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
+                  const SizedBox(height: 4),
+                  Text(
+                    loading
+                        ? 'Cargando biblioteca completa…'
+                        : '$totalGames juegos${supportsMp ? ' · $mpCount multijugador' : ' · Portátil 1J'}${espCount > 0 ? ' · $espCount en español' : ''}${dlCount > 0 ? ' · $dlCount offline' : ''}',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.78),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-              ],
+                  if (onTapMultiplayer != null || onTapSpanish != null) ...[
+                    const SizedBox(height: 11),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (onTapMultiplayer != null)
+                          GestureDetector(
+                            onTap: onTapMultiplayer,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: accent,
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.groups_rounded,
+                                    size: 14,
+                                    color: onAccent,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'Multijugador ($mpCount)',
+                                    style: TextStyle(
+                                      color: onAccent,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (onTapSpanish != null)
+                          GestureDetector(
+                            onTap: onTapSpanish,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cardSurface.withValues(alpha: 0.78),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.translate_rounded,
+                                    size: 13.5,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'En Español ($espCount)',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
-/// Riel horizontal de Sagas Icónicas (Mario, Pokémon, KOF, Metal Slug, DBZ…).
+/// Riel horizontal de Sagas Icónicas con carátula real inclinada a la derecha
+/// y superficie sobria del tema de la app (idéntico a Categorías en Buscar).
 class _ArcadeSagasRail extends StatelessWidget {
   final String? selectedSaga;
   final ValueChanged<String> onSelectSaga;
@@ -1752,10 +1798,24 @@ class _ArcadeSagasRail extends StatelessWidget {
     required this.onSelectSaga,
   });
 
+  static String? _artworkForSaga(String sagaId) {
+    for (final g in ArcadeCatalogService.featuredClassics) {
+      if (ArcadeCatalogService.inferSagaId(g.title) == sagaId &&
+          g.boxartUrl.isNotEmpty) {
+        return g.boxartUrl;
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final accent = AppColors.accentFor(context);
     final heading = AppColors.contentHeadingFor(context);
+    final cardSurface = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final radius = AppColors.cardRadiusFor(context);
 
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 10),
@@ -1775,44 +1835,94 @@ class _ArcadeSagasRail extends StatelessWidget {
             ),
           ),
           SizedBox(
-            height: 46,
+            height: 62,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(
                 horizontal: appPagePaddingHorizontal,
               ),
               itemCount: ArcadeCatalogService.sagas.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              separatorBuilder: (_, __) => const SizedBox(width: 9),
               itemBuilder: (context, idx) {
                 final s = ArcadeCatalogService.sagas[idx];
-                final c = Color(s.colorHex);
                 final active = selectedSaga == s.id;
+                final artUrl = _artworkForSaga(s.id);
                 return TvFocusable(
-                  borderRadius: BorderRadius.circular(13),
+                  borderRadius: BorderRadius.circular(radius),
                   onTap: () => onSelectSaga(s.id),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(13),
-                      gradient: LinearGradient(
-                        colors: [
-                          c.withValues(alpha: active ? 0.85 : (isDark ? 0.28 : 0.16)),
-                          c.withValues(alpha: active ? 0.55 : (isDark ? 0.12 : 0.08)),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(radius),
+                    child: Container(
+                      width: 148,
+                      decoration: BoxDecoration(
+                        color: cardSurface,
+                        borderRadius: BorderRadius.circular(radius),
+                        border: Border.all(
+                          color: active ? accent : border,
+                          width: active ? 1.4 : 0.85,
+                        ),
+                      ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (artUrl != null && artUrl.isNotEmpty)
+                            Positioned(
+                              right: -8,
+                              top: -4,
+                              bottom: -4,
+                              width: 72,
+                              child: Transform.rotate(
+                                angle: 0.14,
+                                child: Opacity(
+                                  opacity: isDark ? 0.58 : 0.48,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: FastArtwork(
+                                      url: artUrl,
+                                      tier: ArtworkTier.thumbnail,
+                                      cacheWidth: 180,
+                                      fit: BoxFit.cover,
+                                      errorWidget: const SizedBox.shrink(),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Positioned.fill(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.centerLeft,
+                                  end: Alignment.centerRight,
+                                  colors: [
+                                    cardSurface.withValues(alpha: 0.96),
+                                    cardSurface.withValues(alpha: 0.70),
+                                    Colors.transparent,
+                                  ],
+                                  stops: const [0.0, 0.56, 1.0],
+                                ),
+                              ),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Padding(
+                              padding: const EdgeInsets.only(left: 12, right: 44),
+                              child: Text(
+                                s.label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: active ? accent : heading,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.15,
+                                  letterSpacing: -0.1,
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
-                      ),
-                      border: Border.all(
-                        color: c.withValues(alpha: active ? 0.95 : 0.42),
-                        width: active ? 1.4 : 0.9,
-                      ),
-                    ),
-                    child: Text(
-                      s.label,
-                      style: TextStyle(
-                        color: active ? Colors.white : heading,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.1,
                       ),
                     ),
                   ),

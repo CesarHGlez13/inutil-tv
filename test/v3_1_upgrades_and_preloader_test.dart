@@ -259,7 +259,7 @@ void main() {
   });
 
   group('SeriesKao AES-256-CBC + StreamWish Ranking + Health Scoring', () {
-    test('CuevanaPoseidonService ranks /stream/ master.m3u8 ahead of premilkyway 502 URLs', () {
+    test('CuevanaPoseidonService ranks pure MPEG-TS premilkyway/hls2 ahead of /stream/ BMP-wrapped URLs', () {
       const sampleUnpacked = '''
         var links = {
           "hls2": "https://abc.premilkyway.com/hls2/01/01341/xyz/master.m3u8?t=1",
@@ -271,8 +271,8 @@ void main() {
         'cdnwish.com',
       );
       expect(ranked.length, 2);
-      expect(ranked.first, 'https://cdnwish.com/stream/token123/master.m3u8');
-      expect(ranked.last, contains('premilkyway.com'));
+      expect(ranked.first, contains('premilkyway.com'));
+      expect(ranked.last, 'https://cdnwish.com/stream/token123/master.m3u8');
     });
 
     test('SeriesKaoService decrypts Embed69 AES-256-CBC dataLink cleanly in pure Dart', () {

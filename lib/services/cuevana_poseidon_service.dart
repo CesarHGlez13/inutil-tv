@@ -571,8 +571,9 @@ class CuevanaPoseidonService {
       RemoteProvidersConfig.instance.streamWishMirrors;
 
   /// Extrae todos los `.m3u8` (y respaldos `master.txt` / `/stream/...`) del JS
-  /// desempaquetado y los ordena priorizando rutas `/stream/.../master.m3u8`
-  /// (200 OK) por encima de CDNs `premilkyway.com/hls2` (que suelen dar 502).
+  /// desempaquetado y los ordena priorizando playlists MPEG-TS puros
+  /// (`premilkyway.com/hls2` y `platformoverview.site/hls3` / `master.txt`)
+  /// y dejando `/stream/.../master.m3u8` (segmentos `image/bmp` 58B) como último respaldo.
   @visibleForTesting
   static List<String> rankExtractedM3u8Urls(String hay, String host) {
     final matches = RegExp(
@@ -596,17 +597,43 @@ class CuevanaPoseidonService {
 
     int score(String u) {
       final l = u.toLowerCase();
-      if (l.contains('/stream/') && l.contains('.m3u8'))
-        return 0; // Más confiable
-      if (l.contains('premilkyway.com/hls2')) return 4; // Suele dar 502
-      if (l.contains('master.m3u8')) return 1;
-      if (l.contains('.m3u8')) return 2;
-      if (l.contains('master.txt')) return 3; // Respaldo HLS3/HLS4 válido
-      return 5;
+      // 1. Playlists MPEG-TS puros (video/MP2T H.264+AAC sin cabecera BMP)
+      if (l.contains('premilkyway.com/hls2') ||
+          (l.contains('/hls2/') && l.contains('.m3u8'))) {
+        return 0;
+      }
+      if (l.contains('platformoverview.site') ||
+          l.contains('/hls3/') ||
+          (l.contains('master.txt') && l.contains('/hls'))) {
+        return 1;
+      }
+      // 2. Otros playlists HLS directos que NO sean /stream/ (disfrazados image/bmp)
+      if (l.contains('master.m3u8') && !l.contains('/stream/')) return 2;
+      if (l.contains('.m3u8') && !l.contains('/stream/')) return 3;
+      if (l.contains('master.txt') && !l.contains('/stream/')) return 4;
+      // 3. Último respaldo: /stream/.../master.m3u8 (ibyteimg.com con cabecera image/bmp)
+      if (l.contains('/stream/') && l.contains('.m3u8')) return 5;
+      return 6;
     }
 
     urls.sort((a, b) => score(a).compareTo(score(b)));
     return urls;
+  }
+
+  /// Detecta si un espejo de StreamWish redirigió al nuevo reproductor SPA
+  /// `vsembed.com/<shortId>` (sin bloque `eval(function(p,a,c,k,e,d))`),
+  /// para abortar rápido y saltar de inmediato a VidHide/Vidara/DoodStream.
+  @visibleForTesting
+  static bool isVsEmbedRedirect(Uri? finalUri, String body) {
+    final host = finalUri?.host.toLowerCase() ?? '';
+    if (host.contains('vsembed.')) return true;
+    final lower = body.toLowerCase();
+    if (lower.contains('vsembed.com')) return true;
+    if (lower.contains('/assets/index-') &&
+        !lower.contains('eval(function(p,a,c,k,e,d')) {
+      return true;
+    }
+    return false;
   }
 
   /// Extrae candidatos HLS ordenados desde StreamWish usando carrera de primer ganador.
@@ -616,12 +643,18 @@ class CuevanaPoseidonService {
   }) async {
     try {
       final uri = Uri.parse(embedUrl);
+      if (uri.host.toLowerCase().contains('vsembed.')) {
+        debugPrint('[CuevanaPoseidon] StreamWish fast-fail: vsembed directo');
+        return const [];
+      }
       final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
       if (segs.isEmpty) return const [];
       final code = segs.last;
 
       const batchSize = 3;
+      var hitVsEmbed = false;
       for (var i = 0; i < _streamWishMirrors.length; i += batchSize) {
+        if (hitVsEmbed) break;
         final batch = _streamWishMirrors.skip(i).take(batchSize).toList();
         final winner = await raceFirstNonNull<List<StreamSource>>(
           batch.map((host) async {
@@ -635,6 +668,14 @@ class CuevanaPoseidonService {
                 },
               ).timeout(const Duration(seconds: 10));
               if (res.statusCode != 200) return null;
+
+              if (isVsEmbedRedirect(res.request?.url, res.body)) {
+                hitVsEmbed = true;
+                debugPrint(
+                  '[CuevanaPoseidon] StreamWish ($host) redirigió a vsembed.com -> fast-fail',
+                );
+                return null;
+              }
 
               final effectiveHost = res.request?.url.host.isNotEmpty == true
                   ? res.request!.url.host
@@ -665,6 +706,7 @@ class CuevanaPoseidonService {
         );
 
         if (winner != null && winner.isNotEmpty) return winner;
+        if (hitVsEmbed) break;
       }
     } catch (e) {
       debugPrint('[CuevanaPoseidon] StreamWish err: $e');

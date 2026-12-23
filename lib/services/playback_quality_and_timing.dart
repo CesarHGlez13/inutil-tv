@@ -147,9 +147,16 @@ class PlaybackQualityAndTiming {
 
     final networkTimeout = isCellular ? '7' : (isVod ? '20' : '15');
 
-    final streamLavfO = isCellular
-        ? 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3,multiple_requests=1,timeout=7000000'
-        : 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5,multiple_requests=1';
+    // Live TV (`!isVod`): NUNCA usar `multiple_requests=1` porque entra en
+    // deadlock (>10s) con los 302 DAI y tokens one-time (`ot/ote`) de
+    // `mdstrm.com` (Multimedios / Canal 6 / ADN 40) y `ottera.tv`.
+    final streamLavfO = !isVod
+        ? (isCellular
+            ? 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,http_persistent=0,timeout=7000000'
+            : 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,http_persistent=0')
+        : (isCellular
+            ? 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3,multiple_requests=1,timeout=7000000'
+            : 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5,multiple_requests=1');
 
     return <String, String>{
       'cache': 'yes',

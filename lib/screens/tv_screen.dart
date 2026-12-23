@@ -128,6 +128,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   String _channelTimingSrc = '';
   bool _channelTimingLogged = false;
   final Set<String> _repairedChannelIds = {};
+  final Set<String> _tokenRefreshRetried = {};
+  bool _hadVideoOnCurrentSource = false;
   bool _repairingChannel = false;
   final FocusNode _tvFullscreenFocus = FocusNode();
   final FocusNode _tvFullscreenBtnFocus = FocusNode();
@@ -715,8 +717,17 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   void _markCurrentChannelAlive() {
     final ch = _currentChannel;
     if (ch == null || ch.sources.isEmpty) return;
+    _hadVideoOnCurrentSource = true;
     final idx = _sourceIndex.clamp(0, ch.sources.length - 1);
     DeadStreamRegistry.instance.recordAlive(ch.sources[idx].url);
+  }
+
+  bool _isDynamicTokenLiveUrl(String url) {
+    final l = url.toLowerCase();
+    return l.contains('mdstrm.com') ||
+        l.contains('ottera.tv') ||
+        l.contains('ot=') ||
+        l.contains('ote=');
   }
 
   void _handleChannelStreamFailure() {
@@ -726,7 +737,20 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     if (ch == null || ch.sources.isEmpty) return;
 
     final failedIdx = _sourceIndex.clamp(0, ch.sources.length - 1);
-    DeadStreamRegistry.instance.recordDead(ch.sources[failedIdx].url);
+    final failedUrl = ch.sources[failedIdx].url;
+    final retryKey = '${ch.id}#$failedIdx';
+
+    // Si la señal ya había reproducido video (o usa tokens one-time `ot/ote`
+    // como `mdstrm.com` / `ottera.tv`), reabrimos la URL maestra original del
+    // canal una vez para regenerar el token en vez de quedar en la sub-URL expirada.
+    if ((_hadVideoOnCurrentSource || _isDynamicTokenLiveUrl(failedUrl)) &&
+        _tokenRefreshRetried.add(retryKey)) {
+      _showTvFsToast('Renovando señal en vivo...');
+      _switchChannel(ch, sourceIndex: failedIdx, preserveTokenRetry: true);
+      return;
+    }
+
+    DeadStreamRegistry.instance.recordDead(failedUrl);
 
     if (_sourceIndex + 1 < ch.sources.length) {
       _showTvFsToast('Probando señal alterna...');
@@ -806,8 +830,16 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _applyLiveMpvProfile();
   }
 
-  void _switchChannel(Channel ch, {int sourceIndex = 0}) {
+  void _switchChannel(
+    Channel ch, {
+    int sourceIndex = 0,
+    bool preserveTokenRetry = false,
+  }) {
     if (ch.sources.isEmpty) return;
+    if (!preserveTokenRetry) {
+      _tokenRefreshRetried.removeWhere((k) => k.startsWith('${ch.id}#'));
+    }
+    _hadVideoOnCurrentSource = false;
     final verdict = LicenseGuard.check(ProtectedFeature.liveTvChannel);
     if (!verdict.allowed) {
       unawaited(_player?.stop());
@@ -850,8 +882,8 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     );
 
     final tuneTimeout = NetworkConfigService.instance.isCellular
-        ? const Duration(seconds: 7)
-        : const Duration(seconds: 9);
+        ? const Duration(seconds: 8)
+        : const Duration(seconds: 12);
     _tuneWatchdogTimer = Timer(tuneTimeout, () {
       if (!mounted || _hasVideo || _isInFullscreenRoute) return;
       if (_currentChannel?.id == ch.id && _sourceIndex == idx) {
@@ -894,7 +926,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
             ),
             play: true,
           )
-          .timeout(const Duration(seconds: 8))
+          .timeout(tuneTimeout)
           .catchError((Object e) {
         if (e is TimeoutException && _usingZeroCopyTv) {
           PlayerScreen.markTvZeroCopyPoisoned();

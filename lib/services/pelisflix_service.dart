@@ -78,24 +78,40 @@ class PelisflixService {
     return _parseCatalogPage(url, isSeries: true);
   }
 
-  /// Búsqueda server-side con filtrado de relevancia (evita resultados sin relación)
-  Future<List<VodItem>> search(String query) async {
+  /// Búsqueda server-side con filtrado de relevancia (evita resultados sin relación).
+  /// Cuando [includeDuplicateSlugs] es `true`, conserva slugs duplicados del mismo
+  /// título (ej. `avengers-doomsday` y `avengers-doomsday-3`) para rescate de fuentes.
+  Future<List<VodItem>> search(
+    String query, {
+    bool includeDuplicateSlugs = false,
+  }) async {
     final clean = query.trim();
     if (clean.isEmpty) return [];
 
     final q = Uri.encodeComponent(clean);
-    var items = await _parseCatalogPage('$baseUrl/?s=$q', isSeries: false);
+    var items = await _parseCatalogPage(
+      '$baseUrl/?s=$q',
+      isSeries: false,
+      keepDuplicateTitles: includeDuplicateSlugs,
+    );
 
     if (items.isEmpty && clean.contains(' ')) {
       final plusQuery = clean.replaceAll(RegExp(r'\s+'), '+');
-      items =
-          await _parseCatalogPage('$baseUrl/?s=$plusQuery', isSeries: false);
+      items = await _parseCatalogPage(
+        '$baseUrl/?s=$plusQuery',
+        isSeries: false,
+        keepDuplicateTitles: includeDuplicateSlugs,
+      );
     }
 
     if (items.isEmpty) {
       for (final mirror in mirrors) {
         if (mirror == baseUrl) continue;
-        items = await _parseCatalogPage('$mirror/?s=$q', isSeries: false);
+        items = await _parseCatalogPage(
+          '$mirror/?s=$q',
+          isSeries: false,
+          keepDuplicateTitles: includeDuplicateSlugs,
+        );
         if (items.isNotEmpty) break;
       }
     }
@@ -121,21 +137,29 @@ class PelisflixService {
   Future<List<VodItem>> _parseCatalogPage(
     String url, {
     required bool isSeries,
+    bool keepDuplicateTitles = false,
   }) async {
     try {
       final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
           .timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];
-      return parseItemsFromHtml(res.body, defaultIsSeries: isSeries);
+      return parseItemsFromHtml(
+        res.body,
+        defaultIsSeries: isSeries,
+        keepDuplicateTitles: keepDuplicateTitles,
+      );
     } catch (e) {
       debugPrint('[PelisflixService] Error cargando $url: $e');
       return [];
     }
   }
 
-  List<VodItem> parseItemsFromHtml(String html,
-      {bool defaultIsSeries = false}) {
+  List<VodItem> parseItemsFromHtml(
+    String html, {
+    bool defaultIsSeries = false,
+    bool keepDuplicateTitles = false,
+  }) {
     final items = <VodItem>[];
     final seenSlugs = <String>{};
     final seenTitles = <String>{};
@@ -173,7 +197,11 @@ class PelisflixService {
       if (poster.isEmpty || poster.contains('404x.jpg')) continue;
 
       final normTitle = StreamValidator.normalizeTitle(title);
-      if (normTitle.isNotEmpty && !seenTitles.add(normTitle)) continue;
+      if (!keepDuplicateTitles &&
+          normTitle.isNotEmpty &&
+          !seenTitles.add(normTitle)) {
+        continue;
+      }
 
       final yearMatch = RegExp(r'''class=["\']Year["\']>([^<]*)<''')
               .firstMatch(b) ??
@@ -215,7 +243,11 @@ class PelisflixService {
 
       final title = m.group(4)?.trim() ?? slug;
       final normTitle = StreamValidator.normalizeTitle(title);
-      if (normTitle.isNotEmpty && !seenTitles.add(normTitle)) continue;
+      if (!keepDuplicateTitles &&
+          normTitle.isNotEmpty &&
+          !seenTitles.add(normTitle)) {
+        continue;
+      }
       seenSlugs.add(slug);
 
       items.add(VodItem(
@@ -553,6 +585,22 @@ class PelisflixService {
         }
       }
 
+      // Si el slug primario no devolvió ningún servidor (ej. entrada duplicada
+      // vacía `/pelicula/avengers-doomsday/` mientras `/pelicula/avengers-doomsday-3/`
+      // sí tiene 4 servidores), probamos automáticamente variantes `-3` y `-2`.
+      if (isSlug && decodedPlayers.isEmpty) {
+        for (final altSlug in candidateFallbackSlugs(slugOrUrl)) {
+          final altUrl = '$baseUrl/pelicula/$altSlug/';
+          final tried = await _playersFor(altUrl);
+          if (tried.players.isNotEmpty) {
+            pageUrl = altUrl;
+            responded = tried.responded;
+            decodedPlayers = tried.players;
+            break;
+          }
+        }
+      }
+
       // El Referer de reproducción para VOE/directos es la página que dio la lista.
       playbackHeaders = {
         'Referer': pageUrl,
@@ -802,6 +850,38 @@ class PelisflixService {
     return null;
   }
 
+  /// Genera variantes de slug alternos (`-3`, `-2`, o raíz sin sufijo) cuando
+  /// PelisFlix tiene entradas duplicadas donde la primera viene con 0 servidores.
+  @visibleForTesting
+  static List<String> candidateFallbackSlugs(String slug) {
+    final clean = slug.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    if (clean.isEmpty) return const [];
+    final base = clean.replaceFirst(RegExp(r'-\d+$'), '');
+    final out = <String>[];
+    for (final c in ['$base-3', '$base-2', base]) {
+      if (c.isNotEmpty && c != clean && !out.contains(c)) out.add(c);
+    }
+    return out;
+  }
+
+  /// Detecta temprano páginas de CAPTCHA / verificación humana en VOE.sx
+  /// ("Confirme que es humano para iniciar el vídeo", Turnstile, reCAPTCHA, etc.)
+  /// para descartar de inmediato sin desperdiciar segundos en reintentos.
+  @visibleForTesting
+  static bool isVoeCaptchaHtml(String html) {
+    if (html.isEmpty) return false;
+    final lower = html.toLowerCase();
+    return lower.contains('confirme que es humano') ||
+        lower.contains('verify you are human') ||
+        lower.contains('confirm you are human') ||
+        lower.contains('are you human') ||
+        lower.contains('complete the captcha') ||
+        lower.contains('cf-turnstile') ||
+        lower.contains('g-recaptcha') ||
+        lower.contains('h-captcha') ||
+        lower.contains('just a moment...');
+  }
+
   /// Descifra el HLS directo de VOE.sx (reutilizable por SeriesKao / JKAnime).
   Future<String?> decryptVoe(String voeUrl, {required String referer}) =>
       _decryptVoe(voeUrl, referer: referer);
@@ -811,6 +891,10 @@ class PelisflixService {
     final client = SharedHttpPool.scrapers.ioClient;
     try {
       var html = await _getVia(client, voeUrl, referer);
+      if (isVoeCaptchaHtml(html)) {
+        debugPrint('[PelisflixService] VOE bloqueado por CAPTCHA (fast-fail): $voeUrl');
+        return null;
+      }
 
       final jsonRe = RegExp(
         r'<script\s+type="application/json">(.*?)</script>',
@@ -829,6 +913,10 @@ class PelisflixService {
         final hop = voeHopUrl(html);
         if (hop == null) return null;
         html = await _getVia(client, hop, referer);
+        if (isVoeCaptchaHtml(html)) {
+          debugPrint('[PelisflixService] VOE hop bloqueado por CAPTCHA (fast-fail): $hop');
+          return null;
+        }
         jsonMatch = jsonRe.firstMatch(html);
         if (jsonMatch == null) return null;
       }

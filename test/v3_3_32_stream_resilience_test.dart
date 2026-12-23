@@ -65,9 +65,9 @@ void main() {
           CuevanaPoseidonService.rankExtractedM3u8Urls(js, 'callistanise.com');
 
       expect(ranked, hasLength(3));
-      expect(ranked[0], 'https://callistanise.com/stream/abc/master.m3u8');
+      expect(ranked[0], 'https://cdn.premilkyway.com/hls2/01/abc/master.m3u8?t=1');
       expect(ranked[1], 'https://mirror.store/hls3/01/abc/master.txt');
-      expect(ranked[2], 'https://cdn.premilkyway.com/hls2/01/abc/master.m3u8?t=1');
+      expect(ranked[2], 'https://callistanise.com/stream/abc/master.m3u8');
       expect(ranked.any((u) => u.contains('readme.txt')), isFalse);
     });
 
