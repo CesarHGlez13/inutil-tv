@@ -794,6 +794,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                           ],
                         ),
                       ),
+                      const SizedBox(width: 10),
                       Tooltip(
                         message: 'Multijugador · Unirse a partida',
                         child: TvFocusable(
@@ -822,44 +823,48 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       ),
                       if (_service.downloadedGames.isNotEmpty) ...[
                         const SizedBox(width: 8),
-                        TvFocusable(
-                          borderRadius: BorderRadius.circular(18),
-                          onTap: () => setState(() {
-                            _onlyDownloaded = !_onlyDownloaded;
-                            _visibleLimit = 60;
-                          }),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _onlyDownloaded ? accent : cardSurface,
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: _onlyDownloaded ? accent : border,
-                                width: 0.8,
+                        Tooltip(
+                          message:
+                              'Descargados (${_service.downloadedGames.length} · ${_formatStorage(_service.totalDownloadedBytes)})',
+                          child: TvFocusable(
+                            borderRadius: BorderRadius.circular(18),
+                            onTap: () => setState(() {
+                              _onlyDownloaded = !_onlyDownloaded;
+                              _visibleLimit = 60;
+                            }),
+                            child: Container(
+                              height: 34,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
                               ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.download_done_rounded,
-                                  size: 14,
-                                  color: _onlyDownloaded ? onAccent : accent,
+                              decoration: BoxDecoration(
+                                color: _onlyDownloaded ? accent : cardSurface,
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: _onlyDownloaded ? accent : border,
+                                  width: 0.8,
                                 ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  '${_service.downloadedGames.length} · ${_formatStorage(_service.totalDownloadedBytes)}',
-                                  style: TextStyle(
-                                    color:
-                                        _onlyDownloaded ? onAccent : heading,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.download_done_rounded,
+                                    size: 15,
+                                    color: _onlyDownloaded ? onAccent : accent,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    '${_service.downloadedGames.length}',
+                                    style: TextStyle(
+                                      color:
+                                          _onlyDownloaded ? onAccent : heading,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
