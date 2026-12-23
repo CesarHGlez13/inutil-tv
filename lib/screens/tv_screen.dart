@@ -260,6 +260,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
 
     _playerSubs.add(player.stream.error.listen((e) {
       if (!mounted || _isInFullscreenRoute) return;
+      if (PlayerScreen.isBenignPlaybackError(e)) return;
       _handleChannelStreamFailure();
     }));
 

@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tubotv/models/models.dart';
+import 'package:tubotv/screens/player_screen.dart';
 import 'package:tubotv/services/cuevana_poseidon_service.dart';
 import 'package:tubotv/services/network_config_service.dart';
 import 'package:tubotv/services/pelisflix_service.dart';
 import 'package:tubotv/services/playback_quality_and_timing.dart';
+import 'package:tubotv/services/spatial_audio_service.dart';
 import 'package:tubotv/services/stream_validator.dart';
 import 'package:tubotv/services/vod_playback_warmup_service.dart';
 
@@ -313,6 +315,39 @@ void main() {
       expect(bundle.bytesCached, 0);
       expect(bundle.sources.length, 1);
       expect(bundle.sources.first.url, 'https://ok.example/master.m3u8');
+    });
+
+    test('Audio Espacial / Modo Noche jamás emiten filtros no compilados ni disparan failover', () {
+      final af = SpatialAudioService.buildMpvAudioFilter(
+        audioNormalize: true,
+        spatialAudio: true,
+        hardwareSpatialActive: false,
+      );
+      expect(af, isNot(contains('extrastereo')));
+      expect(af, isNot(contains('dynaudnorm')));
+      expect(af, contains('equalizer='));
+
+      expect(
+        PlayerScreen.isBenignPlaybackError('Audio filter initialized failed!'),
+        isTrue,
+      );
+      expect(
+        PlayerScreen.isBenignPlaybackError(
+          "AVFilterGraph: No such filter: 'extrastereo'",
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerScreen.isBenignPlaybackError("Creating filter 'lavfi' failed."),
+        isTrue,
+      );
+      // Errores fatales reales siguen disparando failover
+      expect(
+        PlayerScreen.isBenignPlaybackError(
+          'Failed to open https://cdn.example/video.m3u8',
+        ),
+        isFalse,
+      );
     });
   });
 }

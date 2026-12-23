@@ -111,26 +111,33 @@ class SpatialAudioService extends ChangeNotifier {
   }
 
   /// Construye la cadena `af` de `libmpv` combinando de forma segura
-  /// **Audio Espacial** y **Modo Noche (`dynaudnorm`)** sin distorsión:
+  /// **Audio Espacial** y **Modo Noche** usando únicamente filtros compilados
+  /// en el `libmpv.so` de Android (`ff_af_equalizer`, nunca `extrastereo` ni
+  /// `dynaudnorm` que no vienen compilados en `media_kit` y causan
+  /// `Audio filter initialized failed!`):
   /// - Cuando Android `Spatializer` está activo en hardware, preserva la salida
   ///   multicanal limpia (`audio-channels=auto-safe`) para que el DSP nativo
   ///   espacialice sin doble procesamiento.
   /// - Cuando no hay Spatializer de hardware activo pero el usuario encendió
-  ///   Audio Espacial, aplica un ensanchamiento estéreo sutil y limpio
-  ///   (`extrastereo=m=1.18`) compatible con `dynaudnorm`.
+  ///   Audio Espacial, aplica un perfil de presencia espacial con `equalizer`.
+  /// - Cuando Modo Noche está activo, atenúa subgraves explosivos y realza
+  ///   diálogos con `equalizer`.
   static String buildMpvAudioFilter({
     required bool audioNormalize,
     required bool spatialAudio,
     required bool hardwareSpatialActive,
   }) {
-    final filters = <String>[];
+    final stages = <String>[];
     if (spatialAudio && !hardwareSpatialActive) {
-      filters.add('lavfi=[extrastereo=m=1.18]');
+      stages.add('equalizer=f=90:t=q:w=1.2:g=2');
+      stages.add('equalizer=f=8500:t=q:w=1.5:g=2.5');
     }
     if (audioNormalize) {
-      filters.add('lavfi=[dynaudnorm=f=150:g=15:p=0.9]');
+      stages.add('equalizer=f=60:t=q:w=1.0:g=-4');
+      stages.add('equalizer=f=2400:t=q:w=1.2:g=3');
     }
-    return filters.join(',');
+    if (stages.isEmpty) return '';
+    return 'lavfi=[${stages.join(',')}]';
   }
 
   /// Propiedad `audio-channels` recomendada para `libmpv`.

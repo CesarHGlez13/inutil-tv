@@ -208,7 +208,7 @@ void main() {
         contains('Dolby Atmos'),
       );
 
-      // Hardware Spatializer activo -> preserva multicanal limpio (auto-safe) sin extrastereo.
+      // Hardware Spatializer activo -> preserva multicanal limpio (auto-safe) y solo aplica EQ de Modo Noche.
       final hwProps = PlaybackQualityAndTiming.buildMpvProps(
         isCellular: false,
         isTv: false,
@@ -219,9 +219,11 @@ void main() {
         hardwareSpatialActive: true,
       );
       expect(hwProps['audio-channels'], 'auto-safe');
-      expect(hwProps['af'], 'lavfi=[dynaudnorm=f=150:g=15:p=0.9]');
+      expect(hwProps['af'], contains('equalizer=f=2400'));
+      expect(hwProps['af'], isNot(contains('extrastereo')));
+      expect(hwProps['af'], isNot(contains('dynaudnorm')));
 
-      // Sin hardware Spatializer activo -> aplica extrastereo sutil + dynaudnorm si Modo Noche está activo.
+      // Sin hardware Spatializer activo -> aplica EQ espacial + Modo Noche (solo filtros compilados en libmpv.so).
       final swProps = PlaybackQualityAndTiming.buildMpvProps(
         isCellular: false,
         isTv: false,
@@ -232,8 +234,10 @@ void main() {
         hardwareSpatialActive: false,
       );
       expect(swProps['audio-channels'], 'stereo');
-      expect(swProps['af'], contains('extrastereo=m=1.18'));
-      expect(swProps['af'], contains('dynaudnorm'));
+      expect(swProps['af'], contains('equalizer=f=8500'));
+      expect(swProps['af'], contains('equalizer=f=2400'));
+      expect(swProps['af'], isNot(contains('extrastereo')));
+      expect(swProps['af'], isNot(contains('dynaudnorm')));
     });
 
     test('AppSettingsService persiste spatialAudio correctamente', () async {

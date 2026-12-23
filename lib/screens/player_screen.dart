@@ -156,7 +156,13 @@ class PlayerScreen extends StatefulWidget {
         l.contains('property not found') ||
         l.contains('option not found') ||
         l.contains('unknown property') ||
-        l.contains('unsupported option');
+        l.contains('unsupported option') ||
+        l.contains('audio filter') ||
+        l.contains('avfiltergraph') ||
+        l.contains('no such filter') ||
+        l.contains('creating filter') ||
+        l.contains('filter graph') ||
+        l.contains('lavfi');
   }
 
   /// Convierte cualquier etiqueta interna de fuente en un nombre limpio para el
