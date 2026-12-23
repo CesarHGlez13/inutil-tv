@@ -321,8 +321,9 @@ extension _PlayerAudioSubLogic on _PlayerScreenState {
       headersOf: _PlayerScreenState._probeHeadersOf,
       rankOf: _audioRankOf,
       timeout: NetworkConfigService.instance.isCellular
-          ? const Duration(milliseconds: 3500)
+          ? const Duration(milliseconds: 4500)
           : const Duration(milliseconds: 2800),
+      dropInvalidIfValidExists: true,
     );
     if (!mounted || !identical(before, _activePlayables)) return;
     _activePlayables = ordered;

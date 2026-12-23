@@ -260,7 +260,7 @@ void main() {
       );
       expect(cellularVod['demuxer-max-bytes'], '12MiB');
       expect(cellularVod['demuxer-readahead-secs'], '14');
-      expect(cellularVod['network-timeout'], '7');
+      expect(cellularVod['network-timeout'], '15');
       expect(wifiVod['demuxer-max-bytes'], '64MiB');
       expect(wifiVod['network-timeout'], '20');
     });

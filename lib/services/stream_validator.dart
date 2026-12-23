@@ -1042,6 +1042,11 @@ class ServerRace {
   /// Reordena [items] (ya ordenados por idioma) poniendo primero el servidor
   /// más rápido DENTRO del grupo de idioma preferido (mismo `rankOf` que el
   /// primero). Nunca mezcla doblajes: el resto de idiomas queda detrás intacto.
+  ///
+  /// Cuando [dropInvalidIfValidExists] es `true` y al menos un candidato del
+  /// grupo preferido fue confirmado válido, descarta los candidatos cuya sonda
+  /// ya devolvió `StreamValidationStatus.invalid` (404/403/HTML/DMCA) para que
+  /// el reproductor arranque directo sobre servidores válidos sin probar rotos.
   static Future<List<T>> reorderTopGroup<T>(
     List<T> items, {
     required String Function(T) urlOf,
@@ -1050,6 +1055,7 @@ class ServerRace {
     String Function(T)? serverOf,
     int maxCandidates = 4,
     Duration timeout = const Duration(milliseconds: 2800),
+    bool dropInvalidIfValidExists = false,
   }) async {
     if (items.length < 2) return List<T>.of(items);
     final topRank = rankOf(items.first);
@@ -1071,7 +1077,22 @@ class ServerRace {
       maxCandidates: maxCandidates,
       timeout: timeout,
     );
-    return [for (final i in order) group[i], ...rest];
+    var orderedGroup = [for (final i in order) group[i]];
+    if (dropInvalidIfValidExists) {
+      final hasValid = orderedGroup.any((g) {
+        final c = cached(urlOf(g));
+        return c != null && c.probe.isValid;
+      });
+      if (hasValid) {
+        orderedGroup = orderedGroup.where((g) {
+          final c = cached(urlOf(g));
+          return c == null ||
+              c.probe.isValid ||
+              c.probe.status == StreamValidationStatus.timeout;
+        }).toList();
+      }
+    }
+    return [...orderedGroup, ...rest];
   }
 
   @visibleForTesting

@@ -145,17 +145,19 @@ class PlaybackQualityAndTiming {
         ? (isVod ? '14' : '6')
         : (isTv ? (isVod ? '45' : '10') : (isVod ? '60' : '12'));
 
-    final networkTimeout = isCellular ? '7' : (isVod ? '20' : '15');
+    final networkTimeout = isCellular ? (isVod ? '15' : '7') : (isVod ? '20' : '15');
 
     // Live TV (`!isVod`): NUNCA usar `multiple_requests=1` porque entra en
     // deadlock (>10s) con los 302 DAI y tokens one-time (`ot/ote`) de
     // `mdstrm.com` (Multimedios / Canal 6 / ADN 40) y `ottera.tv`.
+    // VOD celular (`isVod && isCellular`): `timeout=15000000` (15s) evita matar
+    // servidores válidos durante picos de latencia 4G/5G CGNAT.
     final streamLavfO = !isVod
         ? (isCellular
             ? 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,http_persistent=0,timeout=7000000'
             : 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,http_persistent=0')
         : (isCellular
-            ? 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3,multiple_requests=1,timeout=7000000'
+            ? 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3,multiple_requests=1,timeout=15000000'
             : 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5,multiple_requests=1');
 
     return <String, String>{
@@ -203,6 +205,68 @@ class PlaybackQualityAndTiming {
         hardwareSpatialActive: hardwareSpatialActive,
       ),
     };
+  }
+
+  /// Segundos de espera inicial del guardián anti-pantalla-negra antes de
+  /// considerar atascado el arranque. En datos móviles VOD se concede más
+  /// margen (16s con respaldo / 24s sin respaldo) para tolerar DNS+TLS+CGNAT
+  /// y descarga del primer segmento sin matar un servidor válido.
+  static int startupWaitSeconds({
+    required bool isCellular,
+    required bool isVod,
+    required bool hasBackup,
+  }) {
+    if (!isVod) {
+      return isCellular ? 10 : 12;
+    }
+    if (isCellular) {
+      return hasBackup ? 16 : 24;
+    }
+    return hasBackup ? 11 : 18;
+  }
+
+  /// Timeout de `_player.open()` según red y modo.
+  static int openTimeoutSeconds({
+    required bool isCellular,
+    required bool isVod,
+  }) {
+    if (isVod && isCellular) return 14;
+    return 8;
+  }
+
+  /// Timeout de registro en `HlsStreamProxy` local.
+  static int proxyRegisterTimeoutSeconds({required bool isCellular}) {
+    return isCellular ? 12 : 7;
+  }
+
+  /// Espera continua de rebuffer en plena reproducción antes de cambiar de
+  /// servidor. En datos móviles tolera picos de señal (18s) en lugar de cortar
+  /// un servidor que sí reproduce.
+  static int midPlaybackRebufferWaitMs({required bool isCellular}) {
+    return isCellular ? 18000 : 9000;
+  }
+
+  /// Umbral de micro-pausas de rebuffer dentro de la ventana deslizante.
+  static int midPlaybackStallCountThreshold({required bool isCellular}) {
+    return isCellular ? 5 : 3;
+  }
+
+  /// Ventana deslizante para contar micro-pausas de rebuffer.
+  static Duration midPlaybackStallWindow({required bool isCellular}) {
+    return Duration(seconds: isCellular ? 60 : 45);
+  }
+
+  /// Decide si conviene abandonar un servidor que YA reprodujo video válido
+  /// durante un episodio de rebuffer:
+  /// - En datos móviles (`isCellular`), NUNCA abandona un servidor válido para
+  ///   saltar a uno no verificado ni disparar raspado en vivo; solo cambia si
+  ///   ya existe otro servidor confirmado válido en caché.
+  static bool shouldSwitchServerOnMidPlaybackStall({
+    required bool isCellular,
+    required bool hasVerifiedBackup,
+  }) {
+    if (isCellular) return hasVerifiedBackup;
+    return true;
   }
 }
 

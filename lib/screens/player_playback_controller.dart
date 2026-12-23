@@ -60,9 +60,12 @@ extension _PlayerPlaybackController on _PlayerScreenState {
         // Durante el arrastre del scrubber no se dispara failover: los seeks
         // rápidos a keyframe de la vista previa generan buffering esperable.
         _scrubbingMs == null) {
+      final isCellular = NetworkConfigService.instance.isCellular;
       final graceRestanteMs =
           (_PlayerScreenState._seekGraceWindow - now.difference(_lastSeekAt!)).inMilliseconds;
-      int waitMs = 7000;
+      int waitMs = PlaybackQualityAndTiming.midPlaybackRebufferWaitMs(
+        isCellular: isCellular,
+      );
       if (graceRestanteMs + 3000 > waitMs) {
         waitMs = graceRestanteMs + 3000;
       }
@@ -80,34 +83,45 @@ extension _PlayerPlaybackController on _PlayerScreenState {
   }
 
   /// Guardián anti-trabado en plena reproducción:
-  /// - Si el servidor se queda pausado cargando >= 7s seguidos, o se traba
-  ///   3 veces en menos de 45s (típico CDN saturado), cambia automáticamente
-  ///   a un servidor más rápido conservando el segundo exacto de reproducción.
+  /// - En Wi-Fi: si el servidor se pausa >= 9s seguidos o 3 veces en 45s,
+  ///   cambia automáticamente a un servidor más rápido conservando el segundo.
+  /// - En datos móviles (`isCellular`): es mucho más tolerante (18s o 5 pausas
+  ///   en 60s) y NUNCA abandona un servidor válido si no hay otro respaldo ya
+  ///   verificado válido, evitando cortar reproducción por picos de señal móvil.
   void _armMidPlaybackRebufferWatchdog() {
     if (!_isVodMode || !_canAutoRecoverMidPlayback) return;
     // Durante el arrastre del scrubber el buffering es esperable (seeks de la
     // vista previa): no lo contamos como stall del servidor para no cortar la
     // reproducción ni cambiar de fuente en mitad del scrub.
     if (_scrubbingMs != null) return;
+    final isCellular = NetworkConfigService.instance.isCellular;
+    final stallWindow = PlaybackQualityAndTiming.midPlaybackStallWindow(
+      isCellular: isCellular,
+    );
+    final stallLimit = PlaybackQualityAndTiming.midPlaybackStallCountThreshold(
+      isCellular: isCellular,
+    );
     final now = DateTime.now();
     _rebufferTimestamps
-        .removeWhere((t) => now.difference(t) > const Duration(seconds: 45));
+        .removeWhere((t) => now.difference(t) > stallWindow);
 
     // En gracia de seek el buffer es esperable: no lo contamos como stall del
-    // servidor (evita que tres «+10s» disparen «≥3 en 45s»), pero sí armamos
+    // servidor (evita que tres «+10s» disparen el umbral), pero sí armamos
     // el timer con un tope amplio para que un seek muerto igual haga failover.
     final inGrace = _inSeekGrace;
     if (!inGrace) {
       _rebufferTimestamps.add(now);
     }
 
-    if (!inGrace && _rebufferTimestamps.length >= 3) {
+    if (!inGrace && _rebufferTimestamps.length >= stallLimit) {
       _rebufferTimer?.cancel();
       unawaited(_onMidPlaybackStall());
       return;
     }
 
-    int waitMs = 7000;
+    int waitMs = PlaybackQualityAndTiming.midPlaybackRebufferWaitMs(
+      isCellular: isCellular,
+    );
     if (inGrace && _lastSeekAt != null) {
       final graceRestanteMs =
           (_PlayerScreenState._seekGraceWindow - now.difference(_lastSeekAt!)).inMilliseconds;
@@ -127,13 +141,16 @@ extension _PlayerPlaybackController on _PlayerScreenState {
 
   Future<void> _onMidPlaybackStall() async {
     if (!mounted || _switchingMidPlayback || _resolving) return;
+    final isCellular = NetworkConfigService.instance.isCellular;
     // Si aún estamos en gracia de seek y el buffer sigue, puede ser del seek:
     // no cambies de servidor todavía; reprograma y reevalúa al expirar.
     if (_inSeekGrace && _buffering && _isPlaying) {
       final now = DateTime.now();
       final graceRestanteMs =
           (_PlayerScreenState._seekGraceWindow - now.difference(_lastSeekAt!)).inMilliseconds;
-      int waitMs = 7000;
+      int waitMs = PlaybackQualityAndTiming.midPlaybackRebufferWaitMs(
+        isCellular: isCellular,
+      );
       if (graceRestanteMs + 3000 > waitMs) {
         waitMs = graceRestanteMs + 3000;
       }
@@ -150,14 +167,32 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       });
       return;
     }
+
+    // En datos móviles, si el servidor actual YA reprodujo video válido, NO lo
+    // abandonamos a ciegas por un pico de señal celular si no existe otro
+    // servidor confirmado válido (evita saltar a servidores sin verificar y
+    // terminar en pantalla de error).
+    final verifiedBackup = _nextVerifiedUntried();
+    if (!PlaybackQualityAndTiming.shouldSwitchServerOnMidPlaybackStall(
+      isCellular: isCellular,
+      hasVerifiedBackup: verifiedBackup != null,
+    )) {
+      _rebufferTimestamps.clear();
+      _showHudToast('Señal móvil lenta · cargando buffer...');
+      return;
+    }
+
     _switchingMidPlayback = true;
     _rebufferTimer?.cancel();
     try {
-      // Penalizar el servidor actual para que futuras películas lo eviten
+      // Penalizar suavemente el servidor actual; en datos móviles NO envenenar
+      // DeadStreamRegistry porque un servidor que ya entregó video sigue vivo.
       if (_current >= 0 && _current < _activePlayables.length) {
         final failedUrl = _activePlayables[_current].url;
         StreamHostHealth.instance.recordStallOrTimeout(failedUrl);
-        DeadStreamRegistry.instance.recordDead(failedUrl);
+        if (!isCellular) {
+          DeadStreamRegistry.instance.recordDead(failedUrl);
+        }
       }
 
       // Conservar el segundo exacto donde se pausó (o el destino del último
@@ -169,9 +204,19 @@ extension _PlayerPlaybackController on _PlayerScreenState {
         _initialSeekAttempts = 0;
       }
 
+      if (isCellular) {
+        // En datos móviles usamos directo el respaldo YA verificado válido sin
+        // gastar tráfico en carreras extra ni raspados cross-provider.
+        if (verifiedBackup != null) {
+          _showHudToast('Cambiando a servidor alterno...');
+          await _play(verifiedBackup);
+        }
+        return;
+      }
+
       await _refreshUntriedRace();
       if (!mounted) return;
-      final next = _nextUntried();
+      final next = _nextVerifiedUntried() ?? _nextUntried();
       if (next != null) {
         _showHudToast('Cambiando a un servidor más rápido...');
         await _play(next);
@@ -249,10 +294,16 @@ extension _PlayerPlaybackController on _PlayerScreenState {
         _initialSeekAttempts = 0;
       }
     }
+    final isCellular = NetworkConfigService.instance.isCellular;
+    final isTimeout = reason.toLowerCase().contains('tiempo de espera');
     if (_current >= 0 && _current < _activePlayables.length) {
       final failedUrl = _activePlayables[_current].url;
       StreamHostHealth.instance.recordStallOrTimeout(failedUrl);
-      DeadStreamRegistry.instance.recordDead(failedUrl);
+      // En datos móviles un timeout puntual no significa que el servidor esté
+      // muerto permanentemente: no lo bloqueamos en DeadStreamRegistry.
+      if (!(isCellular && isTimeout)) {
+        DeadStreamRegistry.instance.recordDead(failedUrl);
+      }
     }
     final next = _nextUntried();
     if (next != null) {
@@ -335,11 +386,9 @@ extension _PlayerPlaybackController on _PlayerScreenState {
     return false;
   }
 
-  /// Siguiente servidor a intentar: el MÁS RÁPIDO medido (caché de la
-  /// carrera) del mismo idioma que el actual; si no hay mediciones, el
-  /// siguiente en orden (que ya viene priorizado por idioma).
-  int? _nextUntried() {
-    int? firstUntried;
+  /// Siguiente servidor YA VERIFICADO VÁLIDO en `ServerRace` del mismo idioma
+  /// (devuelve `null` si ningún respaldo no probado tiene sonda válida en caché).
+  int? _nextVerifiedUntried() {
     int? best;
     var bestScore = double.negativeInfinity;
     final curRank = (_current >= 0 && _current < _activePlayables.length)
@@ -347,16 +396,38 @@ extension _PlayerPlaybackController on _PlayerScreenState {
         : null;
     for (var i = 0; i < _activePlayables.length; i++) {
       if (_tried.contains(i)) continue;
-      firstUntried ??= i;
       final p = _activePlayables[i];
       if (curRank != null && _audioRankOf(p) != curRank) continue;
+      if (DeadStreamRegistry.instance.isDead(p.url)) continue;
       final m = ServerRace.cached(p.url);
       if (m != null && m.probe.isValid && m.score > bestScore) {
         best = i;
         bestScore = m.score;
       }
     }
-    return best ?? firstUntried;
+    return best;
+  }
+
+  /// Siguiente servidor a intentar: el MÁS RÁPIDO medido (caché de la
+  /// carrera) del mismo idioma que el actual; si no hay mediciones, el
+  /// siguiente en orden (que ya viene priorizado por idioma), omitiendo
+  /// servidores que `ServerRace` ya confirmó inválidos si existen otros.
+  int? _nextUntried() {
+    final verified = _nextVerifiedUntried();
+    if (verified != null) return verified;
+    int? firstHealthyUntried;
+    int? firstUntried;
+    for (var i = 0; i < _activePlayables.length; i++) {
+      if (_tried.contains(i)) continue;
+      firstUntried ??= i;
+      final m = ServerRace.cached(_activePlayables[i].url);
+      final confirmedInvalid =
+          m != null && m.probe.status == StreamValidationStatus.invalid;
+      if (!confirmedInvalid && firstHealthyUntried == null) {
+        firstHealthyUntried = i;
+      }
+    }
+    return firstHealthyUntried ?? firstUntried;
   }
 
   /// Programa la precarga silenciosa de los primeros ~2-3 min del siguiente
@@ -587,31 +658,55 @@ extension _PlayerPlaybackController on _PlayerScreenState {
     final hasBackup = _nextUntried() != null ||
         (_isVodMode && widget.vodItem != null && !_triedCrossProviderFallback);
     final isCellular = NetworkConfigService.instance.isCellular;
-    final initialWaitSec = isCellular
-        ? (!_isVodMode ? 7 : (hasBackup ? 7 : 14))
-        : (!_isVodMode ? 12 : (hasBackup ? 11 : 18));
-    _stallTimer = Timer(Duration(seconds: initialWaitSec), () {
-      if (!mounted ||
-          gen != _playGeneration ||
-          _hasVideo ||
-          _error != null ||
-          _resolving) {
-        return;
-      }
-      // Si todavía hay servidores de respaldo, primero hacemos failover de
-      // servidor manteniendo hardware zero-copy (~5% CPU). Sólo caemos a
-      // software (`vo=gpu/sw`) como último recurso para este flujo si ya no
-      // quedan respaldos (p. ej. códec no soportado por hardware en TV).
-      if (!hasBackup && _usingZeroCopyTv && !_didCodecFallbackForCurrent) {
-        debugPrint(
-          '[PlayerScreen] Sin respaldos y sin fotogramas tras ${initialWaitSec}s '
-          'en mediacodec_embed; intentando decodificador seguro (vo=gpu/sw)',
-        );
-        _recoverFromDeadlockedTvCodec(index, poisonProcessWide: false);
-        return;
-      }
-      _failoverOrShowError('Tiempo de espera agotado');
-    });
+    final initialWaitSec = PlaybackQualityAndTiming.startupWaitSeconds(
+      isCellular: isCellular,
+      isVod: _isVodMode,
+      hasBackup: hasBackup,
+    );
+    var grantedActiveTrafficExtension = false;
+    void armStartupWatchdog(int waitSec) {
+      _stallTimer?.cancel();
+      _stallTimer = Timer(Duration(seconds: waitSec), () {
+        if (!mounted ||
+            gen != _playGeneration ||
+            _hasVideo ||
+            _error != null ||
+            _resolving) {
+          return;
+        }
+        // Si el servidor YA respondió con duración, buffer o tráfico activo en
+        // el proxy local, está descargando el primer segmento (típico en 4G/5G):
+        // concedemos 1 prórroga automática en lugar de matar un servidor válido.
+        final receivingMedia = _player.state.duration > Duration.zero ||
+            _player.state.buffer > Duration.zero ||
+            HlsStreamProxy.instance
+                .hasActiveSessionTraffic(_activeProxySessionId);
+        if (receivingMedia && !grantedActiveTrafficExtension) {
+          grantedActiveTrafficExtension = true;
+          final extraSec = isCellular ? 10 : 6;
+          debugPrint(
+            '[PlayerScreen] Servidor entregando media activa tras ${waitSec}s '
+            '(cellular=$isCellular); prórroga de +${extraSec}s sin failover',
+          );
+          armStartupWatchdog(extraSec);
+          return;
+        }
+        // Si todavía hay servidores de respaldo, primero hacemos failover de
+        // servidor manteniendo hardware zero-copy (~5% CPU). Sólo caemos a
+        // software (`vo=gpu/sw`) como último recurso para este flujo si ya no
+        // quedan respaldos (p. ej. códec no soportado por hardware en TV).
+        if (!hasBackup && _usingZeroCopyTv && !_didCodecFallbackForCurrent) {
+          debugPrint(
+            '[PlayerScreen] Sin respaldos y sin fotogramas tras ${waitSec}s '
+            'en mediacodec_embed; intentando decodificador seguro (vo=gpu/sw)',
+          );
+          _recoverFromDeadlockedTvCodec(index, poisonProcessWide: false);
+          return;
+        }
+        _failoverOrShowError('Tiempo de espera agotado');
+      });
+    }
+    armStartupWatchdog(initialWaitSec);
 
     try {
       String urlToOpen = playable.url;
@@ -671,6 +766,11 @@ extension _PlayerPlaybackController on _PlayerScreenState {
             );
           }
         }
+        final proxyRegTimeout = Duration(
+          seconds: PlaybackQualityAndTiming.proxyRegisterTimeoutSeconds(
+            isCellular: isCellular,
+          ),
+        );
         final reg = isHls
             ? await HlsStreamProxy.instance
                 .registerHlsSession(
@@ -680,7 +780,7 @@ extension _PlayerPlaybackController on _PlayerScreenState {
                   eagerWarmup: true,
                   fallbackMirrors: fallbackMirrors,
                 )
-                .timeout(const Duration(seconds: 7))
+                .timeout(proxyRegTimeout)
             : await HlsStreamProxy.instance
                 .registerMp4Session(
                   upstreamUrl: playable.url,
@@ -688,7 +788,7 @@ extension _PlayerPlaybackController on _PlayerScreenState {
                   tag: _activeTitle,
                   extension: PlayerScreen.directFileExtension(playable.url),
                 )
-                .timeout(const Duration(seconds: 7));
+                .timeout(proxyRegTimeout);
         if (!mounted || gen != _playGeneration) {
           HlsStreamProxy.instance.releaseSession(reg.sessionId);
           return;
@@ -701,12 +801,18 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       await _applyMpvProxyForUrl(urlToOpen);
       if (!mounted || gen != _playGeneration) return;
 
+      final openTimeout = Duration(
+        seconds: PlaybackQualityAndTiming.openTimeoutSeconds(
+          isCellular: isCellular,
+          isVod: _isVodMode,
+        ),
+      );
       await _player
           .open(
             Media(urlToOpen, httpHeaders: headersToOpen),
             play: true,
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(openTimeout);
       if (!mounted || gen != _playGeneration) return;
 
       // Configura la misma fuente en el motor de miniaturas (lazy: solo abre el
@@ -845,10 +951,12 @@ extension _PlayerPlaybackController on _PlayerScreenState {
     });
     final warmed = await VodPlaybackWarmupService.instance.consumeOrAttach(
       item.id,
-      waitIfInFlight: const Duration(seconds: 5),
+      waitIfInFlight: NetworkConfigService.instance.isCellular
+          ? const Duration(seconds: 9)
+          : const Duration(seconds: 6),
     );
     if (!mounted) {
-      if (warmed != null) {
+      if (warmed != null && warmed.sessionId.isNotEmpty) {
         HlsStreamProxy.instance.releaseSession(warmed.sessionId);
       }
       return;
@@ -865,7 +973,10 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       ];
       _activePlayables = _prioritizePlayablesByAudio(rawPlayables);
       if (!applyInitialSeek) _initialSeekDone = true;
-      final samePrimary = _activePlayables.isNotEmpty &&
+      final hasPreloadedProxy =
+          warmed.sessionId.isNotEmpty && warmed.localProxyUrl.isNotEmpty;
+      final samePrimary = hasPreloadedProxy &&
+          _activePlayables.isNotEmpty &&
           _activePlayables.first.url == warmed.sources.first.url;
       if (samePrimary) {
         await _play(
@@ -874,7 +985,9 @@ extension _PlayerPlaybackController on _PlayerScreenState {
           preloadedLocalUrl: warmed.localProxyUrl,
         );
       } else {
-        HlsStreamProxy.instance.releaseSession(warmed.sessionId);
+        if (warmed.sessionId.isNotEmpty) {
+          HlsStreamProxy.instance.releaseSession(warmed.sessionId);
+        }
         await _play(0);
       }
       return;
@@ -1029,10 +1142,12 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       final warmed = await VodPlaybackWarmupService.instance.consumeOrAttach(
         item.id,
         episode: ep,
-        waitIfInFlight: const Duration(seconds: 5),
+        waitIfInFlight: NetworkConfigService.instance.isCellular
+            ? const Duration(seconds: 9)
+            : const Duration(seconds: 6),
       );
       if (!mounted) {
-        if (warmed != null) {
+        if (warmed != null && warmed.sessionId.isNotEmpty) {
           HlsStreamProxy.instance.releaseSession(warmed.sessionId);
         }
         return;
@@ -1057,7 +1172,10 @@ extension _PlayerPlaybackController on _PlayerScreenState {
         ];
         _activePlayables = _prioritizePlayablesByAudio(rawPlayables);
         if (!applyInitialSeek) _initialSeekDone = true;
-        final samePrimary = _activePlayables.isNotEmpty &&
+        final hasPreloadedProxy =
+            warmed.sessionId.isNotEmpty && warmed.localProxyUrl.isNotEmpty;
+        final samePrimary = hasPreloadedProxy &&
+            _activePlayables.isNotEmpty &&
             _activePlayables.first.url == warmed.sources.first.url;
         if (samePrimary) {
           await _play(
@@ -1066,7 +1184,9 @@ extension _PlayerPlaybackController on _PlayerScreenState {
             preloadedLocalUrl: warmed.localProxyUrl,
           );
         } else {
-          HlsStreamProxy.instance.releaseSession(warmed.sessionId);
+          if (warmed.sessionId.isNotEmpty) {
+            HlsStreamProxy.instance.releaseSession(warmed.sessionId);
+          }
           await _play(0);
         }
         return;

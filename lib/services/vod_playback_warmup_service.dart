@@ -75,14 +75,16 @@ class VodPlaybackWarmupService {
 
   /// Inicia el precalentamiento en segundo plano para [item] (y opcionalmente [episode]).
   /// Es idempotente si ya está calentando o listo exactamente el mismo título.
+  ///
+  /// En datos móviles (`isCellular`) resuelve y valida las URLs de servidores
+  /// (consumo mínimo de metadatos) para que al pulsar "Reproducir" la lista
+  /// válida ya esté lista en 0 ms, pero omite la pre-descarga especulativa de
+  /// 3–5 MB de video para no gastar el plan de datos.
   void warmUp({
     required VodItem item,
     VodEpisode? episode,
   }) {
     if (!enabled) return;
-    // En datos móviles priorizamos el stream activo y evitamos descargas
-    // especulativas de 3-5 MB al abrir la ficha (0 ms para hits ya cacheados).
-    if (NetworkConfigService.instance.isCellular) return;
     final key = keyFor(item.id, episode);
 
     if (_ready != null && _ready!.key == key && _ready!.isFresh) return;
@@ -145,8 +147,9 @@ class VodPlaybackWarmupService {
         rawSources,
         desiredLang: desired,
       );
-      // Adelantarse al usuario: mientras lee la ficha medimos los servidores
-      // y precalentamos el MÁS RÁPIDO del idioma preferido (no el primero).
+      // Adelantarse al usuario: mientras lee la ficha medimos los servidores,
+      // descartamos los inválidos y dejamos listo el MÁS RÁPIDO del idioma preferido.
+      final isCellular = NetworkConfigService.instance.isCellular;
       final sources = await ServerRace.reorderTopGroup<StreamSource>(
         prioritized,
         urlOf: (s) => s.url,
@@ -155,8 +158,29 @@ class VodPlaybackWarmupService {
         rankOf: (s) =>
             AudioLanguagePriority.rankForLabel(s.quality, desiredLang: desired),
         serverOf: (s) => s.server,
+        timeout: isCellular
+            ? const Duration(milliseconds: 4500)
+            : const Duration(milliseconds: 2800),
+        dropInvalidIfValidExists: true,
       );
-      if (cancelled()) return null;
+      if (cancelled() || sources.isEmpty) return null;
+
+      // En datos móviles NO pre-descargamos 3–5 MB especulativos de video,
+      // pero SÍ publicamos la lista de servidores ya resuelta, validada y
+      // ordenada para que al pulsar "Reproducir" arranque al instante.
+      if (isCellular) {
+        final bundle = WarmedPlaybackBundle(
+          key: key,
+          sessionId: '',
+          localProxyUrl: '',
+          sources: sources,
+          segmentsCached: 0,
+          bytesCached: 0,
+          createdAt: DateTime.now(),
+        );
+        _ready = bundle;
+        return bundle;
+      }
       final primary = sources.first;
       final lowerUrl = primary.url.toLowerCase();
       // YouTube HLS/DASH (googlevideo.com) ya queda cacheado 45 min en
@@ -311,7 +335,7 @@ class VodPlaybackWarmupService {
     _activeKey = '';
     final old = _ready;
     _ready = null;
-    if (old != null) {
+    if (old != null && old.sessionId.isNotEmpty) {
       HlsStreamProxy.instance.releaseSession(old.sessionId);
     }
   }

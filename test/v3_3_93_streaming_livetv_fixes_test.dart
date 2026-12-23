@@ -1,8 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tubotv/models/models.dart';
 import 'package:tubotv/services/cuevana_poseidon_service.dart';
+import 'package:tubotv/services/network_config_service.dart';
 import 'package:tubotv/services/pelisflix_service.dart';
 import 'package:tubotv/services/playback_quality_and_timing.dart';
 import 'package:tubotv/services/stream_validator.dart';
+import 'package:tubotv/services/vod_playback_warmup_service.dart';
 
 void main() {
   group('Fix 1 · Prioridad StreamWish MPEG-TS puro + validación BMP', () {
@@ -170,6 +173,146 @@ void main() {
         audioNormalize: false,
       );
       expect(vodProps['stream-lavf-o'], contains('multiple_requests=1'));
+    });
+  });
+
+  group('Fix 5 · Pre-resolución celular + protección anti-brinco en datos móviles', () {
+    setUp(ServerRace.resetForTest);
+    tearDown(() {
+      ServerRace.resetForTest();
+      NetworkConfigService.instance.setTransportForTest(NetworkTransport.wifi);
+      VodPlaybackWarmupService.instance.cancel();
+      VodPlaybackWarmupService.instance.enabled = false;
+    });
+
+    test('ServerRace.reorderTopGroup descarta servidores confirmados inválidos cuando hay válidos', () async {
+      ServerRace.probeOverride = (url, headers, timeout) async {
+        if (url.contains('dead')) {
+          return const StreamProbeResult(
+            status: StreamValidationStatus.invalid,
+            latencyMs: 90,
+          );
+        }
+        return const StreamProbeResult(
+          status: StreamValidationStatus.valid,
+          latencyMs: 180,
+          bytesPerSec: 1200000,
+        );
+      };
+
+      final items = <(String, int)>[
+        ('https://dead1.example/master.m3u8', 0),
+        ('https://good.example/master.m3u8', 0),
+        ('https://dead2.example/master.m3u8', 0),
+        ('https://otherlang.example/master.m3u8', 1),
+      ];
+
+      final filtered = await ServerRace.reorderTopGroup<(String, int)>(
+        items,
+        urlOf: (e) => e.$1,
+        headersOf: (_) => const {},
+        rankOf: (e) => e.$2,
+        dropInvalidIfValidExists: true,
+      );
+
+      expect(filtered.first.$1, 'https://good.example/master.m3u8');
+      expect(filtered.any((e) => e.$1.contains('dead')), isFalse);
+      expect(filtered.last.$1, 'https://otherlang.example/master.m3u8');
+    });
+
+    test('PlaybackQualityAndTiming protege servidores válidos en datos móviles sin matarlos ni brincar', () {
+      final cellVod = PlaybackQualityAndTiming.buildMpvProps(
+        isCellular: true,
+        isTv: false,
+        isVod: true,
+        ultraBuffer: false,
+        audioNormalize: false,
+      );
+      expect(cellVod['network-timeout'], '15');
+      expect(cellVod['stream-lavf-o'], contains('timeout=15000000'));
+
+      expect(
+        PlaybackQualityAndTiming.startupWaitSeconds(
+          isCellular: true,
+          isVod: true,
+          hasBackup: true,
+        ),
+        greaterThanOrEqualTo(16),
+      );
+      expect(
+        PlaybackQualityAndTiming.openTimeoutSeconds(
+          isCellular: true,
+          isVod: true,
+        ),
+        greaterThanOrEqualTo(14),
+      );
+      expect(
+        PlaybackQualityAndTiming.midPlaybackRebufferWaitMs(isCellular: true),
+        greaterThanOrEqualTo(18000),
+      );
+      expect(
+        PlaybackQualityAndTiming.shouldSwitchServerOnMidPlaybackStall(
+          isCellular: true,
+          hasVerifiedBackup: false,
+        ),
+        isFalse,
+      );
+      expect(
+        PlaybackQualityAndTiming.shouldSwitchServerOnMidPlaybackStall(
+          isCellular: true,
+          hasVerifiedBackup: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('VodPlaybackWarmupService en datos móviles pre-resuelve y valida servidores sin pre-descargar video', () async {
+      NetworkConfigService.instance
+          .setTransportForTest(NetworkTransport.cellular);
+      VodPlaybackWarmupService.instance.enabled = true;
+      ServerRace.probeOverride = (url, headers, timeout) async {
+        if (url.contains('broken')) {
+          return const StreamProbeResult(
+            status: StreamValidationStatus.invalid,
+            latencyMs: 100,
+          );
+        }
+        return const StreamProbeResult(
+          status: StreamValidationStatus.valid,
+          latencyMs: 150,
+          bytesPerSec: 900000,
+        );
+      };
+
+      const item = VodItem(
+        id: 'cell_movie_1',
+        title: 'Película Móvil',
+        poster: '',
+        sources: [
+          StreamSource(
+            url: 'https://broken.example/master.m3u8',
+            quality: 'Latino · HD',
+            server: 'bad',
+          ),
+          StreamSource(
+            url: 'https://ok.example/master.m3u8',
+            quality: 'Latino · HD',
+            server: 'good',
+          ),
+        ],
+      );
+
+      VodPlaybackWarmupService.instance.warmUp(item: item);
+      final bundle = await VodPlaybackWarmupService.instance.consumeOrAttach(
+        item.id,
+        waitIfInFlight: const Duration(seconds: 4),
+      );
+
+      expect(bundle, isNotNull);
+      expect(bundle!.sessionId, isEmpty);
+      expect(bundle.bytesCached, 0);
+      expect(bundle.sources.length, 1);
+      expect(bundle.sources.first.url, 'https://ok.example/master.m3u8');
     });
   });
 }

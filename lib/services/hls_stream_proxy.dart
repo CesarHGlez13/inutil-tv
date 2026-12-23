@@ -109,6 +109,17 @@ class HlsStreamProxy {
   int get port => _port;
   bool get isRunning => _server != null && _port > 0;
 
+  /// Devuelve `true` si la sesión proxy ya recibió el playlist o bytes reales
+  /// desde el upstream (indica servidor válido descargando, no colgado).
+  bool hasActiveSessionTraffic(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return false;
+    final s = _sessions[sessionId];
+    if (s == null) return false;
+    return s.totalCachedBytes > 0 ||
+        s.rewrittenMaster != null ||
+        s.rewrittenSubPlaylists.isNotEmpty;
+  }
+
   Future<void> ensureStarted() async {
     if (_server != null && _port > 0) return;
     if (_starting != null) return _starting;
