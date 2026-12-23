@@ -278,11 +278,13 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
 
         // 1) Descarga primaria con hasta 3 intentos y detección estricta de
         //    segmentos huecos (p. ej. PNG vacío de 70 B de TikTok CDN).
+        var permanentUpstreamFail = false;
         final primary = await _fetchValidRawSegment(
           upstream,
           session.headers,
           maxAttempts: 3,
           recordHealth: true,
+          onPermanentFailure: () => permanentUpstreamFail = true,
         );
         if (primary != null) {
           // Si mientras descargábamos este segmento en paralelo (`lookahead`)
@@ -326,7 +328,11 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
           }
           return rescued;
         }
-        session.deadSegments.add(segIdx);
+        // Solo envenenar deadSegments ante fallo permanente del CDN (404/410 o
+        // payload hueco), NUNCA por un timeout transitorio de datos móviles.
+        if (permanentUpstreamFail) {
+          session.deadSegments.add(segIdx);
+        }
         return null;
       } finally {
         session.inFlightSegments.remove(segIdx);
@@ -342,7 +348,9 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
     Map<String, String> headers, {
     int maxAttempts = 2,
     bool recordHealth = false,
+    VoidCallback? onPermanentFailure,
   }) async {
+    var sawPermanent = false;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         final sw = Stopwatch()..start();
@@ -355,7 +363,12 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
         }
         final res = await req.close().timeout(HlsStreamProxy._upstreamTimeout);
         if (res.statusCode < 200 || res.statusCode >= 300) {
+          final code = res.statusCode;
           await res.drain<void>().catchError((_) {});
+          if (code == 404 || code == 410) sawPermanent = true;
+          debugPrint(
+            '[HlsStreamProxy] Segment HTTP $code (intento ${attempt + 1}/$maxAttempts)',
+          );
           if (attempt + 1 < maxAttempts) {
             await Future<void>.delayed(
               Duration(milliseconds: attempt == 0 ? 220 : 550),
@@ -370,6 +383,7 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
 
         final clean = HlsStreamProxy.validateAndStripSegment(raw);
         if (clean == null) {
+          sawPermanent = true;
           // Segmento hueco/corrupto (p. ej. PNG de 70 B sin MPEG-TS): jamás
           // entregarlo a libmpv ni cachearlo.
           debugPrint(
@@ -393,7 +407,11 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
           );
         }
         return clean;
-      } catch (_) {
+      } catch (e) {
+        sawPermanent = false;
+        debugPrint(
+          '[HlsStreamProxy] Segment err (intento ${attempt + 1}/$maxAttempts): $e',
+        );
         if (recordHealth) {
           StreamHostHealth.instance.recordStallOrTimeout(upstreamUrl);
         }
@@ -404,6 +422,7 @@ extension _HlsProxyPlaylist on HlsStreamProxy {
         }
       }
     }
+    if (sawPermanent) onPermanentFailure?.call();
     return null;
   }
 

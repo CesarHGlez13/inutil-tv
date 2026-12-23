@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tubotv/models/models.dart';
 import 'package:tubotv/screens/player_screen.dart';
 import 'package:tubotv/services/cuevana_poseidon_service.dart';
+import 'package:tubotv/services/hls_stream_proxy.dart';
 import 'package:tubotv/services/network_config_service.dart';
 import 'package:tubotv/services/pelisflix_service.dart';
 import 'package:tubotv/services/playback_quality_and_timing.dart';
@@ -346,6 +347,31 @@ void main() {
         PlayerScreen.isBenignPlaybackError(
           'Failed to open https://cdn.example/video.m3u8',
         ),
+        isFalse,
+      );
+    });
+
+    test('HlsStreamProxy otorga timeouts holgados en datos móviles y PlayerScreen detecta demuxer HLS muerto tras seek', () {
+      expect(
+        HlsStreamProxy.effectiveConnectTimeout(isCellular: true).inSeconds,
+        greaterThanOrEqualTo(10),
+      );
+      expect(
+        HlsStreamProxy.effectiveUpstreamTimeout(isCellular: true).inSeconds,
+        greaterThanOrEqualTo(18),
+      );
+      expect(
+        HlsStreamProxy.effectiveUpstreamTimeout(isCellular: true),
+        greaterThan(HlsStreamProxy.effectiveUpstreamTimeout(isCellular: false)),
+      );
+      expect(
+        PlayerScreen.isDeadHlsSeekLog(
+          "hls: Error when loading first segment 'http://127.0.0.1:33609/s/s5/seg/683.ts'",
+        ),
+        isTrue,
+      );
+      expect(
+        PlayerScreen.isDeadHlsSeekLog('normal video output resize'),
         isFalse,
       );
     });

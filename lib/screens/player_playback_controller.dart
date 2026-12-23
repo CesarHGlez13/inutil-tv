@@ -637,6 +637,9 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       playable.url,
       fallback: publicLabel,
     );
+    if (index != _current) {
+      _seekDemuxerRecoveryCount = 0;
+    }
     _applyState(() {
       _current = index;
       _resolving = false;

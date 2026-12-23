@@ -42,11 +42,19 @@ class HlsStreamProxy {
 
   static const int _maxTotalCacheBytes = 42 * 1024 * 1024; // 42 MB máx. global
   static const int _maxSessions = 6;
-  static Duration get _connectTimeout => const Duration(seconds: 5);
+
+  @visibleForTesting
+  static Duration effectiveConnectTimeout({required bool isCellular}) =>
+      Duration(seconds: isCellular ? 10 : 6);
+
+  @visibleForTesting
+  static Duration effectiveUpstreamTimeout({required bool isCellular}) =>
+      Duration(seconds: isCellular ? 18 : 12);
+
+  static Duration get _connectTimeout =>
+      effectiveConnectTimeout(isCellular: NetworkConfigService.instance.isCellular);
   static Duration get _upstreamTimeout =>
-      NetworkConfigService.instance.isCellular
-          ? const Duration(seconds: 7)
-          : const Duration(seconds: 12);
+      effectiveUpstreamTimeout(isCellular: NetworkConfigService.instance.isCellular);
 
   HttpServer? _server;
   HttpClient? _sharedHttpClient;
@@ -854,6 +862,26 @@ class HlsStreamProxy {
           } else {
             break;
           }
+        }
+      }
+    }
+
+    if (bytes == null || bytes.isEmpty) {
+      // Si el segmento puntual cayó (404/hueco) justo al adelantar, devolver 404
+      // en el primer segmento de un seek mata el demuxer HLS de FFmpeg
+      // (`Error when loading first segment`) y congela la pantalla. Antes de
+      // rendirnos, intentamos servir el segmento vecino sano inmediato (idx+1/2).
+      for (final neighbor in [idx + 1, idx + 2]) {
+        if (!session.segments.containsKey(neighbor)) continue;
+        if (session.deadSegments.contains(neighbor)) continue;
+        final fallbackBytes = session.cachedSegments[neighbor] ??
+            await _fetchSegmentBytes(session, neighbor, storeInCache: false);
+        if (fallbackBytes != null && fallbackBytes.isNotEmpty) {
+          debugPrint(
+            '[HlsStreamProxy] Rescate anti-congelamiento seek: seg/$idx -> seg/$neighbor',
+          );
+          bytes = fallbackBytes;
+          break;
         }
       }
     }

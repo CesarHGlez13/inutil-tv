@@ -487,6 +487,103 @@ extension _PlayerSessionLogic on _PlayerScreenState {
       const Duration(milliseconds: 2600),
       () => unawaited(verifyLanded(allowFailover: true)),
     );
+
+    // Guardián anti-congelamiento post-seek: detecta cuando FFmpeg/libmpv
+    // aterriza en `clamped` (ej. 59:28) pero el demuxer HLS murió en silencio
+    // (`Error when loading first segment`) dejando la imagen negra congelada
+    // con `playing == true` y `buffering == false`.
+    if (resumePlayback || _isPlaying) {
+      Duration? snapshotPos;
+      final snapDelayMs =
+          NetworkConfigService.instance.isCellular ? 3000 : 2200;
+      final verifyFreezeDelayMs =
+          NetworkConfigService.instance.isCellular ? 8500 : 6200;
+      Future.delayed(Duration(milliseconds: snapDelayMs), () {
+        if (!mounted ||
+            playGen != _playGeneration ||
+            seekGen != _seekOpGen ||
+            _scrubbingMs != null ||
+            _resolving) {
+          return;
+        }
+        snapshotPos = _player.state.position;
+      });
+      Future.delayed(Duration(milliseconds: verifyFreezeDelayMs), () {
+        if (!mounted ||
+            playGen != _playGeneration ||
+            seekGen != _seekOpGen ||
+            _scrubbingMs != null ||
+            _resolving ||
+            !_isPlaying) {
+          return;
+        }
+        final snap = snapshotPos;
+        if (snap == null) return;
+        final nowPos = _player.state.position;
+        if ((nowPos - snap).abs() < const Duration(milliseconds: 350)) {
+          debugPrint(
+            '[PlayerSeekGuard] Demuxer congelado tras seek en ${_fmt(nowPos)} '
+            '(destino ${_fmt(clamped)}); recuperando sin volver a 0:00',
+          );
+          unawaited(_recoverFromDeadSeekDemuxer(target: clamped));
+        }
+      });
+    }
+  }
+
+  /// Recupera un demuxer HLS congelado tras un seek (`Error when loading first
+  /// segment` o posición sin avanzar): re-abre el flujo actual (+6 s para
+  /// saltar un segmento roto puntual) o cambia a un servidor alterno
+  /// conservando SIEMPRE la posición exacta del usuario (jamás reinicia en 0).
+  Future<void> _recoverFromDeadSeekDemuxer({Duration? target}) async {
+    if (!mounted ||
+        !_isVodMode ||
+        widget.isTrailer ||
+        _resolving ||
+        _switchingMidPlayback ||
+        _recoveringDeadSeekDemuxer) {
+      return;
+    }
+    _recoveringDeadSeekDemuxer = true;
+    try {
+      final desired = target ?? _effectiveResumePosition();
+      final dur = _player.state.duration;
+      var resumeAt = desired;
+      if (resumeAt < Duration.zero) resumeAt = Duration.zero;
+
+      if (_seekDemuxerRecoveryCount == 0 &&
+          _current >= 0 &&
+          _current < _activePlayables.length) {
+        _seekDemuxerRecoveryCount++;
+        // Reabrir el mismo servidor desplazado +6 s para esquivar el segmento
+        // HLS hueco/corrupto que mató a `hls_read_seek`, reiniciando el demuxer.
+        var nudged = resumeAt + const Duration(seconds: 6);
+        if (dur > Duration.zero && nudged > dur - const Duration(seconds: 5)) {
+          nudged = resumeAt;
+        }
+        _resumePositionOverride = nudged;
+        _initialSeekDone = false;
+        _initialSeekAttempts = 0;
+        _showHudToast('Recuperando reproducción en ${_fmt(nudged)}...');
+        await _play(_current);
+        return;
+      }
+
+      // Segundo fallo en este servidor: cambiar a otro servidor conservando
+      // exactamente la posición deseada.
+      final next = _nextVerifiedUntried() ?? _nextUntried();
+      if (next != null) {
+        _seekDemuxerRecoveryCount = 0;
+        _resumePositionOverride = resumeAt;
+        _initialSeekDone = false;
+        _initialSeekAttempts = 0;
+        _tried.add(next);
+        _showHudToast('Cambiando de servidor en ${_fmt(resumeAt)}...');
+        await _play(next);
+      }
+    } finally {
+      _recoveringDeadSeekDemuxer = false;
+    }
   }
 
   /// Seek seguro alineado a keyframe (`absolute`), compatible con HLS con PTS

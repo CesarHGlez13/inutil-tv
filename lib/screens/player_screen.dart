@@ -165,6 +165,15 @@ class PlayerScreen extends StatefulWidget {
         l.contains('lavfi');
   }
 
+  /// Detecta el fallo fatal silencioso del demuxer HLS de FFmpeg tras un seek
+  /// (`hls: Error when loading first segment ...`), tras el cual `libmpv`
+  /// congela la imagen indefinidamente sin emitir `stream.error` ni buffering.
+  static bool isDeadHlsSeekLog(String text) {
+    final l = text.toLowerCase();
+    return l.contains('error when loading first segment') ||
+        l.contains('hls_read_seek');
+  }
+
   /// Convierte cualquier etiqueta interna de fuente en un nombre limpio para el
   /// usuario final (sin revelar proveedores, hosts externos ni formatos técnicos).
   static String publicServerLabel(int index, String rawLabel) {
@@ -336,6 +345,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   Duration? _resumePositionOverride;
   bool _triedCrossProviderFallback = false;
   bool _switchingMidPlayback = false;
+  bool _recoveringDeadSeekDemuxer = false;
+  int _seekDemuxerRecoveryCount = 0;
 
   /// Momento del último seek iniciado por el usuario (o resume). Durante una
   /// ventana corta de gracia el buffer del seek NO se cuenta como stall del
@@ -1010,6 +1021,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                   entry.prefix.contains('ffmpeg') ||
                   entry.prefix.contains('cplayer')))) {
         debugPrint('[mpv/${entry.prefix}/${entry.level}] ${entry.text}');
+      }
+      if (mounted &&
+          _isVodMode &&
+          !widget.isTrailer &&
+          !_resolving &&
+          PlayerScreen.isDeadHlsSeekLog(entry.text)) {
+        unawaited(_recoverFromDeadSeekDemuxer());
       }
     }));
   }
