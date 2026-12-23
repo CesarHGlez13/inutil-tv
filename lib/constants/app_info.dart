@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.94';
+  static const String appVersion = '3.3.95';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,7 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Multijugador Arcade en línea 100% sincronizado en todas las consolas y PlayStation 1 (PS1): elimina desincronizaciones donde cada jugador veía una partida distinta, mejora drásticamente la fluidez y arranque en juegos de PS1, añade recuperación automática ante cortes de red y soporte completo para joystick táctil y mandos Bluetooth/USB en línea',
     'Multijugador Arcade real para 3 y 4 jugadores (En Línea y Wi-Fi Local): ahora el 3.º y 4.º jugador responden al instante y en perfecta sincronía junto con J1 y J2, con soporte automático de Multitap en PlayStation 1 y Super Nintendo (como Crash Team Racing, Crash Bash y Bomberman) y mandos Bluetooth/USB asignados correctamente a cada jugador',
     'Inutix Arcade con nuevo diseño nativo y catálogo profesional: tarjetas con arte real por consola y por saga, filtros combinables (Multijugador, Español, Favoritos y Género), Hub dedicado por sistema, gráficos 2× HD en PlayStation 1 y PSP, y 5 ranuras de guardado con miniatura real de tu partida',
     'Editor libre de controles táctiles botón por botón: acomoda cada botón de forma individual en pantalla sin cajas rígidas, con cruceta continua, perfiles independientes en vertical y horizontal, y compatibilidad total en Maquinitas (Neo Geo y Capcom) sin cierres inesperados',

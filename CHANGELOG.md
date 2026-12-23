@@ -1,5 +1,10 @@
 # Changelog — Inutix TV
 
+## 3.3.95 — 2026-12-23
+- **Sincronización definitiva en Multijugador Arcade (todas las consolas):** corrige los desfases donde cada jugador veía estados distintos de la partida (como vidas o posiciones diferentes), con detección y recuperación automática instantánea ante picos o cortes de red.
+- **PlayStation 1 (PS1) fluido en multijugador en línea:** arranque sincronizado desde el primer segundo, cargas mucho más rápidas y estables en datos móviles y Wi-Fi, y compatibilidad total sin tirones ni reinicios inesperados.
+- **Joystick táctil y mandos Bluetooth/USB en línea:** control preciso y sincronizado al usar stick analógico o cruceta en juegos de PS1, Nintendo 64 y consolas clásicas.
+
 ## 3.3.94 — 2026-12-23
 - **Multijugador Arcade real para 3 y 4 jugadores:** el 3.º y 4.º jugador ahora responden al instante y se mantienen sincronizados en partidas En Línea y Wi-Fi Local junto a J1 y J2.
 - **Soporte automático de Multitap en PlayStation 1 y Super Nintendo:** compatibilidad directa en clásicos de 3 y 4 jugadores como Crash Team Racing, Crash Bash, Bomberman y NBA Jam sin configuraciones extra.
