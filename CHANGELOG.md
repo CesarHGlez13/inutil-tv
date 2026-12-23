@@ -1,5 +1,10 @@
 # Changelog — Inutix TV
 
+## 3.3.94 — 2026-12-23
+- **Multijugador Arcade real para 3 y 4 jugadores:** el 3.º y 4.º jugador ahora responden al instante y se mantienen sincronizados en partidas En Línea y Wi-Fi Local junto a J1 y J2.
+- **Soporte automático de Multitap en PlayStation 1 y Super Nintendo:** compatibilidad directa en clásicos de 3 y 4 jugadores como Crash Team Racing, Crash Bash, Bomberman y NBA Jam sin configuraciones extra.
+- **Mandos Bluetooth y USB para cada jugador:** los controles físicos conectados en dispositivos invitados ahora se asignan automáticamente al jugador correspondiente (J2, J3 o J4).
+
 ## 3.3.93 — 2026-12-23
 - **Inutix Arcade con nuevo diseño nativo y catálogo profesional:** tarjetas con arte real por consola y por saga integradas al tema de la app, filtros combinables por consola (Multijugador, Español, Favoritos y Género), Hub dedicado por sistema, gráficos 2× HD en PlayStation 1 y PSP, y 5 ranuras de guardado con miniatura real de tu partida.
 - **Editor libre de controles táctiles botón por botón:** acomoda cada botón individualmente en pantalla sin cajas rígidas, con cruceta continua, posiciones independientes en vertical y horizontal, y compatibilidad total en Maquinitas (Neo Geo y Capcom) sin cierres inesperados.
