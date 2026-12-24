@@ -254,6 +254,14 @@ void main() {
       expect(rb, contains('recordChecksumLocked'));
       expect(rb, contains('lookupChecksumLocked'));
       expect(screen, contains('requestRollbackResync()'));
+
+      // Arcade vertical (FBNeo 240x320, aspect < 1.0) nunca debe estirarse a 4:3/16:9
+      final gl = File('android/app/src/main/cpp/inutix_gl_renderer.cpp').readAsStringSync();
+      expect(gl, contains('presentSoftwareFrameAspect'));
+      expect(gl, contains('presentHwFrameAspect'));
+      expect(gl, contains('pillarbox'));
+      expect(nativeSvc, contains('(width / height).clamp(0.5, 2.0)'));
+      expect(screen, contains('frameAspect'));
     });
   });
 }

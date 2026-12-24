@@ -51,6 +51,19 @@ public:
                               size_t pitch,
                               enum retro_pixel_format fmt);
 
+    /// Presenta un fotograma software con relación de aspecto explícita del juego
+    /// (ej. 4:3 para arcade vertical, 16:9 para PS1/N64).
+    void presentSoftwareFrameAspect(const void* data,
+                                    unsigned width,
+                                    unsigned height,
+                                    size_t pitch,
+                                    enum retro_pixel_format fmt,
+                                    float aspectRatio);
+
+    /// Presenta un fotograma HW_RENDER con relación de aspecto explícita del juego.
+    void presentHwFrameAspect(unsigned width, unsigned height, bool bottomLeftOrigin,
+                              float aspectRatio);
+
     static retro_proc_address_t getProcAddress(const char* sym);
 
 private:
@@ -60,7 +73,8 @@ private:
                      unsigned texH,
                      float uMax,
                      float vMax,
-                     bool flipY);
+                     bool flipY,
+                     float aspectRatio = 0.0f);
 
     ANativeWindow* window_ = nullptr;
     EGLDisplay display_ = EGL_NO_DISPLAY;

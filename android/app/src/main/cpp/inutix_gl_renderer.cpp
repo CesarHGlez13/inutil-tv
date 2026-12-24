@@ -280,7 +280,8 @@ void GlRenderer::drawTexture(GLuint tex,
                              unsigned texH,
                              float uMax,
                              float vMax,
-                             bool flipY) {
+                             bool flipY,
+                             float aspectRatio) {
     if (!ready_ || !program_ || tex == 0 || texW == 0 || texH == 0) return;
 
     if (surfaceW_ == 0 || surfaceH_ == 0) {
@@ -300,7 +301,33 @@ void GlRenderer::drawTexture(GLuint tex,
     glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-    glViewport(0, 0, static_cast<GLsizei>(surfaceW_), static_cast<GLsizei>(surfaceH_));
+    // ── ASPECT-RATIO FIT (letterbox/pillarbox): nunca estirar ──────────────────────────────
+    // RetroArch/GGPOZ: si el framebuffer es 240x320 (vertical) y la pantalla es 16:9, el
+    // juego debe verse en el centro sin deformarse. Sin esto, el quad [-1,1]x[-1,1] estira
+    // el framebuffer a toda la pantalla (bug de los arcade verticales tipo Arkanoid).
+    float ar = aspectRatio > 0.1f ? aspectRatio
+                                  : static_cast<float>(texW) / static_cast<float>(texH);
+    float surfAr = static_cast<float>(surfaceW_) / static_cast<float>(surfaceH_);
+    float vpW = static_cast<float>(surfaceW_);
+    float vpH = static_cast<float>(surfaceH_);
+    if (ar > surfAr) {
+        // El juego es más ancho que la pantalla → pillarbox (barras laterales)
+        vpH = vpW / ar;
+    } else if (ar < surfAr) {
+        // El juego es más alto que la pantalla (arcade vertical 3:4) → letterbox (barras arriba/abajo)
+        vpW = vpH * ar;
+    }
+    unsigned vpWi = static_cast<unsigned>(vpW);
+    unsigned vpHi = static_cast<unsigned>(vpH);
+    if (vpWi < 16) vpWi = 16;
+    if (vpHi < 16) vpHi = 16;
+    if (vpWi > surfaceW_) vpWi = surfaceW_;
+    if (vpHi > surfaceH_) vpHi = surfaceH_;
+    const unsigned vpX = (surfaceW_ - vpWi) / 2;
+    const unsigned vpY = (surfaceH_ - vpHi) / 2;
+
+    glViewport(static_cast<GLsizei>(vpX), static_cast<GLsizei>(vpY),
+               static_cast<GLsizei>(vpWi), static_cast<GLsizei>(vpHi));
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
@@ -351,11 +378,30 @@ void GlRenderer::presentHwFrame(unsigned width, unsigned height, bool bottomLeft
     drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin);
 }
 
+void GlRenderer::presentHwFrameAspect(unsigned width, unsigned height, bool bottomLeftOrigin,
+                                      float aspectRatio) {
+    if (!ready_ || hwColorTex_ == 0 || hwW_ == 0 || hwH_ == 0) return;
+    const unsigned w = width > 0 ? width : hwW_;
+    const unsigned h = height > 0 ? height : hwH_;
+    const float uMax = std::clamp(static_cast<float>(w) / static_cast<float>(hwW_), 0.01f, 1.0f);
+    const float vMax = std::clamp(static_cast<float>(h) / static_cast<float>(hwH_), 0.01f, 1.0f);
+    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin, aspectRatio);
+}
+
 void GlRenderer::presentSoftwareFrame(const void* data,
                                       unsigned width,
                                       unsigned height,
                                       size_t pitch,
                                       enum retro_pixel_format fmt) {
+    presentSoftwareFrameAspect(data, width, height, pitch, fmt, 0.0f);
+}
+
+void GlRenderer::presentSoftwareFrameAspect(const void* data,
+                                            unsigned width,
+                                            unsigned height,
+                                            size_t pitch,
+                                            enum retro_pixel_format fmt,
+                                            float aspectRatio) {
     if (!ready_ || !data || width == 0 || height == 0) return;
 
     rgbaBuf_.resize(static_cast<size_t>(width) * height);
@@ -415,7 +461,7 @@ void GlRenderer::presentSoftwareFrame(const void* data,
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width),
                         static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuf_.data());
     }
-    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false);
+    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false, aspectRatio);
 }
 
 void GlRenderer::destroy() {

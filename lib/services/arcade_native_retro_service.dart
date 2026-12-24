@@ -21,7 +21,7 @@ class ArcadeNativeSessionInfo {
   });
 
   double get aspectRatio =>
-      (width > 0 && height > 0) ? (width / height).clamp(1.0, 2.0) : (4.0 / 3.0);
+      (width > 0 && height > 0) ? (width / height).clamp(0.5, 2.0) : (4.0 / 3.0);
 }
 
 /// Telemetría en tiempo real del núcleo nativo C++ + Motor GGPO Rollback.

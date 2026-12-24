@@ -306,7 +306,18 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
                 if (geom->base_height > 0) gEngine.videoHeight = geom->base_height;
                 if (geom->max_width > 0) gEngine.maxWidth = geom->max_width;
                 if (geom->max_height > 0) gEngine.maxHeight = geom->max_height;
-                if (geom->aspect_ratio > 0.1f) gEngine.aspectRatio = geom->aspect_ratio;
+                // Arcade vertical (FBNeo): el núcleo reporta aspect_ratio ~0.75 (3:4) o 0.75-0.8.
+                // Si la relación de aspecto real del framebuffer es < 1.0, debe respetarse
+                // (juego vertical) y NUNCA forzarse a 4:3 ni 16:9.
+                if (geom->aspect_ratio > 0.1f) {
+                    gEngine.aspectRatio = geom->aspect_ratio;
+                    LOGI("SET_GEOMETRY: %ux%u aspect=%.4f (max=%ux%u)",
+                         gEngine.videoWidth, gEngine.videoHeight, gEngine.aspectRatio,
+                         gEngine.maxWidth, gEngine.maxHeight);
+                } else if (gEngine.videoWidth > 0 && gEngine.videoHeight > 0) {
+                    gEngine.aspectRatio = static_cast<float>(gEngine.videoWidth) /
+                                          static_cast<float>(gEngine.videoHeight);
+                }
             }
             return true;
         }
@@ -319,7 +330,12 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
                 if (av->geometry.base_height > 0) gEngine.videoHeight = av->geometry.base_height;
                 if (av->geometry.max_width > 0) gEngine.maxWidth = av->geometry.max_width;
                 if (av->geometry.max_height > 0) gEngine.maxHeight = av->geometry.max_height;
-                if (av->geometry.aspect_ratio > 0.1f) gEngine.aspectRatio = av->geometry.aspect_ratio;
+                if (av->geometry.aspect_ratio > 0.1f) {
+                    gEngine.aspectRatio = av->geometry.aspect_ratio;
+                } else if (gEngine.videoWidth > 0 && gEngine.videoHeight > 0) {
+                    gEngine.aspectRatio = static_cast<float>(gEngine.videoWidth) /
+                                          static_cast<float>(gEngine.videoHeight);
+                }
             }
             return true;
         }
@@ -431,13 +447,15 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
         if (takeThumb) {
             captureHwThumb(width, height, gEngine.hwCallback.bottom_left_origin);
         }
-        gEngine.gl.presentHwFrame(width, height, gEngine.hwCallback.bottom_left_origin);
+        gEngine.gl.presentHwFrameAspect(width, height, gEngine.hwCallback.bottom_left_origin,
+                                        gEngine.aspectRatio);
         return;
     }
     if (takeThumb) {
         captureSoftwareThumb(data, width, height, pitch, gEngine.pixelFormat);
     }
-    gEngine.gl.presentSoftwareFrame(data, width, height, pitch, gEngine.pixelFormat);
+    gEngine.gl.presentSoftwareFrameAspect(data, width, height, pitch, gEngine.pixelFormat,
+                                          gEngine.aspectRatio);
 }
 
 void retroAudioSampleCb(int16_t left, int16_t right) {

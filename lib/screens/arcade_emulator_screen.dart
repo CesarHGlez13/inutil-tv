@@ -2537,13 +2537,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         },
       );
       final aspect = _ctrlCfg.aspectMode;
+      // Arcade vertical (FBNeo 240x320, aspect < 1.0): el SurfaceTexture debe ser
+      // vertical y centrado, NUNCA forzado a 4:3 ni 16:9 (causaba el estiramiento).
+      final double frameAspect;
+      if (aspect == 'wide') {
+        frameAspect = 16.0 / 9.0;
+      } else if (aspect == 'stretch') {
+        frameAspect = _nativeSession!.aspectRatio;
+      } else {
+        frameAspect = _nativeSession!.aspectRatio;
+      }
       final Widget framed = aspect == 'stretch'
           ? SizedBox.expand(child: textureBody)
-          : AspectRatio(
-              aspectRatio:
-                  aspect == 'wide' ? (16.0 / 9.0) : _nativeSession!.aspectRatio,
-              child: textureBody,
-            );
+          : AspectRatio(aspectRatio: frameAspect, child: textureBody);
       return Container(
         color: Colors.black,
         alignment: Alignment.center,

@@ -1129,7 +1129,7 @@ class _ArcadeControlsStudioSheetState extends State<ArcadeControlsStudioSheet> {
           runSpacing: 8,
           children: [
             for (final entry in const [
-              ('original', 'Original (4:3)'),
+              ('original', 'Original (autodetecta vertical/horizontal)'),
               ('wide', 'Ancha (16:9)'),
               ('stretch', 'Pantalla completa'),
             ])
