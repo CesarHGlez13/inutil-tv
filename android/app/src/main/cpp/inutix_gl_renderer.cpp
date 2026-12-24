@@ -281,7 +281,8 @@ void GlRenderer::drawTexture(GLuint tex,
                              float uMax,
                              float vMax,
                              bool flipY,
-                             float aspectRatio) {
+                             float aspectRatio,
+                             bool rotate90Cw) {
     if (!ready_ || !program_ || tex == 0 || texW == 0 || texH == 0) return;
 
     if (surfaceW_ == 0 || surfaceH_ == 0) {
@@ -301,20 +302,24 @@ void GlRenderer::drawTexture(GLuint tex,
     glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
+    // ── ROTACIÓN 90° CW (arcade vertical -> horizontal) ──────────────────────────────────
+    // RetroArch/GGPOZ: FBNeo entrega el framebuffer 240x320 (alto). El frontend lo rota
+    // 90° en sentido horario para mostrarlo en horizontal (320x240). Sin rotación, el
+    // juego se ve de lado. La rotación se aplica en el quad de vértices/UV (0 costo GPU).
+    // Mapeo CW: (x,y) -> (h-1-y, x); en UV: u' = 1 - v, v' = u.
+    const bool rot = rotate90Cw || rotate90Cw_;
+    const unsigned dispW = rot ? texH : texW;
+    const unsigned dispH = rot ? texW : texH;
+
     // ── ASPECT-RATIO FIT (letterbox/pillarbox): nunca estirar ──────────────────────────────
-    // RetroArch/GGPOZ: si el framebuffer es 240x320 (vertical) y la pantalla es 16:9, el
-    // juego debe verse en el centro sin deformarse. Sin esto, el quad [-1,1]x[-1,1] estira
-    // el framebuffer a toda la pantalla (bug de los arcade verticales tipo Arkanoid).
     float ar = aspectRatio > 0.1f ? aspectRatio
-                                  : static_cast<float>(texW) / static_cast<float>(texH);
+                                  : static_cast<float>(dispW) / static_cast<float>(dispH);
     float surfAr = static_cast<float>(surfaceW_) / static_cast<float>(surfaceH_);
     float vpW = static_cast<float>(surfaceW_);
     float vpH = static_cast<float>(surfaceH_);
     if (ar > surfAr) {
-        // El juego es más ancho que la pantalla → pillarbox (barras laterales)
         vpH = vpW / ar;
     } else if (ar < surfAr) {
-        // El juego es más alto que la pantalla (arcade vertical 3:4) → letterbox (barras arriba/abajo)
         vpW = vpH * ar;
     }
     unsigned vpWi = static_cast<unsigned>(vpW);
@@ -340,12 +345,20 @@ void GlRenderer::drawTexture(GLuint tex,
 
     const float vTop = flipY ? vMax : 0.0f;
     const float vBot = flipY ? 0.0f : vMax;
-    const float verts[16] = {
-        -1.0f, -1.0f, 0.0f, vBot,
-         1.0f, -1.0f, uMax, vBot,
-        -1.0f,  1.0f, 0.0f, vTop,
-         1.0f,  1.0f, uMax, vTop,
-    };
+    float verts[16];
+    if (rot) {
+        // CW 90°: esquina inferior izquierda de la pantalla muestra la esquina superior
+        // izquierda de la textura original (u=0, v=vTop).
+        verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = 0.0f;    verts[3] = vTop;
+        verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = 0.0f;    verts[7] = vBot;
+        verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = uMax;   verts[11] = vTop;
+        verts[12] = 1.0f; verts[13] =  1.0f; verts[14] = uMax;  verts[15] = vBot;
+    } else {
+        verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = 0.0f;   verts[3] = vBot;
+        verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = uMax;   verts[7] = vBot;
+        verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = 0.0f;  verts[11] = vTop;
+        verts[12] = 1.0f; verts[13] =  1.0f; verts[14] = uMax; verts[15] = vTop;
+    }
 
     if (isGles3_) {
         glBindVertexArray(0);
@@ -385,7 +398,7 @@ void GlRenderer::presentHwFrameAspect(unsigned width, unsigned height, bool bott
     const unsigned h = height > 0 ? height : hwH_;
     const float uMax = std::clamp(static_cast<float>(w) / static_cast<float>(hwW_), 0.01f, 1.0f);
     const float vMax = std::clamp(static_cast<float>(h) / static_cast<float>(hwH_), 0.01f, 1.0f);
-    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin, aspectRatio);
+    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin, aspectRatio, rotate90Cw_);
 }
 
 void GlRenderer::presentSoftwareFrame(const void* data,
@@ -461,7 +474,7 @@ void GlRenderer::presentSoftwareFrameAspect(const void* data,
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width),
                         static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuf_.data());
     }
-    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false, aspectRatio);
+    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false, aspectRatio, rotate90Cw_);
 }
 
 void GlRenderer::destroy() {

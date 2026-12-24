@@ -438,6 +438,11 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
     if (!data || width == 0 || height == 0) return;
     if (gEngine.inRollbackFrame.load(std::memory_order_relaxed)) return;
 
+    // Arcade vertical (FBNeo): detectar rotación por framebuffer real (240x320),
+    // no solo por coreName, para cubrir ROMs verticales en cualquier sistema.
+    if (gEngine.coreName.find("FBNeo") != std::string::npos) {
+        gEngine.gl.setRotate90Cw(height > width);
+    }
     gEngine.videoWidth = width;
     gEngine.videoHeight = height;
     gEngine.gl.setCrtFilter(gEngine.crtFilter.load(std::memory_order_relaxed));
@@ -1003,6 +1008,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["pcsx_rearmed_multitap"] = "auto";
     gEngine.coreVars["pcsx_rearmed_multitap1"] = "auto";
     gEngine.coreVars["pcsx_rearmed_multitap2"] = "disabled";
+    // Arcade (FBNeo) — rotación vertical->horizontal en el frontend (GlRenderer 90° CW)
+    gEngine.coreVars["fbneo-vertical-mode"] = "disabled";
     // PSP (PPSSPP — 2x HD 960x544 con auto-frameskip seguro)
     gEngine.coreVars["ppsspp_cpu_core"] = "jit";
     gEngine.coreVars["ppsspp_internal_resolution"] = "960x544";
@@ -1132,6 +1139,11 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
         return JNI_FALSE;
     }
     gEngine.gameLoaded = true;
+
+    // Arcade vertical (FBNeo): si el framebuffer es más alto que ancho (240x320),
+    // rotar 90° CW en el frontend para mostrarlo en horizontal (320x240).
+    gEngine.gl.setRotate90Cw(gEngine.coreName.find("FBNeo") != std::string::npos &&
+                             gEngine.videoHeight > gEngine.videoWidth);
 
     if (api.set_controller_port_device) {
         for (unsigned p = 0; p < 4; ++p) {

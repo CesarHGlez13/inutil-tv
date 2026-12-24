@@ -64,6 +64,11 @@ public:
     void presentHwFrameAspect(unsigned width, unsigned height, bool bottomLeftOrigin,
                               float aspectRatio);
 
+    /// Activa rotación 90° CW del framebuffer vertical (arcade vertical -> horizontal).
+    /// RetroArch/GGPOZ: FBNeo entrega 240x320 (alto) y el frontend lo rota 90° para
+    /// mostrarlo en horizontal. Sin esto, el juego se ve de lado.
+    void setRotate90Cw(bool enabled) { rotate90Cw_ = enabled; }
+
     static retro_proc_address_t getProcAddress(const char* sym);
 
 private:
@@ -74,7 +79,8 @@ private:
                      float uMax,
                      float vMax,
                      bool flipY,
-                     float aspectRatio = 0.0f);
+                     float aspectRatio = 0.0f,
+                     bool rotate90Cw = false);
 
     ANativeWindow* window_ = nullptr;
     EGLDisplay display_ = EGL_NO_DISPLAY;
@@ -85,6 +91,7 @@ private:
     bool isGles3_ = false;
     bool crtFilter_ = false;
     bool surfaceLost_ = false;
+    bool rotate90Cw_ = false;
 
     GLuint program_ = 0;
     GLint locPos_ = -1;

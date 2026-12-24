@@ -262,6 +262,12 @@ void main() {
       expect(gl, contains('pillarbox'));
       expect(nativeSvc, contains('(width / height).clamp(0.5, 2.0)'));
       expect(screen, contains('frameAspect'));
+
+      // Arcade vertical (FBNeo 240x320) debe rotarse 90° CW en el frontend para verse horizontal
+      expect(gl, contains('rotate90Cw'));
+      expect(gl, contains('dispW = rot ? texH : texW'));
+      expect(eng, contains('fbneo-vertical-mode'));
+      expect(eng, contains('setRotate90Cw'));
     });
   });
 }
