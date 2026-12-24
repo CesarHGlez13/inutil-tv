@@ -450,6 +450,33 @@ class InutilFirestoreService {
   /// Devuelve la respuesta cruda para que la capa de arriba decida; no hace el
   /// `ensureFreshIdToken` de los métodos de documento porque el llamante reintenta
   /// en el siguiente cierre de sesión y ahí el token ya estará fresco.
+  /// Switch maestro de monetizacion: `GET metrics/<uid>/paywall`.
+  Future<bool> isArcadePaywallEnabled() async {
+    final resp = await _sendWithRelayFallback(
+      label: 'GET metrics/paywall',
+      urlBuilder: () => Uri.parse(
+          '${FirebaseConfig.firestoreBaseUrl}/metrics/paywall'),
+      send: (url) => _client.get(url, headers: _headers()).timeout(
+            const Duration(seconds: 10)),
+    );
+    if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
+    return jsonDecode(resp.body)['arcadePaywallEnabled'] == true;
+  }
+
+  /// `GET {BASE}/metrics/<uid>/subscription` (JSON plano del relay):
+  /// true si el uid tiene suscripcion paga (trialing/active/past_due).
+  Future<bool> isSubscriptionPaid(String uid) async {
+    final resp = await _sendWithRelayFallback(
+      label: 'GET metrics/$uid/subscription',
+      urlBuilder: () => Uri.parse(
+          '${FirebaseConfig.firestoreBaseUrl}/metrics/$uid/subscription'),
+      send: (url) => _client.get(url, headers: _headers()).timeout(
+            const Duration(seconds: 10)),
+    );
+    if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
+    return jsonDecode(resp.body)['paid'] == true;
+  }
+
   Future<http.Response> postDailyMetrics({
     required String uid,
     required Map<String, dynamic> body,

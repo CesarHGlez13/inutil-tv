@@ -167,7 +167,7 @@ private:
         std::vector<uint8_t> data;
     };
 
-    static constexpr int kCrcHistorySize = 8;
+    static constexpr int kCrcHistorySize = 16;
     struct CrcEntry {
         int32_t frame = -1;
         uint32_t crc = 0;
@@ -228,6 +228,7 @@ private:
     bool peerStalled_ = false;
     uint32_t lastPingSentMs_ = 0;
     uint32_t lastAutoDelayMs_ = 0;
+    uint32_t lastDelayDecreaseMs_ = 0;
     uint32_t lastResyncReqMs_ = 0;
     uint32_t sessionStartMs_ = 0;
 

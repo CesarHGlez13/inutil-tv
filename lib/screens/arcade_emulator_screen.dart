@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_local_server.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
@@ -68,6 +69,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   WebViewController? _controller;
   ArcadeNativeSessionInfo? _nativeSession;
   bool _rollbackActive = false;
+  DateTime? _lastHostResyncAt;
   int _rollbackPlayerCount = 2;
   /// `-1` = Automático adaptativo (optimiza 1..5f según ping/jitter en datos móviles).
   int _rollbackDelay = -1;
@@ -118,11 +120,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       widget.game.consoleId == 'ps1' ||
       widget.game.consoleId == 'psp' ||
       widget.game.consoleId == 'n64';
-  int get _maxRollbackForConsole => _isHeavy3dConsole ? 6 : 18;
+  // PS1/N64/PSP: 12 cubre RTT ~120 ms (7.2f) + jitter sin snapshot periódico.
+  int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
   @override
   void initState() {
     super.initState();
+    ArcadeDailyUsageService.instance.notePlay();
     WidgetsBinding.instance.addObserver(this);
     _showTouchControls = !TvModeService.instance.isTv;
     _useAnalogStick =
@@ -737,7 +741,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         }
         if (m.needsResync) {
           if (!_isRollbackGuest && _mpHost.isRunning && !_resyncInFlight) {
-            unawaited(_triggerManualResync(silent: true));
+            final now = DateTime.now();
+            if (_lastHostResyncAt == null ||
+                now.difference(_lastHostResyncAt!) >=
+                    const Duration(seconds: 8)) {
+              _lastHostResyncAt = now;
+              unawaited(_triggerManualResync(silent: true));
+            }
           } else if (_isRollbackGuest) {
             final now = DateTime.now();
             if (_lastGuestResyncReqAt == null ||
@@ -772,7 +782,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     // Respaldo de baja frecuencia por si EventChannel aún no entrega paquetes
     _rollbackPumpTimer?.cancel();
     _rollbackPumpTimer = Timer.periodic(
-      const Duration(milliseconds: 60),
+      const Duration(milliseconds: 16),
       (_) async {
         if (!mounted || !_isNativeActive || !_rollbackActive) return;
         final pkt = await _nativeRetro.drainOutboundPacket();
@@ -961,6 +971,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       slot + 1,
     ).clamp(2, 4);
     if (_rollbackActive) {
+      // Throttle: un rb_ready por reconexión no debe recapturar snapshot
+      // (SyncHold 2200 ms) más de una vez cada 8 s, salvo que crezca el
+      // número de jugadores. Sin esto, el watchdog del guest (cada ~6 s)
+      // mantenía al host congelado en frame=1 para siempre.
+      final now = DateTime.now();
+      if (_lastHostResyncAt != null &&
+          now.difference(_lastHostResyncAt!) <
+              const Duration(milliseconds: 8000) &&
+          requiredCount <= _rollbackPlayerCount) {
+        return;
+      }
+      _lastHostResyncAt = now;
       final countGrew = requiredCount > _rollbackPlayerCount;
       if (countGrew) {
         _rollbackPlayerCount = requiredCount;
@@ -1140,9 +1162,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         _nativeRetro.releaseSlot(playerSlot);
         unawaited(_nativeRetro.notifyPeerSilent(playerSlot));
       }
+      // No detener el rollback: si el guest se desconecta momentáneamente
+      // (watchdog/reconexión), _handleHostRollbackReady lo re-sincroniza
+      // vía _triggerManualResync. Detenerlo reiniciaba el timeline a 0
+      // y el guest aplicaba snapshots de frame 0 en bucle.
       if (_mpHost.totalPlayers <= 1 && _rollbackActive) {
-        _stopRollbackTimers();
-        unawaited(_nativeRetro.stopRollback());
+        unawaited(_nativeRetro.notifyPeerSilent(playerSlot));
       }
     }
     final ctrl = _controller;
@@ -2545,7 +2570,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       } else if (aspect == 'stretch') {
         frameAspect = _nativeSession!.aspectRatio;
       } else {
-        frameAspect = _nativeSession!.aspectRatio;
+        // Vertical (aspect < 1): el GL rota 90°, así que la superficie
+        // debe ser horizontal (aspect invertido), no una columna vertical.
+        final nativeAspect = _nativeSession!.aspectRatio;
+        frameAspect = nativeAspect < 1.0 ? 1.0 / nativeAspect : nativeAspect;
       }
       final Widget framed = aspect == 'stretch'
           ? SizedBox.expand(child: textureBody)

@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'arcade_catalog_service.dart';
+import 'arcade_daily_usage_service.dart';
 import 'firebase_auth_service.dart';
 import 'network_config_service.dart';
 
@@ -999,6 +1000,10 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     String? wsBaseUrlOverride,
     String? authTokenOverride,
   }) async {
+    if (await ArcadeDailyUsageService.instance.trialExpiredLocal()) {
+      _lastError = 'arcade_trial_expired';
+      return false;
+    }
     if (_running) await stop(notify: false);
     _manualStop = false;
     _reconnecting = false;
@@ -1017,7 +1022,9 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
     _onlinePlayers.clear();
     _ensureHandoffListener();
 
-    return _openOnlineHostSocket(resumeCode: null, isReconnect: false);
+    final ok = await _openOnlineHostSocket(resumeCode: null, isReconnect: false);
+    if (ok) ArcadeDailyUsageService.instance.noteSessionStart();
+    return ok;
   }
 
   Future<bool> _openOnlineHostSocket({
@@ -1730,6 +1737,7 @@ class ArcadeMultiplayerHost extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    ArcadeDailyUsageService.instance.noteSessionEnd();
     unawaited(stop(notify: false));
     super.dispose();
   }
@@ -2265,7 +2273,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
     final headers = await ArcadeMultiplayerHost._buildOnlineAuthHeaders(
       tokenOverride: authTokenOverride,
     );
-    return _connectSocket(
+    final ok = await _connectSocket(
       uri: uri,
       headers: headers,
       isLan: false,
@@ -2273,6 +2281,8 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
       allowAuthRefreshRetry: authTokenOverride == null,
       errorFallback: 'Sala no encontrada o cerrada (revisa el código)',
     );
+    if (ok) ArcadeDailyUsageService.instance.noteSessionStart();
+    return ok;
   }
 
   Future<bool> _connectSocket({
@@ -2566,9 +2576,12 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
             !_connected) {
           return;
         }
+        // 15 s (no 5 s): el ping del relay es 8 s y no actualiza _lastRxAt;
+        // con 5 s el watchdog reconectaba en bucle y cada reconexión
+        // forzaba un snapshot + SyncHold en el host.
         if (DateTime.now().difference(_lastRxAt) >
-            const Duration(milliseconds: 5000)) {
-          debugPrint('[ArcadeMP] Guest watchdog timeout (>5s sin RX); reconectando');
+            const Duration(milliseconds: 15000)) {
+          debugPrint('[ArcadeMP] Guest watchdog timeout (>15s sin RX); reconectando');
           _forceReconnect(immediate: true);
         }
       });
@@ -2700,6 +2713,7 @@ class ArcadeMultiplayerClient extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    ArcadeDailyUsageService.instance.noteSessionEnd();
     onSendInputViaDataChannel = null;
     onReconnected = null;
     unawaited(disconnect(notify: false));

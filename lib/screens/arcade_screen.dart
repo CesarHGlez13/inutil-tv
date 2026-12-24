@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/artwork_cache_service.dart';
@@ -128,9 +129,35 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_gateArcadeTrial());
     _service.addListener(_onServiceChanged);
     _scrollCtrl.addListener(_onScroll);
     unawaited(_bootstrap());
+  }
+
+  /// Arcade es extra de alto valor: tras 2 dias de prueba (primera
+  /// partida) solo entra con suscripcion paga. TV/series/peliculas no
+  /// se tocan: este gate es solo Arcade.
+  Future<void> _gateArcadeTrial() async {
+    if (await ArcadeDailyUsageService.instance.isArcadeUnlocked()) return;
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: const Text('Arcade es Pro'),
+        content: const Text(
+            'Tu prueba de 2 días de Arcade terminó. TV, series y películas '
+            'siguen gratis; Arcade (local y en línea) requiere suscripción.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Entendido'),
+          ),
+        ],
+      ),
+    );
+    if (mounted) Navigator.of(context).pop();
   }
 
   Future<void> _bootstrap() async {

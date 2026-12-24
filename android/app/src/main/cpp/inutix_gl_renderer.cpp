@@ -312,7 +312,9 @@ void GlRenderer::drawTexture(GLuint tex,
     const unsigned dispH = rot ? texW : texH;
 
     // ── ASPECT-RATIO FIT (letterbox/pillarbox): nunca estirar ──────────────────────────────
-    float ar = aspectRatio > 0.1f ? aspectRatio
+    // Tras rotar 90°, el aspect_ratio reportado (vertical, <1) se invierte:
+    // sin esto el viewport quedaba en columna vertical aunque el quad rotara.
+    float ar = aspectRatio > 0.1f ? (rot ? 1.0f / aspectRatio : aspectRatio)
                                   : static_cast<float>(dispW) / static_cast<float>(dispH);
     float surfAr = static_cast<float>(surfaceW_) / static_cast<float>(surfaceH_);
     float vpW = static_cast<float>(surfaceW_);

@@ -438,10 +438,20 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
     if (!data || width == 0 || height == 0) return;
     if (gEngine.inRollbackFrame.load(std::memory_order_relaxed)) return;
 
-    // Arcade vertical (FBNeo): detectar rotación por framebuffer real (240x320),
-    // no solo por coreName, para cubrir ROMs verticales en cualquier sistema.
-    if (gEngine.coreName.find("FBNeo") != std::string::npos) {
-        gEngine.gl.setRotate90Cw(height > width);
+    // Arcade vertical (FBNeo): detectar rotación por framebuffer real (240x320)
+    // o por aspect_ratio < 1.0 (Doh entrega 288x256 ancho>alto pero vertical:
+    // base_width/base_height y aspect_ratio ya vienen intercambiados).
+    // OJO: library_name es "FinalBurn Neo", NO "FBNeo" — comparar solo "FBNeo"
+    // dejaba la rotación siempre desactivada.
+    const bool isFbNeo = gEngine.coreName.find("FBNeo") != std::string::npos ||
+                         gEngine.coreName.find("FinalBurn") != std::string::npos;
+    if (isFbNeo) {
+        gEngine.gl.setRotate90Cw(height > width || gEngine.aspectRatio < 1.0f);
+    }
+    if (gEngine.thumbFrameCounter == 0) {
+        LOGI("VideoRefresh primer frame: %ux%u aspect=%.4f core=%s rotate=%d",
+             width, height, gEngine.aspectRatio, gEngine.coreName.c_str(),
+             gEngine.gl.rotate90Cw());
     }
     gEngine.videoWidth = width;
     gEngine.videoHeight = height;
@@ -750,9 +760,11 @@ void emulationLoop() {
                 std::vector<uint8_t> snap;
                 if (serializeCoreInto(snap)) {
                     const bool isHeavySnap = snap.size() >= (512u * 1024u);
-                    if (isHeavySnap) {
-                        // En PS1/N64/PSP (estados de varios MB), pausar el reloj en este frame exacto
-                        // mientras el invitado descarga/aplica el snapshot (libera al instante al recibir su primer paquete).
+                    if (isHeavySnap && cf < 60) {
+                        // Solo en el join inicial: pausar el reloj mientras el invitado descarga
+                        // el primer snapshot. En estado estacionario el host NO se congela:
+                        // el invitado salta con resetTimelineToFrame y la redundancia UDP (12)
+                        // cubre los frames que el host avanzó de más.
                         gEngine.rollback.beginSyncHold(cf, 2200);
                     }
                     {
@@ -1142,7 +1154,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
 
     // Arcade vertical (FBNeo): si el framebuffer es más alto que ancho (240x320),
     // rotar 90° CW en el frontend para mostrarlo en horizontal (320x240).
-    gEngine.gl.setRotate90Cw(gEngine.coreName.find("FBNeo") != std::string::npos &&
+    gEngine.gl.setRotate90Cw((gEngine.coreName.find("FBNeo") != std::string::npos ||
+                              gEngine.coreName.find("FinalBurn") != std::string::npos) &&
                              gEngine.videoHeight > gEngine.videoWidth);
 
     if (api.set_controller_port_device) {

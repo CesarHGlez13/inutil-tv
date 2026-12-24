@@ -68,6 +68,7 @@ public:
     /// RetroArch/GGPOZ: FBNeo entrega 240x320 (alto) y el frontend lo rota 90° para
     /// mostrarlo en horizontal. Sin esto, el juego se ve de lado.
     void setRotate90Cw(bool enabled) { rotate90Cw_ = enabled; }
+    bool rotate90Cw() const { return rotate90Cw_; }
 
     static retro_proc_address_t getProcAddress(const char* sym);
 
