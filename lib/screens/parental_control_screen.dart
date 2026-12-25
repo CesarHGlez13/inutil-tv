@@ -776,6 +776,20 @@ class _ParentalControlScreenState extends State<ParentalControlScreen> {
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(
+                          'Ocultar sección de adultos (+18)',
+                          style: TextStyle(color: heading, fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          'Quita la Bóveda Privada para ${prof.name}: sin atajos, sin PIN y sin pistas de acceso.',
+                          style: TextStyle(color: sub, fontSize: 12),
+                        ),
+                        value: policy.hideAdultZone,
+                        onChanged: (v) =>
+                            _savePolicy(policy.copyWith(hideAdultZone: v)),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
                           'Fijar ${prof.name} al abrir en este equipo',
                           style: TextStyle(
                             color: heading,

@@ -463,6 +463,20 @@ class InutilFirestoreService {
     return jsonDecode(resp.body)['arcadePaywallEnabled'] == true;
   }
 
+  /// `GET {BASE}/metrics/paywall` (JSON plano del relay): true si el
+  /// servidor oculta la seccion +18 (global o por UID).
+  Future<bool> isAdultZoneHiddenServer() async {
+    final resp = await _sendWithRelayFallback(
+      label: 'GET metrics/paywall (hideAdultZone)',
+      urlBuilder: () => Uri.parse(
+          '${FirebaseConfig.firestoreBaseUrl}/metrics/paywall'),
+      send: (url) => _client.get(url, headers: _headers()).timeout(
+            const Duration(seconds: 10)),
+    );
+    if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
+    return jsonDecode(resp.body)['hideAdultZone'] == true;
+  }
+
   /// `GET {BASE}/metrics/<uid>/subscription` (JSON plano del relay):
   /// true si el uid tiene suscripcion paga (trialing/active/past_due).
   Future<bool> isSubscriptionPaid(String uid) async {

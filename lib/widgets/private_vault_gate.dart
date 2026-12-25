@@ -17,7 +17,8 @@ class PrivateVaultGate {
 
   static Future<void> open(BuildContext context) async {
     final ps = ProfileService.instance;
-    if (ps.isKidsMode) return;
+    await ps.refreshAdultZoneServerFlag();
+    if (!context.mounted || !ps.isAdultZoneAllowed) return;
 
     HapticFeedback.mediumImpact();
     final granted = await showDialog<bool>(
@@ -25,7 +26,7 @@ class PrivateVaultGate {
       barrierDismissible: true,
       builder: (ctx) => _PrivateVaultPinDialog(isSetup: !ps.hasPrivateVaultPin),
     );
-    if (granted != true || !context.mounted || ps.isKidsMode) return;
+    if (granted != true || !context.mounted || !ps.isAdultZoneAllowed) return;
 
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const AdultZoneScreen()),
@@ -35,7 +36,8 @@ class PrivateVaultGate {
   /// Diálogo para cambiar el PIN actual desde dentro de la Bóveda Privada.
   static Future<bool> showChangePinDialog(BuildContext context) async {
     final ps = ProfileService.instance;
-    if (ps.isKidsMode) return false;
+    await ps.refreshAdultZoneServerFlag();
+    if (!context.mounted || !ps.isAdultZoneAllowed) return false;
     final changed = await showDialog<bool>(
       context: context,
       builder: (ctx) => const _ChangeVaultPinDialog(),

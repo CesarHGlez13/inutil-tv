@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
 import 'adult_content_filter.dart';
 import 'firebase_auth_service.dart';
+import 'firebase_firestore_service.dart';
 import 'inutil_cloud_backup_service.dart';
 import 'my_list_service.dart';
 import 'watch_history.dart';
@@ -106,6 +108,10 @@ class ParentalProfilePolicy {
   /// Impide borrar o vaciar descargas desde este perfil.
   final bool blockDownloadsEdit;
 
+  /// Oculta por completo la Bóveda Privada (+18): sin atajos, sin PIN y sin
+  /// pistas de acceso desde este perfil.
+  final bool hideAdultZone;
+
   const ParentalProfilePolicy({
     this.maturity = ParentalMaturityTier.adult,
     this.blockedSections = const {},
@@ -115,6 +121,7 @@ class ParentalProfilePolicy {
     this.bedtimeEndHour = 7,
     this.blockSettings = false,
     this.blockDownloadsEdit = false,
+    this.hideAdultZone = false,
   });
 
   factory ParentalProfilePolicy.unrestricted() => const ParentalProfilePolicy();
@@ -133,6 +140,7 @@ class ParentalProfilePolicy {
         bedtimeEndHour: 7,
         blockSettings: true,
         blockDownloadsEdit: true,
+        hideAdultZone: true,
       );
 
   factory ParentalProfilePolicy.kids() => const ParentalProfilePolicy(
@@ -144,6 +152,7 @@ class ParentalProfilePolicy {
         bedtimeEndHour: 7,
         blockSettings: true,
         blockDownloadsEdit: true,
+        hideAdultZone: true,
       );
 
   factory ParentalProfilePolicy.teen() => const ParentalProfilePolicy(
@@ -155,6 +164,7 @@ class ParentalProfilePolicy {
         bedtimeEndHour: 7,
         blockSettings: true,
         blockDownloadsEdit: false,
+        hideAdultZone: true,
       );
 
   factory ParentalProfilePolicy.presetFor(ParentalMaturityTier tier) =>
@@ -173,7 +183,8 @@ class ParentalProfilePolicy {
       maturity != ParentalMaturityTier.adult ||
       blockedSections.isNotEmpty ||
       dailyLimitMinutes > 0 ||
-      bedtimeEnabled;
+      bedtimeEnabled ||
+      hideAdultZone;
 
   /// Evalúa si [now] cae dentro del horario de descanso configurado.
   bool isBedtimeAt(DateTime now) {
@@ -203,6 +214,7 @@ class ParentalProfilePolicy {
     if (blockedSections.isNotEmpty) {
       parts.add('${blockedSections.length} bloq.');
     }
+    if (hideAdultZone) parts.add('Sin +18');
     return parts.join(' · ');
   }
 
@@ -215,6 +227,7 @@ class ParentalProfilePolicy {
     int? bedtimeEndHour,
     bool? blockSettings,
     bool? blockDownloadsEdit,
+    bool? hideAdultZone,
   }) =>
       ParentalProfilePolicy(
         maturity: maturity ?? this.maturity,
@@ -225,6 +238,7 @@ class ParentalProfilePolicy {
         bedtimeEndHour: (bedtimeEndHour ?? this.bedtimeEndHour).clamp(0, 23),
         blockSettings: blockSettings ?? this.blockSettings,
         blockDownloadsEdit: blockDownloadsEdit ?? this.blockDownloadsEdit,
+        hideAdultZone: hideAdultZone ?? this.hideAdultZone,
       );
 
   Map<String, dynamic> toJson() => {
@@ -236,6 +250,7 @@ class ParentalProfilePolicy {
         'bedtimeEndHour': bedtimeEndHour,
         'blockSettings': blockSettings,
         'blockDownloadsEdit': blockDownloadsEdit,
+        'hideAdultZone': hideAdultZone,
       };
 
   factory ParentalProfilePolicy.fromJson(
@@ -276,6 +291,7 @@ class ParentalProfilePolicy {
       blockDownloadsEdit: j['blockDownloadsEdit'] is bool
           ? j['blockDownloadsEdit'] == true
           : defaultPolicy.blockDownloadsEdit,
+      hideAdultZone: j['hideAdultZone'] == true,
     );
   }
 }
@@ -579,6 +595,24 @@ class ProfileService extends ChangeNotifier {
   bool isSectionAllowed(AppSection section) =>
       !activePolicy.blockedSections.contains(section);
 
+  /// Ocultamiento de +18 impuesto por el servidor (metrics/paywall).
+  bool _serverHideAdultZone = false;
+
+  /// Refresca la bandera de servidor; falla suave (sin red = sin ocultar).
+  Future<void> refreshAdultZoneServerFlag() async {
+    try {
+      _serverHideAdultZone =
+          await InutilFirestoreService.instance.isAdultZoneHiddenServer();
+    } catch (_) {
+      _serverHideAdultZone = false;
+    }
+    notifyListeners();
+  }
+
+  /// Indica si la Bóveda Privada (+18) está permitida para el perfil activo.
+  bool get isAdultZoneAllowed =>
+      !isKidsMode && !activePolicy.hideAdultZone && !_serverHideAdultZone;
+
   /// Exige PIN parental para entrar a Ajustes desde un perfil restringido.
   bool get requiresPinForSettings =>
       hasPin && (activePolicy.blockSettings || isKidsMode);
@@ -795,6 +829,8 @@ class ProfileService extends ChangeNotifier {
     } catch (_) {
       _loaded = true;
     }
+    // Bandera de servidor de +18 (no bloquea el arranque si no hay red).
+    unawaited(refreshAdultZoneServerFlag());
     notifyListeners();
   }
 
