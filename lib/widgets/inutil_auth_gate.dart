@@ -16,6 +16,7 @@ import '../theme/inutix_seasonal_theme.dart';
 import '../theme/new_year_countdown.dart';
 import 'inutil_inactivity_paused_screen.dart';
 import 'inutil_tv_keyboard.dart';
+import 'subscription_sheet.dart';
 import 'tv_focusable.dart';
 
 /// Barrera de autenticación y licencias Firebase para InútilTV.
@@ -1354,13 +1355,39 @@ class InutilLicenseBlockedScreen extends StatefulWidget {
 }
 
 class _InutilLicenseBlockedScreenState
-    extends State<InutilLicenseBlockedScreen> {
+    extends State<InutilLicenseBlockedScreen> with WidgetsBindingObserver {
   bool _isChecking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_isChecking && mounted) {
+      unawaited(_checkStatus());
+    }
+  }
 
   Future<void> _checkStatus() async {
     setState(() => _isChecking = true);
     await InutilAuthService.instance.refreshCurrentUserProfile();
     if (mounted) setState(() => _isChecking = false);
+  }
+
+  Future<void> _openSubscriptions() async {
+    await showSubscriptionSheet(context);
+    if (mounted) {
+      await _checkStatus();
+    }
   }
 
   String _formatDate(DateTime? dt) {
@@ -1613,6 +1640,38 @@ class _InutilLicenseBlockedScreenState
                         ),
                       ),
                       const SizedBox(height: 22),
+                      if ((reason == null || reason.isEmpty) && !isSuspended) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          height: 48,
+                          child: FilledButton.icon(
+                            key: const ValueKey(
+                              'blocked-open-subscriptions-btn',
+                            ),
+                            onPressed: _isChecking ? null : _openSubscriptions,
+                            icon: Icon(
+                              Icons.workspace_premium_rounded,
+                              size: 19,
+                              color: onUserAccent,
+                            ),
+                            label: Text(
+                              isPending
+                                  ? 'Activar con Mercado Pago'
+                                  : 'Renovar con Mercado Pago',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: userAccent,
+                              foregroundColor: onUserAccent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       SizedBox(
                         width: double.infinity,
                         height: 48,

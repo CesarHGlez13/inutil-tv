@@ -43,6 +43,7 @@ class InutilUser {
     this.currentSmartTvDeviceId = '',
     this.phoneSwitchCount = 0,
     this.phoneSwitchMonth = '',
+    this.planId = '',
   });
 
   final String uid;
@@ -76,6 +77,10 @@ class InutilUser {
   /// Cambios de teléfono realizados en el mes en curso (Inútil Music).
   final int phoneSwitchCount;
   final String phoneSwitchMonth;
+
+  /// Identificador de plan de suscripción activo (ej. `tv_pro_monthly`,
+  /// `inutix_combo_annual`, `free_active_15d`), escrito por el webhook/admin.
+  final String planId;
 
   /// Administrador solo por rol (Firebase Auth/Firestore). Ya no se decide
   /// por UID ni por correo hardcodeados: conocer el correo no es un secreto.
@@ -129,6 +134,7 @@ class InutilUser {
         'currentSmartTvDeviceId': currentSmartTvDeviceId,
         'phoneSwitchCount': phoneSwitchCount,
         'phoneSwitchMonth': phoneSwitchMonth,
+        'planId': planId,
       };
 
   factory InutilUser.fromJson(Map<String, dynamic> json) {
@@ -156,6 +162,7 @@ class InutilUser {
       currentSmartTvDeviceId: json['currentSmartTvDeviceId'] as String? ?? '',
       phoneSwitchCount: (json['phoneSwitchCount'] as num?)?.toInt() ?? 0,
       phoneSwitchMonth: json['phoneSwitchMonth'] as String? ?? '',
+      planId: json['planId'] as String? ?? '',
     );
   }
 
@@ -176,6 +183,7 @@ class InutilUser {
     String? currentSmartTvDeviceId,
     int? phoneSwitchCount,
     String? phoneSwitchMonth,
+    String? planId,
   }) {
     return InutilUser(
       uid: uid,
@@ -198,6 +206,7 @@ class InutilUser {
           currentSmartTvDeviceId ?? this.currentSmartTvDeviceId,
       phoneSwitchCount: phoneSwitchCount ?? this.phoneSwitchCount,
       phoneSwitchMonth: phoneSwitchMonth ?? this.phoneSwitchMonth,
+      planId: planId ?? this.planId,
     );
   }
 }
@@ -1458,6 +1467,9 @@ class InutilAuthService extends ChangeNotifier {
           user.phoneSwitchCount,
       phoneSwitchMonth:
           remote['phoneSwitchMonth'] as String? ?? user.phoneSwitchMonth,
+      planId: (remote['planId'] as String?) ??
+          (remote['subscriptionPlanId'] as String?) ??
+          user.planId,
     );
     _lastValidatedAt = DateTime.now();
 

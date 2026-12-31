@@ -27,6 +27,7 @@ import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
 import '../widgets/inutil_update_gate.dart';
 import '../widgets/profile_switcher_sheet.dart';
+import '../widgets/subscription_sheet.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/tv_remote_sheet.dart';
 import 'about_screen.dart';
@@ -859,6 +860,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 6),
                       _copyRow(context, 'ID Equipo', shortDev, deviceId),
+                      const SizedBox(height: 14),
+                      Divider(color: AppColors.dividerFor(context), height: 1),
+                      const SizedBox(height: 12),
+                      TvFocusable(
+                        key: const ValueKey('settings-open-subscriptions-btn'),
+                        onTap: () => showSubscriptionSheet(context),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 11,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.38),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.workspace_premium_rounded,
+                                color: accent,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Planes y Suscripción',
+                                      style: TextStyle(
+                                        color: headingColor,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      'TV Pro y Combo Familia · Mercado Pago',
+                                      style: TextStyle(
+                                        color: subColor,
+                                        fontSize: 11.2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                color: accent,
+                                size: 20,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),

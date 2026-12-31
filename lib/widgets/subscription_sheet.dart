@@ -1,0 +1,1127 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../models/subscription_plan.dart';
+import '../services/firebase_auth_service.dart';
+import '../services/subscriptions_service.dart';
+import '../services/tv_mode_service.dart';
+import '../theme/app_colors.dart';
+import 'tv_focusable.dart';
+
+/// Abre la vista de planes y suscripción de Inutix TV (Mercado Pago Live).
+///
+/// - En móvil: hoja modal inferior deslizable.
+/// - En Smart TV: diálogo centrado navegable con D-Pad.
+Future<bool?> showSubscriptionSheet(
+  BuildContext context, {
+  SubscriptionsService? service,
+}) {
+  final isTv = TvModeService.of(context);
+  if (isTv) {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        backgroundColor: AppColors.cardSurfaceFor(dialogContext),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: AppColors.cardBorderFor(dialogContext)),
+        ),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 660),
+          child: SubscriptionSheet(service: service),
+        ),
+      ),
+    );
+  }
+  return showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    backgroundColor: AppColors.cardSurfaceFor(context),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+    ),
+    builder: (_) => SubscriptionSheet(service: service),
+  );
+}
+
+class SubscriptionSheet extends StatefulWidget {
+  const SubscriptionSheet({
+    super.key,
+    this.service,
+    this.userOverride,
+  });
+
+  final SubscriptionsService? service;
+
+  /// Usuario fijo opcional para pruebas de widget deterministas.
+  final InutilUser? userOverride;
+
+  @override
+  State<SubscriptionSheet> createState() => _SubscriptionSheetState();
+}
+
+class _SubscriptionSheetState extends State<SubscriptionSheet>
+    with WidgetsBindingObserver {
+  SubscriptionsService get _service =>
+      widget.service ?? SubscriptionsService.instance;
+
+  SubscriptionCatalog _catalog = const SubscriptionCatalog();
+  bool _loadingPlans = true;
+  bool _loadFailed = false;
+  bool _showMusicOnlyPlans = false;
+
+  String? _busyPlanId;
+  bool _checkingStatus = false;
+  bool _awaitingPaymentReturn = false;
+  String? _pendingInitPoint;
+  String? _pendingPlanName;
+  String? _statusMessage;
+  bool _statusIsError = false;
+  bool _statusIsSuccess = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadCatalog(forceRefresh: false));
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _awaitingPaymentReturn &&
+        !_checkingStatus &&
+        mounted) {
+      unawaited(_checkSubscriptionStatus(fromResume: true));
+    }
+  }
+
+  Future<void> _loadCatalog({required bool forceRefresh}) async {
+    if (mounted) {
+      setState(() {
+        _loadingPlans = true;
+        _loadFailed = false;
+      });
+    }
+    final catalog = await _service.fetchCatalog(forceRefresh: forceRefresh);
+    if (!mounted) return;
+    setState(() {
+      _catalog = catalog;
+      _loadingPlans = false;
+      _loadFailed = catalog.isEmpty;
+    });
+  }
+
+  Future<void> _startCheckout(SubscriptionPlan plan) async {
+    if (!plan.isCheckoutEligible || _busyPlanId != null) return;
+    final isTv = TvModeService.instance.isTv;
+    setState(() {
+      _busyPlanId = plan.id;
+      _statusMessage = null;
+      _statusIsError = false;
+      _statusIsSuccess = false;
+    });
+
+    final result = await _service.createCheckout(
+      plan: plan,
+      provider: _catalog.defaultProvider,
+    );
+    if (!mounted) return;
+
+    if (!result.ok || !result.hasValidInitPoint) {
+      setState(() {
+        _busyPlanId = null;
+        _statusMessage = result.errorMessage ??
+            'No pudimos abrir Mercado Pago. Inténtalo de nuevo.';
+        _statusIsError = true;
+        _statusIsSuccess = false;
+      });
+      return;
+    }
+
+    // En Smart TV siempre mostramos QR escaneable; en móvil abrimos directamente
+    // en navegador externo (LaunchMode.externalApplication) y si falla mostramos QR.
+    bool launched = false;
+    if (!isTv) {
+      launched = await _service.openCheckoutUrl(result.initPoint);
+    }
+    if (!mounted) return;
+
+    setState(() {
+      _busyPlanId = null;
+      _awaitingPaymentReturn = true;
+      _pendingInitPoint = result.initPoint;
+      _pendingPlanName = plan.name;
+      _statusIsError = false;
+      _statusIsSuccess = false;
+      _statusMessage = launched
+          ? 'Abrimos Mercado Pago en tu navegador. Al completar el pago vuelve aquí y tu cuenta se activará automáticamente.'
+          : isTv
+              ? 'Escanea el código QR con tu celular para completar el pago en Mercado Pago y luego pulsa «Comprobar estado».'
+              : 'No se encontró un navegador externo. Escanea el código QR o copia el enlace de Mercado Pago.';
+    });
+  }
+
+  Future<void> _checkSubscriptionStatus({bool fromResume = false}) async {
+    if (_checkingStatus) return;
+    setState(() {
+      _checkingStatus = true;
+      if (!fromResume) {
+        _statusMessage = 'Verificando estado de tu cuenta…';
+        _statusIsError = false;
+        _statusIsSuccess = false;
+      }
+    });
+
+    final status = await _service.refreshSubscriptionStatus();
+    if (!mounted) return;
+
+    final activated = status.licenseValid || status.subscriptionPaid;
+    setState(() {
+      _checkingStatus = false;
+      if (activated) {
+        _awaitingPaymentReturn = false;
+        _pendingInitPoint = null;
+        _statusMessage =
+            '¡Suscripción confirmada! Tu cuenta Inutix ya está activa.';
+        _statusIsError = false;
+        _statusIsSuccess = true;
+      } else {
+        _statusMessage = fromResume
+            ? 'Aún no llega la confirmación de Mercado Pago. Si acabas de pagar, espera unos segundos y pulsa «Comprobar estado».'
+            : 'Tu cuenta aún aparece sin pago confirmado. Si ya autorizaste el cobro en Mercado Pago, reintenta en unos segundos.';
+        _statusIsError = false;
+        _statusIsSuccess = false;
+      }
+    });
+
+    if (activated && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('¡Suscripción activada! Bienvenido a Inutix Pro.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  List<SubscriptionPlan> _orderedVisiblePlans() {
+    final tvAndCombo = <SubscriptionPlan>[];
+    final musicOnly = <SubscriptionPlan>[];
+    SubscriptionPlan? freePlan;
+
+    for (final p in _catalog.plans) {
+      if (p.isFree || p.id == 'free_active_15d') {
+        freePlan = p;
+      } else if (p.appliesToTv) {
+        tvAndCombo.add(p);
+      } else {
+        musicOnly.add(p);
+      }
+    }
+
+    // Prioriza planes de Inutix TV y Combo Familia (mensual/anual).
+    tvAndCombo.sort((a, b) {
+      int weight(SubscriptionPlan p) {
+        if (p.id == 'inutix_combo_monthly') return 0;
+        if (p.id == 'tv_pro_monthly') return 1;
+        if (p.id == 'inutix_combo_annual') return 2;
+        if (p.id == 'tv_pro_annual') return 3;
+        return 4;
+      }
+
+      return weight(a).compareTo(weight(b));
+    });
+
+    return <SubscriptionPlan>[
+      ...tvAndCombo,
+      if (_showMusicOnlyPlans) ...musicOnly,
+      if (freePlan != null) freePlan,
+    ];
+  }
+
+  String _resolveCurrentPlanLabel(InutilUser? user) {
+    final pid = user?.planId.trim() ?? '';
+    if (pid.isEmpty) {
+      if (user == null) return 'Sin cuenta';
+      if (user.isAdmin || user.isPermanent) return 'Licencia Permanente';
+      return user.licenseValid ? 'Cuenta activa' : 'Sin plan activo';
+    }
+    for (final p in _catalog.plans) {
+      if (p.id == pid) return p.name;
+    }
+    return pid;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: InutilAuthService.instance,
+      builder: (context, _) {
+        final user = widget.userOverride ?? InutilAuthService.instance.currentUser;
+        final accent = AppColors.accentFor(context);
+        final onAccent = AppColors.onAccentFor(context);
+        final heading = AppColors.contentHeadingFor(context);
+        final sub = AppColors.contentSubtitleFor(context);
+        final elevated = AppColors.elevatedSurfaceFor(context);
+        final border = AppColors.cardBorderFor(context);
+        final isTv = TvModeService.of(context);
+        final maxHeight = MediaQuery.sizeOf(context).height * (isTv ? 0.86 : 0.88);
+        final visiblePlans = _orderedVisiblePlans();
+        final hasMusicOnly = _catalog.plans.any(
+          (p) => !p.isFree && !p.appliesToTv && p.appliesToMusic,
+        );
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Cabecera
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.workspace_premium_rounded,
+                        color: accent,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Planes y Suscripción',
+                            style: TextStyle(
+                              color: heading,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          Text(
+                            'Pago seguro en Mercado Pago · Activación automática',
+                            style: TextStyle(
+                              color: sub,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TvFocusable(
+                      onTap: () => Navigator.of(context).pop(_statusIsSuccess),
+                      borderRadius: BorderRadius.circular(20),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(Icons.close_rounded, color: sub, size: 22),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                if (user != null) ...[
+                  _CurrentAccountSummaryCard(
+                    user: user,
+                    planLabel: _resolveCurrentPlanLabel(user),
+                    accent: accent,
+                    heading: heading,
+                    sub: sub,
+                    surface: elevated,
+                    border: border,
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                if (_statusMessage != null) ...[
+                  _StatusBanner(
+                    message: _statusMessage!,
+                    isError: _statusIsError,
+                    isSuccess: _statusIsSuccess,
+                    showCheckButton: _awaitingPaymentReturn,
+                    checking: _checkingStatus,
+                    accent: accent,
+                    onAccent: onAccent,
+                    heading: heading,
+                    onCheckPressed: () =>
+                        unawaited(_checkSubscriptionStatus(fromResume: false)),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                if (_pendingInitPoint != null &&
+                    (isTv || _awaitingPaymentReturn)) ...[
+                  _CheckoutQrFallbackCard(
+                    initPoint: _pendingInitPoint!,
+                    planName: _pendingPlanName ?? 'Suscripción Inutix',
+                    isTv: isTv,
+                    accent: accent,
+                    onAccent: onAccent,
+                    heading: heading,
+                    sub: sub,
+                    surface: elevated,
+                    border: border,
+                    onOpenBrowser: () =>
+                        unawaited(_service.openCheckoutUrl(_pendingInitPoint!)),
+                    onCopyLink: () {
+                      Clipboard.setData(ClipboardData(text: _pendingInitPoint!));
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        const SnackBar(
+                          content: Text('Enlace de Mercado Pago copiado'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                // Lista de planes
+                Flexible(
+                  child: _loadingPlans
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 38),
+                          child: Center(
+                            child: CircularProgressIndicator(
+                              key: const ValueKey('subscription-plans-loading'),
+                              color: accent,
+                            ),
+                          ),
+                        )
+                      : (_loadFailed || visiblePlans.isEmpty)
+                          ? _EmptyPlansCard(
+                              accent: accent,
+                              onAccent: onAccent,
+                              heading: heading,
+                              sub: sub,
+                              onRetry: () =>
+                                  unawaited(_loadCatalog(forceRefresh: true)),
+                            )
+                          : ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: visiblePlans.length + 1,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 10),
+                              itemBuilder: (context, idx) {
+                                if (idx == visiblePlans.length) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (hasMusicOnly)
+                                        Center(
+                                          child: TextButton.icon(
+                                            key: const ValueKey(
+                                              'subscription-toggle-music-plans',
+                                            ),
+                                            onPressed: () => setState(() {
+                                              _showMusicOnlyPlans =
+                                                  !_showMusicOnlyPlans;
+                                            }),
+                                            icon: Icon(
+                                              _showMusicOnlyPlans
+                                                  ? Icons.expand_less_rounded
+                                                  : Icons.expand_more_rounded,
+                                              size: 18,
+                                              color: accent,
+                                            ),
+                                            label: Text(
+                                              _showMusicOnlyPlans
+                                                  ? 'Ocultar planes solo Inutix Music'
+                                                  : 'Ver también planes solo Inutix Music',
+                                              style: TextStyle(
+                                                color: accent,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Text(
+                                          'Precios en MXN procesados por Mercado Pago. '
+                                          'Al autorizar el pago, tu cuenta se activa automáticamente al regresar.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: sub,
+                                            fontSize: 11,
+                                            height: 1.35,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                }
+
+                                final plan = visiblePlans[idx];
+                                final isCurrent = user != null &&
+                                    user.planId.trim().isNotEmpty &&
+                                    user.planId.trim() == plan.id;
+                                return _PlanCard(
+                                  plan: plan,
+                                  isCurrent: isCurrent,
+                                  isBusy: _busyPlanId == plan.id,
+                                  anyBusy: _busyPlanId != null,
+                                  accent: accent,
+                                  onAccent: onAccent,
+                                  heading: heading,
+                                  sub: sub,
+                                  surface: elevated,
+                                  border: border,
+                                  onSubscribe: plan.isCheckoutEligible
+                                      ? () => unawaited(_startCheckout(plan))
+                                      : null,
+                                );
+                              },
+                            ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CurrentAccountSummaryCard extends StatelessWidget {
+  const _CurrentAccountSummaryCard({
+    required this.user,
+    required this.planLabel,
+    required this.accent,
+    required this.heading,
+    required this.sub,
+    required this.surface,
+    required this.border,
+  });
+
+  final InutilUser user;
+  final String planLabel;
+  final Color accent;
+  final Color heading;
+  final Color sub;
+  final Color surface;
+  final Color border;
+
+  @override
+  Widget build(BuildContext context) {
+    final isPending = user.status == 'pending' && !user.isAdmin;
+    final isSuspended = !user.isAdmin && !user.isActive && !isPending;
+    final isExpired = !user.isAdmin && !isPending && user.isExpired;
+
+    final String badgeText;
+    final Color badgeColor;
+    if (isSuspended) {
+      badgeText = 'Suspendida';
+      badgeColor = Colors.redAccent;
+    } else if (isPending) {
+      badgeText = 'Pendiente';
+      badgeColor = const Color(0xFFF59E0B);
+    } else if (isExpired) {
+      badgeText = 'Vencida';
+      badgeColor = Colors.redAccent;
+    } else if (user.isAdmin || user.isPermanent) {
+      badgeText = 'Permanente';
+      badgeColor = accent;
+    } else {
+      badgeText = '${user.daysRemaining}d restantes';
+      badgeColor = const Color(0xFF10B981);
+    }
+
+    return Container(
+      key: const ValueKey('subscription-current-plan'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Tu cuenta · ${user.email}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: sub,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  planLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: badgeColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
+            ),
+            child: Text(
+              badgeText,
+              style: TextStyle(
+                color: badgeColor,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({
+    required this.message,
+    required this.isError,
+    required this.isSuccess,
+    required this.showCheckButton,
+    required this.checking,
+    required this.accent,
+    required this.onAccent,
+    required this.heading,
+    required this.onCheckPressed,
+  });
+
+  final String message;
+  final bool isError;
+  final bool isSuccess;
+  final bool showCheckButton;
+  final bool checking;
+  final Color accent;
+  final Color onAccent;
+  final Color heading;
+  final VoidCallback onCheckPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = isError
+        ? Colors.redAccent
+        : isSuccess
+            ? const Color(0xFF10B981)
+            : accent;
+    return Container(
+      key: const ValueKey('subscription-status-banner'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tone.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: tone.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                isError
+                    ? Icons.error_outline_rounded
+                    : isSuccess
+                        ? Icons.check_circle_rounded
+                        : Icons.open_in_browser_rounded,
+                color: tone,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (showCheckButton) ...[
+            const SizedBox(height: 10),
+            TvFocusable(
+              key: const ValueKey('subscription-check-status-btn'),
+              onTap: checking ? null : onCheckPressed,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 14),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: accent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (checking)
+                      SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: onAccent,
+                        ),
+                      )
+                    else
+                      Icon(Icons.refresh_rounded, size: 16, color: onAccent),
+                    const SizedBox(width: 6),
+                    Text(
+                      checking ? 'Comprobando…' : 'Comprobar estado',
+                      style: TextStyle(
+                        color: onAccent,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CheckoutQrFallbackCard extends StatelessWidget {
+  const _CheckoutQrFallbackCard({
+    required this.initPoint,
+    required this.planName,
+    required this.isTv,
+    required this.accent,
+    required this.onAccent,
+    required this.heading,
+    required this.sub,
+    required this.surface,
+    required this.border,
+    required this.onOpenBrowser,
+    required this.onCopyLink,
+  });
+
+  final String initPoint;
+  final String planName;
+  final bool isTv;
+  final Color accent;
+  final Color onAccent;
+  final Color heading;
+  final Color sub;
+  final Color surface;
+  final Color border;
+  final VoidCallback onOpenBrowser;
+  final VoidCallback onCopyLink;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('subscription-checkout-qr-card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: QrImageView(
+              data: initPoint,
+              size: isTv ? 104 : 78,
+              backgroundColor: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  planName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: heading,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'Escanea con tu celular o abre Mercado Pago para autorizar.',
+                  style: TextStyle(color: sub, fontSize: 11.2, height: 1.3),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    TvFocusable(
+                      onTap: onOpenBrowser,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          'Abrir navegador',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (!isTv)
+                      TvFocusable(
+                        onTap: onCopyLink,
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: border),
+                          ),
+                          child: Text(
+                            'Copiar enlace',
+                            style: TextStyle(
+                              color: sub,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlanCard extends StatelessWidget {
+  const _PlanCard({
+    required this.plan,
+    required this.isCurrent,
+    required this.isBusy,
+    required this.anyBusy,
+    required this.accent,
+    required this.onAccent,
+    required this.heading,
+    required this.sub,
+    required this.surface,
+    required this.border,
+    required this.onSubscribe,
+  });
+
+  final SubscriptionPlan plan;
+  final bool isCurrent;
+  final bool isBusy;
+  final bool anyBusy;
+  final Color accent;
+  final Color onAccent;
+  final Color heading;
+  final Color sub;
+  final Color surface;
+  final Color border;
+  final VoidCallback? onSubscribe;
+
+  @override
+  Widget build(BuildContext context) {
+    final highlighted = plan.isCombo && plan.isCheckoutEligible;
+    final meta = <String>[
+      if (plan.cycleDays > 0)
+        plan.cycleDays >= 360
+            ? '${plan.cycleDays} días (Anual)'
+            : '${plan.cycleDays} días',
+      if (plan.deviceLimit > 0)
+        plan.deviceLimit == 1
+            ? '1 dispositivo'
+            : '${plan.deviceLimit} dispositivos',
+      if (plan.isCombo) 'TV + Music' else if (plan.appliesToTv) 'Solo TV' else 'Solo Music',
+    ];
+
+    return Container(
+      key: ValueKey('subscription-plan-${plan.id}'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: highlighted ? accent.withValues(alpha: 0.08) : surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isCurrent || highlighted
+              ? accent.withValues(alpha: 0.52)
+              : border,
+          width: isCurrent || highlighted ? 1.2 : 0.9,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      plan.name,
+                      style: TextStyle(
+                        color: heading,
+                        fontSize: 13.8,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (highlighted)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'TV + Music',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 9.8,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    if (isCurrent)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'Tu plan',
+                          style: TextStyle(
+                            color: Color(0xFF10B981),
+                            fontSize: 9.8,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  plan.formattedPrice(),
+                  style: TextStyle(
+                    color: plan.isCheckoutEligible ? accent : sub,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                if (meta.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    meta.join(' · '),
+                    style: TextStyle(color: sub, fontSize: 11.2),
+                  ),
+                ],
+                if (!plan.isCheckoutEligible) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Solo informativo · No requiere pago en Mercado Pago.',
+                    key: ValueKey('subscription-info-only-${plan.id}'),
+                    style: TextStyle(
+                      color: sub,
+                      fontSize: 10.8,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          if (plan.isCheckoutEligible)
+            TvFocusable(
+              key: ValueKey('subscription-buy-${plan.id}'),
+              onTap: anyBusy ? null : onSubscribe,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: anyBusy && !isBusy
+                      ? accent.withValues(alpha: 0.45)
+                      : accent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: isBusy
+                    ? SizedBox.square(
+                        dimension: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: onAccent,
+                        ),
+                      )
+                    : Text(
+                        'Suscribirme',
+                        style: TextStyle(
+                          color: onAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: border),
+              ),
+              child: Text(
+                'Informativo',
+                style: TextStyle(
+                  color: sub,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyPlansCard extends StatelessWidget {
+  const _EmptyPlansCard({
+    required this.accent,
+    required this.onAccent,
+    required this.heading,
+    required this.sub,
+    required this.onRetry,
+  });
+
+  final Color accent;
+  final Color onAccent;
+  final Color heading;
+  final Color sub;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      key: const ValueKey('subscription-plans-empty'),
+      padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 36, color: sub),
+          const SizedBox(height: 10),
+          Text(
+            'No pudimos cargar los planes en este momento.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: heading,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 14),
+          TvFocusable(
+            key: const ValueKey('subscription-plans-retry'),
+            onTap: onRetry,
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+              decoration: BoxDecoration(
+                color: accent,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                'Reintentar',
+                style: TextStyle(
+                  color: onAccent,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

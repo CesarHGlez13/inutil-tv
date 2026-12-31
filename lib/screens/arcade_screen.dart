@@ -16,6 +16,7 @@ import '../widgets/arcade/arcade_console_showcase.dart';
 import '../widgets/arcade_detail_modal.dart';
 import '../widgets/arcade_poster_card.dart';
 import '../widgets/fast_artwork.dart';
+import '../widgets/subscription_sheet.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_emulator_screen.dart';
 import 'arcade_multiplayer_controller_screen.dart';
@@ -141,22 +142,35 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   Future<void> _gateArcadeTrial() async {
     if (await ArcadeDailyUsageService.instance.isArcadeUnlocked()) return;
     if (!mounted) return;
-    await showDialog<void>(
+    final openPlans = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('Arcade es Pro'),
         content: const Text(
             'Tu prueba de 2 días de Arcade terminó. TV, series y películas '
             'siguen gratis; Arcade (local y en línea) requiere suscripción.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('Entendido'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            icon: const Icon(Icons.workspace_premium_rounded, size: 18),
+            label: const Text('Ver planes Pro'),
           ),
         ],
       ),
     );
+    if (!mounted) return;
+    if (openPlans == true) {
+      await showSubscriptionSheet(context);
+      if (!mounted) return;
+      if (await ArcadeDailyUsageService.instance.isArcadeUnlocked()) {
+        return;
+      }
+    }
     if (mounted) Navigator.of(context).pop();
   }
 
