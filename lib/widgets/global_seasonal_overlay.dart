@@ -18,7 +18,8 @@ bool get _isFlutterTestGlobalOverlay {
 
 /// Returns `true` only when the app-wide ambient overlay is allowed to render:
 /// an active seasonal theme, a resolved user timezone, and the user's own zone
-/// is on the exact celebration day (`00:00`–`23:59` local) for that theme.
+/// is inside the exact celebration window (e.g. Christmas Dec 24–25, New Year
+/// Jan 1 `00:00`–`11:59` local) for that theme.
 @visibleForTesting
 bool shouldRenderGlobalSeasonalOverlay({
   required ActiveSeasonalTheme activeTheme,
@@ -38,11 +39,11 @@ bool shouldRenderGlobalSeasonalOverlay({
 
 /// Single app-wide seasonal overlay mounted once inside `MaterialApp.builder`.
 ///
-/// Renders full-screen ambient atmospherics **exclusively** on the user's own
-/// timezone exact celebration day (`00:00`–`23:59` local) for any seasonal
-/// theme (e.g. Christmas Dec 24–25, New Year Dec 31–Jan 1 within the
-/// noon-to-noon window, Día de Reyes Jan 5–6). Pre-season and season-only
-/// themes (`christmasLight`, `winter`) are always suppressed full-screen.
+/// Renders full-screen ambient atmospherics **exclusively** during the user's
+/// own timezone celebration window for any seasonal theme (e.g. Christmas
+/// Dec 24–25, New Year Jan 1 `00:00`–`11:59` local, Día de Reyes Jan 5–6).
+/// Pre-season and season-only themes (`christmasLight`, `winter`) are always
+/// suppressed full-screen.
 class InutixGlobalSeasonalOverlay extends StatefulWidget {
   const InutixGlobalSeasonalOverlay({
     super.key,

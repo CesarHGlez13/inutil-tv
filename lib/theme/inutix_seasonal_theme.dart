@@ -476,7 +476,7 @@ bool isSeasonalCelebrationDay(
     ActiveSeasonalTheme.christmas =>
       m == DateTime.december && (d == 24 || d == 25),
     ActiveSeasonalTheme.newYear =>
-      isNewYearWindowForUserZone(now: reference, userZoneSpec: userZoneSpec),
+      m == DateTime.january && d == 1 && local.hour < 12,
     ActiveSeasonalTheme.threeKings => m == DateTime.january &&
         (d == 5 || d == 6) &&
         _hispanicThreeKingsCountries.contains(cc),
@@ -753,7 +753,7 @@ String? resolveSeasonalGreeting({
   if (m == 12 && (d == 24 || d == 25)) {
     return withName('¡Feliz Navidad', 'Merry Christmas', 'Feliz Natal');
   }
-  if ((m == 12 && d == 31) || (m == 1 && d == 1)) {
+  if (m == 1 && d == 1) {
     return withName('¡Feliz Año Nuevo', 'Happy New Year', 'Feliz Ano Novo');
   }
   // Día de Reyes (Jan 6) — MX & Hispanic LATAM

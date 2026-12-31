@@ -399,10 +399,12 @@ void main() {
   });
 
   group('InutixGlobalSeasonalOverlay — PROHIBIDO pantalla completa fuera de día exacto', () {
-    testWidgets('suprime pantalla completa en 30 dic (winter) y 31 dic 11:59 CDMX', (tester) async {
+    testWidgets('suprime pantalla completa en 30 dic (winter), 31 dic víspera (11:59 y 12:00 CDMX) y 1 ene >=12:00', (tester) async {
       for (final instant in [
         DateTime.utc(2026, 12, 30, 18, 0), // 30 dic 12:00 CDMX
         DateTime.utc(2026, 12, 31, 17, 59), // 31 dic 11:59 CDMX (Sídney ya 1 ene!)
+        DateTime.utc(2026, 12, 31, 18, 0), // 31 dic 12:00 CDMX (víspera: solo header/countdown, no pantalla completa)
+        DateTime.utc(2027, 1, 1, 5, 59), // 31 dic 23:59 CDMX (víspera)
         DateTime.utc(2027, 1, 1, 18, 0), // 1 ene 12:00 CDMX
         DateTime.utc(2026, 12, 15, 18, 0), // christmasLight
       ]) {
@@ -421,11 +423,11 @@ void main() {
       }
     });
 
-    testWidgets('renderiza globalAmbient solo en día exacto (24-25 dic, 31 dic 12:00 -> 1 ene 11:59)', (tester) async {
+    testWidgets('renderiza globalAmbient solo en día exacto (24-25 dic, 1 ene 00:00 -> 11:59 CDMX)', (tester) async {
       for (final instant in [
         DateTime.utc(2026, 12, 24, 18, 0), // 24 dic CDMX -> christmas
-        DateTime.utc(2026, 12, 31, 18, 0), // 31 dic 12:00 CDMX -> newYear
-        DateTime.utc(2027, 1, 1, 6, 30), // 1 ene 00:30 CDMX -> newYear
+        DateTime.utc(2027, 1, 1, 6, 0), // 1 ene 00:00 CDMX -> newYear
+        DateTime.utc(2027, 1, 1, 17, 59), // 1 ene 11:59 CDMX -> newYear
       ]) {
         await tester.pumpWidget(
           MaterialApp(
@@ -440,6 +442,45 @@ void main() {
         await tester.pump();
         expect(find.byType(InutixSeasonalOverlay), findsOneWidget);
       }
+    });
+
+    test('saludo ¡Feliz Año Nuevo! solo aparece el 1 ene (nunca el 31 dic)', () {
+      expect(
+        resolveSeasonalGreeting(
+          now: DateTime(2026, 12, 31, 11, 0),
+          countryCode: 'MX',
+          spanish: true,
+          firstName: 'Cesar',
+        ),
+        isNull,
+      );
+      expect(
+        resolveSeasonalGreeting(
+          now: DateTime(2026, 12, 31, 23, 59),
+          countryCode: 'MX',
+          spanish: true,
+          firstName: 'Cesar',
+        ),
+        isNull,
+      );
+      expect(
+        resolveSeasonalGreeting(
+          now: DateTime(2027, 1, 1, 0, 0),
+          countryCode: 'MX',
+          spanish: true,
+          firstName: 'Cesar',
+        ),
+        '¡Feliz Año Nuevo, Cesar!',
+      );
+      expect(
+        resolveSeasonalGreeting(
+          now: DateTime(2027, 1, 1, 16, 30),
+          countryCode: 'MX',
+          spanish: true,
+          firstName: 'Cesar',
+        ),
+        '¡Feliz Año Nuevo, Cesar!',
+      );
     });
   });
 

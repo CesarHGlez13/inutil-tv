@@ -466,16 +466,24 @@ class _HomeTabState extends State<HomeTab> {
                     child: Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            _greetingText(),
-                            key: const ValueKey('home-contextual-greeting'),
-                            style: appSectionTitleStyle(context).copyWith(
-                              fontSize: 21,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              _greetingText(),
+                              key: const ValueKey('home-contextual-greeting'),
+                              maxLines: 1,
+                              softWrap: false,
+                              style: appSectionTitleStyle(context).copyWith(
+                                fontSize: 23.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.55,
+                                height: 1.14,
+                              ),
                             ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         TvFocusable(
                           key: const ValueKey(
                               'home-refresh-recommendations-btn'),
@@ -516,6 +524,12 @@ class _HomeTabState extends State<HomeTab> {
                     ),
                   ),
                   const SizedBox(height: 10),
+                  const NewYearCountdownBanner(
+                    horizontalPadding: appPagePaddingHorizontal,
+                  ),
+                  const TrialStatusBanner(
+                    horizontalPadding: appPagePaddingHorizontal,
+                  ),
                   Focus(
                     onKeyEvent: (node, event) {
                       if (showHero &&
@@ -588,12 +602,6 @@ class _HomeTabState extends State<HomeTab> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const NewYearCountdownBanner(
-                    horizontalPadding: appPagePaddingHorizontal,
-                  ),
-                  const TrialStatusBanner(
-                    horizontalPadding: appPagePaddingHorizontal,
-                  ),
 
                   if (featured.isEmpty &&
                       liveMovies.isEmpty &&

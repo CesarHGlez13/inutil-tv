@@ -79,6 +79,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
   String? _busyPlanId;
   bool _checkingStatus = false;
   bool _awaitingPaymentReturn = false;
+  bool _lastLaunchFailed = false;
   String? _pendingInitPoint;
   String? _pendingPlanName;
   String _pendingPlanId = '';
@@ -169,6 +170,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
     setState(() {
       _busyPlanId = null;
       _awaitingPaymentReturn = true;
+      _lastLaunchFailed = !launched;
       _pendingInitPoint = result.initPoint;
       _pendingPlanName = plan.name;
       _pendingPlanId = plan.id;
@@ -180,12 +182,13 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
           ? 'Abrimos Mercado Pago en tu navegador. Al completar el pago vuelve aquí y tu cuenta se activará automáticamente.'
           : isTv
               ? 'Escanea el código QR con tu celular para completar el pago en Mercado Pago y luego pulsa «Comprobar estado».'
-              : 'No se encontró un navegador externo. Escanea el código QR o copia el enlace de Mercado Pago.';
+              : 'No se encontró un navegador compatible. Escanea el código QR o copia el enlace de Mercado Pago.';
     });
   }
 
   Future<void> _checkSubscriptionStatus({bool fromResume = false}) async {
     if (_checkingStatus) return;
+    final awaitingCheckout = _awaitingPaymentReturn;
     setState(() {
       _checkingStatus = true;
       if (!fromResume) {
@@ -197,6 +200,18 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
 
     final status = await _service.refreshSubscriptionStatus();
     if (!mounted) return;
+
+    if (!awaitingCheckout) {
+      setState(() {
+        _checkingStatus = false;
+        if (!fromResume) {
+          _statusMessage = 'Estado de tu cuenta actualizado.';
+          _statusIsError = false;
+          _statusIsSuccess = false;
+        }
+      });
+      return;
+    }
 
     final afterUser = status.user ?? widget.userOverride;
     final activated = SubscriptionsService.isCheckoutConfirmed(
@@ -210,6 +225,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
       _checkingStatus = false;
       if (activated) {
         _awaitingPaymentReturn = false;
+        _lastLaunchFailed = false;
         _pendingInitPoint = null;
         _statusMessage =
             '¡Suscripción confirmada! Tu cuenta Inutix ya está activa.';
@@ -249,12 +265,12 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
       }
     }
 
-    // Prioriza los planes unificados Inutix Music + TV: Mensual, Anual (ahorro $201), Semanal.
+    // Orden estilo Inutix Music: Semanal -> Mensual -> Anual destacado ("Mejor valor").
     tvAndCombo.sort((a, b) {
       int weight(SubscriptionPlan p) {
-        if (p.id == 'inutix_monthly') return 0;
-        if (p.id == 'inutix_annual') return 1;
-        if (p.id == 'inutix_weekly') return 2;
+        if (p.id == 'inutix_weekly') return 0;
+        if (p.id == 'inutix_monthly') return 1;
+        if (p.id == 'inutix_annual') return 2;
         if (p.id == 'inutix_combo_monthly') return 3;
         if (p.id == 'inutix_combo_annual') return 4;
         return 5;
@@ -308,49 +324,29 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
         return ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Cabecera
+                // Cabecera estilo Inutix Music
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        Icons.workspace_premium_rounded,
-                        color: accent,
-                        size: 20,
-                      ),
+                    Icon(
+                      Icons.workspace_premium_rounded,
+                      color: accent,
+                      size: 22,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Planes y Suscripción',
-                            style: TextStyle(
-                              color: heading,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                          Text(
-                            'Una sola suscripción incluye Inutix Music + Inutix TV',
-                            style: TextStyle(
-                              color: sub,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        'Plan y suscripción',
+                        style: TextStyle(
+                          color: heading,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.35,
+                        ),
                       ),
                     ),
                     TvFocusable(
@@ -363,9 +359,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
 
                 if (user != null) ...[
+                  const SizedBox(height: 10),
                   _CurrentAccountSummaryCard(
                     user: user,
                     planLabel: _resolveCurrentPlanLabel(user),
@@ -375,15 +371,15 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                     surface: elevated,
                     border: border,
                   ),
-                  const SizedBox(height: 10),
                 ],
 
                 if (_statusMessage != null) ...[
+                  const SizedBox(height: 12),
                   _StatusBanner(
                     message: _statusMessage!,
                     isError: _statusIsError,
                     isSuccess: _statusIsSuccess,
-                    showCheckButton: _awaitingPaymentReturn,
+                    showCheckButton: false,
                     checking: _checkingStatus,
                     accent: accent,
                     onAccent: onAccent,
@@ -391,11 +387,46 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                     onCheckPressed: () =>
                         unawaited(_checkSubscriptionStatus(fromResume: false)),
                   ),
-                  const SizedBox(height: 10),
                 ],
 
+                const SizedBox(height: 12),
+                Container(
+                  key: const ValueKey('subscription-bundle-notice'),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.34),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.devices_rounded,
+                        size: 18,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Una sola suscripción incluye Inutix Music + Inutix TV',
+                          style: TextStyle(
+                            color: heading,
+                            fontSize: 12.6,
+                            fontWeight: FontWeight.w700,
+                            height: 1.28,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
                 if (_pendingInitPoint != null &&
-                    (isTv || _awaitingPaymentReturn)) ...[
+                    (isTv || _lastLaunchFailed)) ...[
+                  const SizedBox(height: 12),
                   _CheckoutQrFallbackCard(
                     initPoint: _pendingInitPoint!,
                     planName: _pendingPlanName ?? 'Suscripción Inutix',
@@ -418,8 +449,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                       );
                     },
                   ),
-                  const SizedBox(height: 10),
                 ],
+
+                const SizedBox(height: 12),
 
                 // Lista de planes
                 Flexible(
@@ -444,58 +476,39 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                             )
                           : ListView.separated(
                               shrinkWrap: true,
-                              itemCount: visiblePlans.length + 1,
+                              itemCount: visiblePlans.length +
+                                  (hasMusicOnly ? 1 : 0),
                               separatorBuilder: (_, __) =>
                                   const SizedBox(height: 10),
                               itemBuilder: (context, idx) {
                                 if (idx == visiblePlans.length) {
-                                  return Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (hasMusicOnly)
-                                        Center(
-                                          child: TextButton.icon(
-                                            key: const ValueKey(
-                                              'subscription-toggle-music-plans',
-                                            ),
-                                            onPressed: () => setState(() {
-                                              _showMusicOnlyPlans =
-                                                  !_showMusicOnlyPlans;
-                                            }),
-                                            icon: Icon(
-                                              _showMusicOnlyPlans
-                                                  ? Icons.expand_less_rounded
-                                                  : Icons.expand_more_rounded,
-                                              size: 18,
-                                              color: accent,
-                                            ),
-                                            label: Text(
-                                              _showMusicOnlyPlans
-                                                  ? 'Ocultar planes solo Inutix Music'
-                                                  : 'Ver también planes solo Inutix Music',
-                                              style: TextStyle(
-                                                color: accent,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 2),
-                                        child: Text(
-                                          'Suscripción única para Inutix Music e Inutix TV en MXN vía Mercado Pago. '
-                                          'Al autorizar el pago, ambas apps se activan automáticamente al regresar.',
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            color: sub,
-                                            fontSize: 11,
-                                            height: 1.35,
-                                          ),
+                                  return Center(
+                                    child: TextButton.icon(
+                                      key: const ValueKey(
+                                        'subscription-toggle-music-plans',
+                                      ),
+                                      onPressed: () => setState(() {
+                                        _showMusicOnlyPlans =
+                                            !_showMusicOnlyPlans;
+                                      }),
+                                      icon: Icon(
+                                        _showMusicOnlyPlans
+                                            ? Icons.expand_less_rounded
+                                            : Icons.expand_more_rounded,
+                                        size: 18,
+                                        color: accent,
+                                      ),
+                                      label: Text(
+                                        _showMusicOnlyPlans
+                                            ? 'Ocultar planes solo Inutix Music'
+                                            : 'Ver también planes solo Inutix Music',
+                                        style: TextStyle(
+                                          color: accent,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
                                         ),
                                       ),
-                                    ],
+                                    ),
                                   );
                                 }
 
@@ -520,6 +533,57 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                                 );
                               },
                             ),
+                ),
+
+                const SizedBox(height: 12),
+                TvFocusable(
+                  key: const ValueKey('subscription-check-status-btn'),
+                  onTap: _checkingStatus
+                      ? null
+                      : () => unawaited(
+                            _checkSubscriptionStatus(fromResume: false),
+                          ),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 16,
+                    ),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: border.withValues(alpha: 0.9),
+                        width: 1.0,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_checkingStatus)
+                          SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: accent,
+                            ),
+                          )
+                        else
+                          Icon(Icons.sync_rounded, size: 18, color: heading),
+                        const SizedBox(width: 8),
+                        Text(
+                          _checkingStatus
+                              ? 'Comprobando…'
+                              : 'Comprobar estado',
+                          style: TextStyle(
+                            color: heading,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -562,25 +626,25 @@ class _CurrentAccountSummaryCard extends StatelessWidget {
       badgeColor = Colors.redAccent;
     } else if (isPending) {
       badgeText = 'Pendiente';
-      badgeColor = const Color(0xFFF59E0B);
+      badgeColor = accent;
     } else if (isExpired) {
       badgeText = 'Vencida';
       badgeColor = Colors.redAccent;
     } else if (user.isTrialing) {
       final d = user.trialDaysRemaining;
-      badgeText = 'Prueba · ${d}d';
-      badgeColor = const Color(0xFFF59E0B);
+      badgeText = 'Prueba · $d ${d == 1 ? 'día' : 'días'}';
+      badgeColor = accent;
     } else if (user.isAdmin || user.isPermanent) {
       badgeText = 'Permanente';
       badgeColor = accent;
     } else {
       badgeText = '${user.daysRemaining}d restantes';
-      badgeColor = const Color(0xFF10B981);
+      badgeColor = accent;
     }
 
     return Container(
       key: const ValueKey('subscription-current-plan'),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: surface,
         borderRadius: BorderRadius.circular(14),
@@ -593,12 +657,12 @@ class _CurrentAccountSummaryCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Tu cuenta · ${user.email}',
+                  'Plan actual',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: sub,
-                    fontSize: 11,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -609,27 +673,27 @@ class _CurrentAccountSummaryCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: heading,
-                    fontSize: 13.5,
+                    fontSize: 14.5,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
               color: badgeColor.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
+              border: Border.all(color: badgeColor.withValues(alpha: 0.35)),
             ),
             child: Text(
               badgeText,
               style: TextStyle(
                 color: badgeColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
@@ -916,46 +980,40 @@ class _PlanCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final highlighted =
-        (plan.id == 'inutix_annual' || plan.id == 'inutix_monthly') &&
-            plan.isCheckoutEligible;
-    final String? promoBadge = switch (plan.id) {
-      'inutix_annual' => 'Ahorras \$201 · 2 meses gratis',
-      'inutix_monthly' => 'Popular',
-      _ => (plan.isCombo && plan.isCheckoutEligible) ? 'Music + TV' : null,
-    };
+    final isAnnualFeatured =
+        plan.id == 'inutix_annual' && plan.isCheckoutEligible;
     final meta = <String>[
       if (plan.cycleDays > 0)
         plan.cycleDays >= 360
-            ? '${plan.cycleDays} días (Anual)'
-            : plan.cycleDays == 7
-                ? '7 días (Semanal)'
-                : plan.cycleDays == 30
-                    ? '30 días (Mensual)'
-                    : '${plan.cycleDays} días',
+            ? '1 año'
+            : '${plan.cycleDays} días',
       if (plan.deviceLimit > 0)
         plan.deviceLimit == 1
             ? '1 dispositivo'
             : '${plan.deviceLimit} dispositivos',
-      if (plan.isCombo)
-        'Music + TV'
+      if (plan.apps.length > 1)
+        plan.apps.map((a) => a.toUpperCase()).join(' + ')
       else if (plan.appliesToTv)
-        'Solo TV'
+        'TV'
       else
-        'Solo Music',
+        'MUSIC',
     ];
 
     return Container(
       key: ValueKey('subscription-plan-${plan.id}'),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: highlighted ? accent.withValues(alpha: 0.08) : surface,
+        color: isCurrent
+            ? accent.withValues(alpha: 0.16)
+            : isAnnualFeatured
+                ? accent.withValues(alpha: 0.12)
+                : surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isCurrent || highlighted
-              ? accent.withValues(alpha: 0.52)
+          color: (isCurrent || isAnnualFeatured)
+              ? accent.withValues(alpha: isAnnualFeatured ? 0.85 : 0.6)
               : border,
-          width: isCurrent || highlighted ? 1.2 : 0.9,
+          width: isAnnualFeatured ? 1.6 : 0.9,
         ),
       ),
       child: Row(
@@ -966,7 +1024,7 @@ class _PlanCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Wrap(
-                  spacing: 6,
+                  spacing: 8,
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
@@ -974,68 +1032,77 @@ class _PlanCard extends StatelessWidget {
                       plan.name,
                       style: TextStyle(
                         color: heading,
-                        fontSize: 13.8,
+                        fontSize: 14.5,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    if (promoBadge != null)
+                    if (isAnnualFeatured)
                       Container(
+                        key: ValueKey('subscription-badge-${plan.id}'),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
+                          horizontal: 9,
+                          vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: plan.id == 'inutix_annual'
-                              ? const Color(0xFF10B981).withValues(alpha: 0.18)
-                              : accent.withValues(alpha: 0.16),
+                          color: accent,
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          promoBadge,
+                          'Mejor valor',
                           style: TextStyle(
-                            color: plan.id == 'inutix_annual'
-                                ? const Color(0xFF10B981)
-                                : accent,
-                            fontSize: 9.8,
-                            fontWeight: FontWeight.w800,
+                            color: onAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
                     if (isCurrent)
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
+                          horizontal: 8,
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                          color: accent.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(999),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Tu plan',
                           style: TextStyle(
-                            color: Color(0xFF10B981),
-                            fontSize: 9.8,
-                            fontWeight: FontWeight.w800,
+                            color: accent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 5),
                 Text(
                   plan.formattedPrice(),
                   style: TextStyle(
                     color: plan.isCheckoutEligible ? accent : sub,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
+                if (isAnnualFeatured) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Ahorras \$201 · 2 meses gratis',
+                    key: ValueKey('subscription-savings-${plan.id}'),
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
                 if (meta.isNotEmpty) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(
                     meta.join(' · '),
-                    style: TextStyle(color: sub, fontSize: 11.2),
+                    style: TextStyle(color: sub, fontSize: 12, height: 1.3),
                   ),
                 ],
                 if (!plan.isCheckoutEligible) ...[
@@ -1053,7 +1120,7 @@ class _PlanCard extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           if (plan.isCheckoutEligible)
             TvFocusable(
               key: ValueKey('subscription-buy-${plan.id}'),
@@ -1061,29 +1128,39 @@ class _PlanCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
               child: Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 9,
+                  horizontal: 20,
+                  vertical: 12,
                 ),
                 decoration: BoxDecoration(
-                  color: anyBusy && !isBusy
-                      ? accent.withValues(alpha: 0.45)
-                      : accent,
+                  color: isAnnualFeatured
+                      ? (anyBusy && !isBusy
+                          ? accent.withValues(alpha: 0.45)
+                          : accent)
+                      : accent.withValues(
+                          alpha: anyBusy && !isBusy ? 0.08 : 0.18,
+                        ),
                   borderRadius: BorderRadius.circular(999),
+                  border: isAnnualFeatured
+                      ? null
+                      : Border.all(
+                          color: accent.withValues(alpha: 0.25),
+                          width: 0.8,
+                        ),
                 ),
                 child: isBusy
                     ? SizedBox.square(
-                        dimension: 15,
+                        dimension: 16,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: onAccent,
+                          color: isAnnualFeatured ? onAccent : accent,
                         ),
                       )
                     : Text(
-                        'Suscribirme',
+                        'Comprar',
                         style: TextStyle(
-                          color: onAccent,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
+                          color: isAnnualFeatured ? onAccent : heading,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
               ),
@@ -1212,10 +1289,7 @@ class TrialStatusBanner extends StatelessWidget {
           return const SizedBox.shrink();
         }
         final accent = AppColors.accentFor(context);
-        final onAccent = AppColors.onAccentFor(context);
         final heading = AppColors.contentHeadingFor(context);
-        final sub = AppColors.contentSubtitleFor(context);
-        const amber = Color(0xFFF59E0B);
 
         return Padding(
           key: const ValueKey('trial-status-banner'),
@@ -1226,83 +1300,104 @@ class TrialStatusBanner extends StatelessWidget {
             compact ? 12 : 14,
           ),
           child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: compact ? 12 : 14,
-              vertical: compact ? 10 : 12,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: amber.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(16),
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: amber.withValues(alpha: 0.42),
+                color: accent.withValues(alpha: 0.36),
                 width: 1.0,
               ),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isCompactLayout = compact || constraints.maxWidth < 430;
+                final header = Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    const Icon(
-                      Icons.auto_awesome_rounded,
-                      color: amber,
-                      size: 18,
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.timer_outlined,
+                        color: accent,
+                        size: 18,
+                      ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         formatTrialBannerText(user),
                         key: const ValueKey('trial-status-banner-text'),
                         style: TextStyle(
                           color: heading,
-                          fontSize: 12.8,
-                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
                           height: 1.25,
                         ),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Una sola suscripción incluye Inutix Music + Inutix TV.',
-                        style: TextStyle(color: sub, fontSize: 11.2),
-                      ),
+                );
+
+                final cta = TvFocusable(
+                  key: const ValueKey('trial-status-banner-cta'),
+                  onTap: () => showSubscriptionSheet(
+                    context,
+                    service: service,
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
                     ),
-                    const SizedBox(width: 8),
-                    TvFocusable(
-                      key: const ValueKey('trial-status-banner-cta'),
-                      onTap: () => showSubscriptionSheet(
-                        context,
-                        service: service,
-                      ),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.20),
                       borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          'Ver planes / Suscribirme',
-                          style: TextStyle(
-                            color: onAccent,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.26),
+                        width: 0.8,
                       ),
                     ),
+                    child: Text(
+                      'Ver planes / Suscribirme',
+                      style: TextStyle(
+                        color: heading,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                );
+
+                if (isCompactLayout) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      header,
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: cta,
+                      ),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: header),
+                    const SizedBox(width: 12),
+                    cta,
                   ],
-                ),
-              ],
+                );
+              },
             ),
           ),
         );
@@ -1339,6 +1434,7 @@ class _InlineSubscriptionCheckoutSectionState
   bool _loading = true;
   String? _busyPlanId;
   bool _awaitingReturn = false;
+  bool _lastLaunchFailed = false;
   bool _checking = false;
   String? _pendingInitPoint;
   String? _pendingPlanName;
@@ -1388,9 +1484,9 @@ class _InlineSubscriptionCheckoutSectionState
         .toList();
     paid.sort((a, b) {
       int w(SubscriptionPlan p) => switch (p.id) {
-            'inutix_monthly' => 0,
-            'inutix_annual' => 1,
-            'inutix_weekly' => 2,
+            'inutix_weekly' => 0,
+            'inutix_monthly' => 1,
+            'inutix_annual' => 2,
             _ => 3,
           };
       return w(a).compareTo(w(b));
@@ -1431,6 +1527,7 @@ class _InlineSubscriptionCheckoutSectionState
     setState(() {
       _busyPlanId = null;
       _awaitingReturn = true;
+      _lastLaunchFailed = !launched;
       _pendingInitPoint = res.initPoint;
       _pendingPlanName = plan.name;
       _pendingPlanId = plan.id;
@@ -1514,7 +1611,7 @@ class _InlineSubscriptionCheckoutSectionState
           ),
           const SizedBox(height: 10),
         ],
-        if (_pendingInitPoint != null && (isTv || _awaitingReturn)) ...[
+        if (_pendingInitPoint != null && (isTv || _lastLaunchFailed)) ...[
           _CheckoutQrFallbackCard(
             initPoint: _pendingInitPoint!,
             planName: _pendingPlanName ?? 'Suscripción Inutix',
