@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:tubotv/models/subscription_plan.dart';
 import 'package:tubotv/services/firebase_auth_service.dart';
 import 'package:tubotv/services/subscriptions_service.dart';
@@ -237,6 +238,67 @@ void main() {
       expect(
         launchedUri.toString(),
         'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_abc123',
+      );
+    });
+
+    test('openCheckoutUrl usa LaunchMode.inAppBrowserView (Custom Tabs) y solo cae a externalApplication si devuelve false', () async {
+      const url =
+          'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_ct_1';
+
+      // 1) Chrome Custom Tabs disponible -> NO invoca externalApplication
+      final modesOk = <LaunchMode>[];
+      final serviceOk = SubscriptionsService(
+        urlModeLauncher: (uri, mode) async {
+          modesOk.add(mode);
+          return mode == LaunchMode.inAppBrowserView;
+        },
+      );
+      expect(await serviceOk.openCheckoutUrl(url), isTrue);
+      expect(modesOk, const [LaunchMode.inAppBrowserView]);
+
+      // 2) inAppBrowserView devuelve false (ej. sin Chrome) -> fallback a externalApplication
+      final modesFallback = <LaunchMode>[];
+      final serviceFallback = SubscriptionsService(
+        urlModeLauncher: (uri, mode) async {
+          modesFallback.add(mode);
+          return mode == LaunchMode.externalApplication;
+        },
+      );
+      expect(await serviceFallback.openCheckoutUrl(url), isTrue);
+      expect(
+        modesFallback,
+        const [LaunchMode.inAppBrowserView, LaunchMode.externalApplication],
+      );
+
+      // 3) inAppBrowserView lanza excepción -> fallback a externalApplication
+      final modesCatch = <LaunchMode>[];
+      final serviceCatch = SubscriptionsService(
+        urlModeLauncher: (uri, mode) async {
+          modesCatch.add(mode);
+          if (mode == LaunchMode.inAppBrowserView) {
+            throw StateError('No Custom Tabs provider');
+          }
+          return true;
+        },
+      );
+      expect(await serviceCatch.openCheckoutUrl(url), isTrue);
+      expect(
+        modesCatch,
+        const [LaunchMode.inAppBrowserView, LaunchMode.externalApplication],
+      );
+
+      // 4) Ninguno abre -> devuelve false para mostrar QR de respaldo
+      final modesFail = <LaunchMode>[];
+      final serviceFail = SubscriptionsService(
+        urlModeLauncher: (uri, mode) async {
+          modesFail.add(mode);
+          return false;
+        },
+      );
+      expect(await serviceFail.openCheckoutUrl(url), isFalse);
+      expect(
+        modesFail,
+        const [LaunchMode.inAppBrowserView, LaunchMode.externalApplication],
       );
     });
   });

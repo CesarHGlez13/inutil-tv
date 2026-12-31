@@ -157,8 +157,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
       return;
     }
 
-    // En Smart TV siempre mostramos QR escaneable; en móvil abrimos directamente
-    // en navegador externo (LaunchMode.externalApplication) y si falla mostramos QR.
+    // En Smart TV siempre mostramos QR escaneable; en móvil abrimos en
+    // Chrome Custom Tabs (LaunchMode.inAppBrowserView, con fallback a
+    // externalApplication si no está disponible) y si falla mostramos QR.
     bool launched = false;
     if (!isTv) {
       launched = await _service.openCheckoutUrl(result.initPoint);

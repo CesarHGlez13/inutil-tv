@@ -14,7 +14,8 @@ import 'firebase_firestore_service.dart';
 /// - `GET  https://api.inutix.com/v1/subscriptions/plans` (sin auth, caché 5m)
 /// - `POST https://api.inutix.com/v1/subscriptions/checkout` (Bearer token;
 ///   funciona incluso cuando la cuenta está `pending` o `expired`)
-/// - Abre `init_point` en navegador externo (`LaunchMode.externalApplication`)
+/// - Abre `init_point` en Chrome Custom Tabs (`LaunchMode.inAppBrowserView`,
+///   con fallback a `LaunchMode.externalApplication` solo si devuelve `false`)
 ///   sin SDK de pago nativo; al volver a la app reconsulta `users/{uid}` y
 ///   `metrics/{uid}/subscription`.
 class SubscriptionsService extends ChangeNotifier {
@@ -23,6 +24,7 @@ class SubscriptionsService extends ChangeNotifier {
     Future<SharedPreferences> Function()? prefsProvider,
     Future<String?> Function()? idTokenProvider,
     Future<bool> Function(Uri uri)? externalUrlLauncher,
+    Future<bool> Function(Uri uri, LaunchMode mode)? urlModeLauncher,
     Future<void> Function()? profileRefresher,
     Future<bool> Function(String uid)? subscriptionPaidChecker,
     String Function()? uidProvider,
@@ -32,7 +34,11 @@ class SubscriptionsService extends ChangeNotifier {
   })  : _httpClient = httpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
         _idTokenProvider = idTokenProvider ?? _defaultIdTokenProvider,
-        _externalUrlLauncher = externalUrlLauncher ?? _defaultExternalLauncher,
+        _externalUrlLauncher = externalUrlLauncher ??
+            ((uri) => launchCheckoutUri(
+                  uri,
+                  launcher: urlModeLauncher ?? _platformModeLauncher,
+                )),
         _profileRefresher = profileRefresher ??
             (() => InutilAuthService.instance.refreshCurrentUserProfile()),
         _subscriptionPaidChecker = subscriptionPaidChecker ??
@@ -84,9 +90,29 @@ class SubscriptionsService extends ChangeNotifier {
     return tok.isEmpty ? null : tok;
   }
 
-  static Future<bool> _defaultExternalLauncher(Uri uri) async {
+  static Future<bool> _platformModeLauncher(Uri uri, LaunchMode mode) {
+    return launchUrl(uri, mode: mode);
+  }
+
+  /// Abre `init_point` de Mercado Pago priorizando Chrome Custom Tabs
+  /// (`LaunchMode.inAppBrowserView`) para evitar `ERR_UNKNOWN_URL_SCHEME` en
+  /// navegadores OEM (p. ej. Mi Browser) ante redirecciones `mercadopago://`.
+  ///
+  /// Solo cae a `LaunchMode.externalApplication` si `inAppBrowserView`
+  /// devuelve `false` o lanza excepción (p. ej. equipos sin Chrome).
+  static Future<bool> launchCheckoutUri(
+    Uri uri, {
+    Future<bool> Function(Uri uri, LaunchMode mode)? launcher,
+  }) async {
+    final run = launcher ?? _platformModeLauncher;
     try {
-      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final openedInCustomTab = await run(uri, LaunchMode.inAppBrowserView);
+      if (openedInCustomTab) return true;
+    } catch (_) {
+      // Fallback al navegador externo si Custom Tabs falla o no está disponible.
+    }
+    try {
+      return await run(uri, LaunchMode.externalApplication);
     } catch (_) {
       return false;
     }
@@ -283,7 +309,9 @@ class SubscriptionsService extends ChangeNotifier {
     }
   }
 
-  /// Abre el `init_point` de Mercado Pago en navegador externo.
+  /// Abre el `init_point` de Mercado Pago en Chrome Custom Tabs
+  /// (`LaunchMode.inAppBrowserView`, con fallback a `LaunchMode.externalApplication`
+  /// solo si devuelve `false`).
   /// Devuelve `false` si la URL no es HTTPS válida o el equipo (ej. Smart TV sin
   /// navegador) no pudo lanzarla, permitiendo mostrar el código QR como respaldo.
   Future<bool> openCheckoutUrl(String initPoint) async {
