@@ -380,10 +380,14 @@ void main() {
     test('RemoteCatalogService descarga, cachea en disco y respeta 304 ETag y guardrail', () async {
       final tmpDir = await Directory.systemTemp.createTemp('inutix_remote_cat_');
       addTearDown(() async {
-        RemoteCatalogService.instance.cacheDirForTest = null;
+        RemoteCatalogService.instance.resetForTest();
         if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
       });
       RemoteCatalogService.instance.cacheDirForTest = tmpDir.path;
+      RemoteCatalogService.instance.bearerTokenProviderOverride = () => 'tok-live-test';
+      RemoteCatalogService.instance.liveCatalogUrlsOverride = const [
+        'https://api.inutix.com/v1/tv/live/catalog',
+      ];
 
       final validList = List.generate(
         50,

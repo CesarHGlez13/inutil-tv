@@ -1355,12 +1355,12 @@ class NetworkConfigService extends ChangeNotifier {
           '${FirebaseConfig.firestoreBaseUrl}/app_config/tv_release',
         )));
     checks.add(await _probeAlguna('Catálogo', const [
-      'https://meta.inutix.com/healthz',
-      'https://www.themoviedb.org/',
+      'https://api.inutix.com/healthz',
+      'https://backup.inutix.com/healthz',
     ]));
     checks.add(await _probeAlguna('Video', const [
-      'https://jkanime.net/',
-      'https://www.poseidonhd2.co/',
+      'https://api.inutix.com/healthz',
+      'https://www.themoviedb.org/',
     ]));
     checks.add(await _probeAlguna('Actualizaciones', const [
       'https://ota.inutix.com/release.json',

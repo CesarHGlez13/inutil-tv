@@ -36,7 +36,7 @@ class CuevanaPoseidonService {
   List<String> get _poseidonMirrors =>
       RemoteProvidersConfig.instance.poseidonMirrors;
 
-  String _activeMirror = RemoteProvidersConfig.defaultPoseidonMirrors.first;
+  String _activeMirror = '';
 
   static const Map<String, String> _headers = {
     'User-Agent': StreamValidator.defaultUserAgent,
@@ -892,9 +892,15 @@ class CuevanaPoseidonService {
 
   Future<String?> _resolvePlayerRedirect(String playerPhpUrl) async {
     try {
+      final refBase = _activeMirror.isNotEmpty
+          ? _activeMirror
+          : (_poseidonMirrors.isNotEmpty ? _poseidonMirrors.first : '');
       final res = await SharedHttpPool.scrapers.client.get(
         Uri.parse(playerPhpUrl),
-        headers: {..._headers, 'Referer': '$_activeMirror/'},
+        headers: {
+          ..._headers,
+          if (refBase.isNotEmpty) 'Referer': '$refBase/',
+        },
       ).timeout(const Duration(seconds: 12));
       if (res.statusCode != 200) return null;
       final m = RegExp(r"""var\s+url\s*=\s*['"]([^'"]+)['"]""")
@@ -1045,8 +1051,10 @@ class CuevanaPoseidonService {
 
   Future<Map<String, dynamic>?> _fetchPageProps(String path) async {
     final currentMirrors = _poseidonMirrors;
+    if (currentMirrors.isEmpty) return null;
     final orderedMirrors = [
-      if (currentMirrors.contains(_activeMirror)) _activeMirror,
+      if (_activeMirror.isNotEmpty && currentMirrors.contains(_activeMirror))
+        _activeMirror,
       ...currentMirrors.where((m) => m != _activeMirror),
     ];
 

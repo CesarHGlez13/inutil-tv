@@ -136,9 +136,18 @@ void main() {
       final cfg = RemoteProvidersConfig.instance;
       cfg.applyMap({
         'providers': {
-          'poseidon': {'enabled': false},
-          'pelisflix': {'enabled': false},
-          'serieskao': {'enabled': false},
+          'poseidon': {
+            'enabled': false,
+            'mirrors': ['https://poseidon-test.example'],
+          },
+          'pelisflix': {
+            'enabled': false,
+            'mirrors': ['https://pelisflix-test.example'],
+          },
+          'serieskao': {
+            'enabled': false,
+            'mirrors': ['https://serieskao-test.example'],
+          },
         },
       });
       final movies = cfg.effectiveProvidersFor('movies');
@@ -608,6 +617,14 @@ void main() {
       expect(collected.first.embedUrl, 'https://swhoi.com/e/clean123');
 
       // 3. Contribute + HIT (verifica también pageUrl HTTPS obligatorio en providerMappings)
+      RemoteProvidersConfig.instance.applyMap({
+        'providers': {
+          'poseidon': {
+            'enabled': true,
+            'mirrors': ['https://poseidon-mirror.example'],
+          },
+        },
+      });
       expect(
         const TvCatalogProviderMapping(provider: 'poseidon', slug: 'x').toCleanJson(),
         isNull,

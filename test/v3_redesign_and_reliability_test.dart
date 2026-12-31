@@ -116,20 +116,10 @@ void main() {
       expect(merged.first.sources[1].url, 'https://srv2.test/espn_backup.m3u8');
     });
 
-    test('assets/channels_master.json contiene +1,000 canales verificados sin duplicados ni fuentes vacías', () {
-      final raw = File('assets/channels_master.json').readAsStringSync();
-      final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
-      expect(list.length, greaterThan(1000));
-      final seenIds = <String>{};
-      var multiSource = 0;
-      for (final ch in list) {
-        final id = ch['id'] as String;
-        expect(seenIds.add(id), isTrue, reason: 'ID duplicado: $id');
-        final sources = ch['sources'] as List;
-        expect(sources, isNotEmpty);
-        if (sources.length > 1) multiSource++;
-      }
-      expect(multiSource, greaterThan(0));
+    test('Anti-Mod: assets/channels_master.json ya no se empaqueta en el APK', () {
+      expect(File('assets/channels_master.json').existsSync(), isFalse);
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(pubspec.contains('channels_master.json'), isFalse);
     });
   });
 

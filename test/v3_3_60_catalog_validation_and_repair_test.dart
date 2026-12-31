@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,55 +15,16 @@ void main() {
     DeadStreamRegistry.instance.resetForTest();
   });
 
-  group('Catálogos validados y espejos vivos', () {
-    test('channels_master.json quedó limpio sin URLs muertas conocidas ni duplicadas',
+  group('Catálogos validados y espejos vivos (Anti-Mod)', () {
+    test('assets/channels_master.json y assets/vod_master.json fueron retirados del APK',
         () {
-      final list = jsonDecode(
-        File('assets/channels_master.json').readAsStringSync(),
-      ) as List;
-
-      expect(list.length, greaterThan(1000));
-
-      final urls = <String>{};
-      var hasEspnDeportes = false;
-      var hasHboCine = false;
-      for (final raw in list) {
-        final ch = raw as Map<String, dynamic>;
-        final sources = (ch['sources'] as List?) ?? const [];
-        expect(sources, isNotEmpty, reason: 'Canal sin fuentes: ${ch['name']}');
-        for (final s in sources) {
-          final u = (s as Map<String, dynamic>)['url'] as String;
-          expect(urls.add(u), isTrue, reason: 'URL duplicada: $u');
-          expect(u.contains('stream.mcquack.net'), isFalse);
-          expect(u.contains('190.61.47.54:8000'), isFalse);
-        }
-        final name = (ch['name'] ?? '').toString().toLowerCase();
-        final group = (ch['group'] ?? '').toString();
-        if (name.contains('espn') && group == 'Deportes') hasEspnDeportes = true;
-        if (name.contains('hbo') && group == 'Cine y Series') hasHboCine = true;
-      }
-      expect(hasEspnDeportes, isTrue);
-      expect(hasHboCine, isTrue);
+      expect(File('assets/channels_master.json').existsSync(), isFalse);
+      expect(File('assets/vod_master.json').existsSync(), isFalse);
     });
 
-    test('RemoteProvidersConfig.defaultVidHideMirrors excluye hosts 522 caídos', () {
-      const dead522 = [
-        'vidhidevip.com',
-        'vidhideplus.com',
-        'bingezove.com',
-        'niikaplayerr.com',
-      ];
-      for (final host in dead522) {
-        expect(
-          RemoteProvidersConfig.defaultVidHideMirrors.contains(host),
-          isFalse,
-          reason: '$host regresaba HTTP 522 y debe quedar fuera',
-        );
-      }
-      expect(
-        RemoteProvidersConfig.defaultVidHideMirrors,
-        containsAll(['callistanise.com', 'peytonepre.com', 'smoothpre.com', 'dhtpre.com']),
-      );
+    test('RemoteProvidersConfig.defaultVidHideMirrors nace vacío (entregado solo por servidor)', () {
+      expect(RemoteProvidersConfig.defaultVidHideMirrors, isEmpty);
+      expect(RemoteProvidersConfig.defaultStreamWishMirrors, isEmpty);
     });
   });
 

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'shared_http_pool.dart';
 
 import '../models/models.dart';
+import 'firebase_auth_service.dart';
 import 'remote_providers_config.dart';
 import 'series_health_service.dart';
 import 'stream_validator.dart';
@@ -82,21 +83,37 @@ class VodOverrideRule {
 /// - Aplica guardrails estrictos (nunca reemplaza el catálogo si el remoto
 ///   llega vacío o corrupto).
 class RemoteCatalogService {
-  RemoteCatalogService._();
+  RemoteCatalogService._() {
+    RemoteProvidersConfig.instance.registerAuthRevokedPurger(
+      'remote_catalog_live',
+      clearLiveChannelsCache,
+    );
+  }
   static final RemoteCatalogService instance = RemoteCatalogService._();
 
   static const _kLiveEtagKey = 'inutix_remote_live_etag_v1';
   static const _kLiveFetchedAtKey = 'inutix_remote_live_ts_v1';
   static const _kVodEtagKey = 'inutix_remote_vod_health_etag_v1';
   static const _kVodFetchedAtKey = 'inutix_remote_vod_health_ts_v1';
-  static const Duration _refreshTtl = Duration(minutes: 15);
-  static const int _minValidChannelCount = 40;
+  static const Duration _liveRefreshTtl = Duration(seconds: 300);
+  static const Duration _vodRefreshTtl = Duration(minutes: 15);
+  static const int _defaultMinValidChannelCount = 40;
 
   String? _cacheDirOverride;
   Future<List<Channel>?>? _inFlightLive;
   Future<void>? _inFlightVodHealth;
 
-  // Reglas dinámicas hotfix cargadas desde `vod_health.json` sin reinstalar APK.
+  @visibleForTesting
+  String Function()? bearerTokenProviderOverride;
+  @visibleForTesting
+  List<String>? liveCatalogUrlsOverride;
+  @visibleForTesting
+  int minValidChannelCount = _defaultMinValidChannelCount;
+
+  static bool get _isFlutterTest =>
+      Platform.environment.containsKey('FLUTTER_TEST');
+
+  // Reglas dinámicas hotfix cargadas sin reinstalar APK.
   static final Map<String, VodOverrideRule> _vodOverrides = {};
   static final Map<String, Map<String, String>> _hostHeaderRules = {};
 
@@ -197,10 +214,39 @@ class RemoteCatalogService {
   }
 
   @visibleForTesting
+  void resetForTest() {
+    _cacheDirOverride = null;
+    bearerTokenProviderOverride = null;
+    liveCatalogUrlsOverride = null;
+    minValidChannelCount = _defaultMinValidChannelCount;
+    _inFlightLive = null;
+    _inFlightVodHealth = null;
+    _vodOverrides.clear();
+    _hostHeaderRules.clear();
+  }
+
+  @visibleForTesting
   set cacheDirForTest(String? dir) => _cacheDirOverride = dir;
 
   String get _baseCatalogUrl =>
       '${RemoteProvidersConfig.instance.metaBaseUrl.replaceAll(RegExp(r"/+$"), "")}/catalog';
+
+  String _bearerToken() {
+    final override = bearerTokenProviderOverride;
+    if (override != null) return override().trim();
+    return InutilAuthService.instance.currentUser?.idToken.trim() ?? '';
+  }
+
+  List<String> _liveCatalogCandidateUrls() {
+    final override = liveCatalogUrlsOverride;
+    if (override != null) return override;
+    final urls = <String>[];
+    final primary = RemoteProvidersConfig.instance.liveAuthCatalogUrl.trim();
+    if (primary.isNotEmpty) urls.add(primary);
+    const backup = RemoteProvidersConfig.defaultLiveAuthCatalogBackupUrl;
+    if (!urls.contains(backup)) urls.add(backup);
+    return urls;
+  }
 
   Future<String> _cacheDir() async {
     if (_cacheDirOverride != null) return _cacheDirOverride!;
@@ -213,23 +259,52 @@ class RemoteCatalogService {
   Future<File> _vodHealthCacheFile() async =>
       File('${await _cacheDir()}/inutix_remote_vod_health_v1.json');
 
-  /// Lee de disco el último catálogo remoto válido guardado (arranque en 0 ms).
+  /// Purga la caché en disco y metadatos ETag de Live TV y salud VOD.
+  /// Se invoca automáticamente en respuestas `401`/`403` o al cerrar sesión.
+  Future<void> clearLiveChannelsCache() async {
+    _vodOverrides.clear();
+    _hostHeaderRules.clear();
+    try {
+      final liveFile = await _liveCacheFile();
+      if (await liveFile.exists()) await liveFile.delete();
+    } catch (_) {}
+    try {
+      final vodFile = await _vodHealthCacheFile();
+      if (await vodFile.exists()) await vodFile.delete();
+    } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kLiveEtagKey);
+      await prefs.remove(_kLiveFetchedAtKey);
+      await prefs.remove(_kVodEtagKey);
+      await prefs.remove(_kVodFetchedAtKey);
+    } catch (_) {}
+  }
+
+  /// Lee de disco el último catálogo remoto válido guardado (solo si existe
+  /// token de sesión activo; sin sesión devuelve lista vacía).
   Future<List<Channel>> loadCachedLiveChannels() async {
+    if (_bearerToken().isEmpty) return const [];
     try {
       final f = await _liveCacheFile();
       if (!await f.exists()) return const [];
       final raw = await f.readAsString();
       final decoded = _decodeChannelList(raw);
-      return decoded.length >= _minValidChannelCount ? decoded : const [];
+      return decoded.length >= minValidChannelCount ? decoded : const [];
     } catch (e) {
       debugPrint('[RemoteCatalogService] Cache live ilegible: $e');
       return const [];
     }
   }
 
-  /// Comprueba y descarga silenciosamente el catálogo de TV en Vivo actualizado
-  /// desde `meta.inutix.com/catalog/live_channels.json` usando `If-None-Match`.
-  /// Devuelve la lista nueva si hubo actualización, o `null` si sigue vigente / falló.
+  /// Descarga el catálogo de TV en Vivo bajo licencia activa desde
+  /// `GET /v1/tv/live/catalog` (failover `backup.inutix.com`) usando
+  /// `Authorization: Bearer <idToken>` + `If-None-Match` (`304`).
+  ///
+  /// - Devuelve lista no vacía si llegó una actualización `200`.
+  /// - Devuelve `const []` (vacía) si no hay sesión o el servidor respondió
+  ///   `401`/`403` (tras purgar la caché local en disco).
+  /// - Devuelve `null` si sigue vigente (`304` / TTL) o hubo error de red.
   Future<List<Channel>?> refreshLiveChannels({
     bool force = false,
     http.Client? client,
@@ -246,6 +321,12 @@ class RemoteCatalogService {
     required bool force,
     http.Client? client,
   }) async {
+    final token = _bearerToken();
+    if (token.isEmpty) {
+      await clearLiveChannelsCache();
+      return const <Channel>[];
+    }
+
     final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -258,69 +339,105 @@ class RemoteCatalogService {
           hasDiskCache &&
           lastTs > 0 &&
           ageMs >= 0 &&
-          ageMs < _refreshTtl.inMilliseconds) {
+          ageMs < _liveRefreshTtl.inMilliseconds) {
         return null;
       }
 
       final etag = hasDiskCache ? (prefs.getString(_kLiveEtagKey) ?? '') : '';
       final headers = <String, String>{
+        'Authorization': 'Bearer $token',
         'Accept': 'application/json',
         'User-Agent': 'InutixTV/3.3 (RemoteCatalog)',
         if (etag.isNotEmpty) 'If-None-Match': etag,
       };
 
-      final res = await httpClient
-          .get(Uri.parse('$_baseCatalogUrl/live_channels.json'),
-              headers: headers)
-          .timeout(const Duration(seconds: 12));
+      for (final rawUrl in _liveCatalogCandidateUrls()) {
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null) continue;
+        try {
+          final res = await httpClient
+              .get(uri, headers: headers)
+              .timeout(const Duration(seconds: 12));
 
-      if (res.statusCode == 304) {
-        await prefs.setInt(
-          _kLiveFetchedAtKey,
-          DateTime.now().millisecondsSinceEpoch,
-        );
-        return null;
-      }
-      if (res.statusCode != 200) return null;
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            if (!_isFlutterTest) {
+              debugPrint(
+                '[RemoteCatalogService] HTTP ${res.statusCode} en /v1/tv/live/catalog — purgando caché live',
+              );
+            }
+            await clearLiveChannelsCache();
+            return const <Channel>[];
+          }
 
-      final body = utf8.decode(res.bodyBytes, allowMalformed: true);
-      final parsed = _decodeChannelList(body);
-      if (parsed.length < _minValidChannelCount) {
-        debugPrint(
-          '[RemoteCatalogService] Guardrail: descartado remoto con solo ${parsed.length} canales',
-        );
-        return null;
-      }
+          if (res.statusCode == 304) {
+            await prefs.setInt(
+              _kLiveFetchedAtKey,
+              DateTime.now().millisecondsSinceEpoch,
+            );
+            if (!_isFlutterTest) {
+              debugPrint(
+                '[RemoteCatalogService] /v1/tv/live/catalog 304 Not Modified (${uri.host})',
+              );
+            }
+            return null;
+          }
 
-      // Escritura atómica en disco para evitar archivos truncados
-      if (!await cachedFile.parent.exists()) {
-        await cachedFile.parent.create(recursive: true);
-      }
-      final tmp = File('${cachedFile.path}.tmp');
-      await tmp.writeAsString(body);
-      await tmp.rename(cachedFile.path);
+          if (res.statusCode != 200) continue;
 
-      final newEtag = res.headers['etag'] ?? '';
-      if (newEtag.isNotEmpty) {
-        await prefs.setString(_kLiveEtagKey, newEtag);
+          final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+          final parsed = _decodeChannelList(body);
+          if (parsed.length < minValidChannelCount) {
+            debugPrint(
+              '[RemoteCatalogService] Guardrail: descartado remoto con solo ${parsed.length} canales',
+            );
+            continue;
+          }
+
+          // Escritura atómica en disco para evitar archivos truncados
+          if (!await cachedFile.parent.exists()) {
+            await cachedFile.parent.create(recursive: true);
+          }
+          final tmp = File('${cachedFile.path}.tmp');
+          await tmp.writeAsString(body);
+          await tmp.rename(cachedFile.path);
+
+          final newEtag = res.headers['etag'] ?? '';
+          if (newEtag.isNotEmpty) {
+            await prefs.setString(_kLiveEtagKey, newEtag);
+          }
+          await prefs.setInt(
+            _kLiveFetchedAtKey,
+            DateTime.now().millisecondsSinceEpoch,
+          );
+          if (!_isFlutterTest) {
+            debugPrint(
+              '[RemoteCatalogService] /v1/tv/live/catalog 200 (${parsed.length} canales, host=${uri.host})',
+            );
+          }
+          return parsed;
+        } catch (e) {
+          if (!_isFlutterTest) {
+            debugPrint(
+              '[RemoteCatalogService] Falló ${uri.host} para /v1/tv/live/catalog: $e',
+            );
+          }
+        }
       }
-      await prefs.setInt(
-        _kLiveFetchedAtKey,
-        DateTime.now().millisecondsSinceEpoch,
-      );
-      return parsed;
+      return null;
     } catch (e) {
       debugPrint('[RemoteCatalogService] Refresh live omitido: $e');
       return null;
     }
   }
 
-  /// Carga de disco y refresca en segundo plano `vod_health.json` (espejos vivos,
-  /// hosts penalizados y títulos rotos a ocultar automáticamente).
+  /// Carga de disco y refresca en segundo plano `vod_health.json` (solo si hay
+  /// sesión activa; tolera silenciosamente `401`/`403` tras el cierre de
+  /// `meta.inutix.com/catalog/*`).
   Future<void> loadAndRefreshVodHealth({
     bool force = false,
     http.Client? client,
   }) async {
+    if (_bearerToken().isEmpty) return;
     try {
       final f = await _vodHealthCacheFile();
       if (await f.exists()) {
@@ -343,6 +460,7 @@ class RemoteCatalogService {
     required bool force,
     http.Client? client,
   }) async {
+    if (_bearerToken().isEmpty) return;
     final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -355,7 +473,7 @@ class RemoteCatalogService {
           hasDiskCache &&
           lastTs > 0 &&
           ageMs >= 0 &&
-          ageMs < _refreshTtl.inMilliseconds) {
+          ageMs < _vodRefreshTtl.inMilliseconds) {
         return;
       }
 
@@ -369,6 +487,13 @@ class RemoteCatalogService {
       final res = await httpClient
           .get(Uri.parse('$_baseCatalogUrl/vod_health.json'), headers: headers)
           .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        try {
+          if (await cachedFile.exists()) await cachedFile.delete();
+        } catch (_) {}
+        return;
+      }
 
       if (res.statusCode == 304) {
         await prefs.setInt(

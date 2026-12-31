@@ -29,68 +29,75 @@ void main() {
     TitleLogoService.instance.testClient = null;
   });
 
-  group('v3.3.33 — RemoteProvidersConfig (app_config/providers en api.inutix.com)', () {
-    test('arranca con defaults verificados de meta.inutix.com, ota.inutix.com y mirrors VOD', () {
+  group('v3.3.33 — RemoteProvidersConfig (Anti-Mod: sin espejos hardcodeados)', () {
+    test('arranca con gateways Inutix y CERO espejos VOD/Anime/Embeds hardcodeados', () {
       final cfg = RemoteProvidersConfig.instance;
       expect(cfg.metaBaseUrl, 'https://meta.inutix.com');
       expect(cfg.otaBaseUrl, 'https://ota.inutix.com');
-      expect(cfg.poseidonMirrors, contains('https://www.poseidonhd2.co'));
-      expect(cfg.vidHideMirrors.first, 'callistanise.com');
-      expect(cfg.streamWishMirrors.first, 'swhoi.com');
-      expect(SeriesKaoService.baseUrl, 'https://serieskao.top');
-      expect(JkAnimeService.baseUrl, 'https://jkanime.net');
-      expect(TioAnimeService.baseUrl, 'https://tioanime.com');
+      expect(cfg.liveAuthCatalogUrl, 'https://api.inutix.com/v1/tv/live/catalog');
+      expect(cfg.liveAuthEpgUrl, 'https://api.inutix.com/v1/tv/live/epg');
+      expect(cfg.poseidonMirrors, isEmpty);
+      expect(cfg.pelisflixMirrors, isEmpty);
+      expect(cfg.vidHideMirrors, isEmpty);
+      expect(cfg.streamWishMirrors, isEmpty);
+      expect(SeriesKaoService.baseUrl, isEmpty);
+      expect(JkAnimeService.baseUrl, isEmpty);
+      expect(TioAnimeService.baseUrl, isEmpty);
     });
 
-    test('decodifica documento REST Firestore, persiste en SharedPreferences y actualiza servicios', () async {
+    test('decodifica payload remoto autenticado, persiste en SharedPreferences y actualiza servicios', () async {
       var networkCalls = 0;
+      final cfg = RemoteProvidersConfig.instance;
+      cfg.bearerTokenProviderOverride = () => 'tok-test';
+      cfg.baseUrlsOverride = ['https://api.inutix.com'];
       final mockClient = MockClient((req) async {
         networkCalls++;
-        expect(req.url.path, endsWith('/app_config/providers'));
+        expect(req.url.path, '/v1/tv/resolver-config');
+        expect(req.headers['Authorization'], 'Bearer tok-test');
         return http.Response(
           jsonEncode({
-            'fields': {
-              'metaBaseUrl': {'stringValue': 'https://meta-v2.inutix.com/'},
-              'otaBaseUrl': {'stringValue': 'https://ota-v2.inutix.com/'},
-              'seriesKaoBaseUrl': {'stringValue': 'https://serieskao.lat/'},
-              'jkAnimeBaseUrl': {'stringValue': 'https://jkanime.org/'},
-              'tioAnimeBaseUrl': {'stringValue': 'https://tioanime.net/'},
-              'poseidonMirrors': {
-                'arrayValue': {
-                  'values': [
-                    {'stringValue': 'https://poseidon-new.co/'},
-                    {'stringValue': 'https://cuevana-new.eu'},
-                  ],
-                },
-              },
-              'vidHideMirrors': {
-                'arrayValue': {
-                  'values': [
-                    {'stringValue': 'https://newvidhide.com/v/123'},
-                    {'stringValue': 'callistanise.com'},
-                  ],
-                },
-              },
-              'streamWishMirrors': {
-                'arrayValue': {
-                  'values': [
-                    {'stringValue': 'newstreamwish.com'},
-                  ],
-                },
-              },
-              'updatedAt': {'stringValue': '2026-11-24T19:33:41+00:00'},
+            'schemaVersion': 1,
+            'ttlSeconds': 900,
+            'gateways': {
+              'metaBaseUrl': 'https://meta-v2.inutix.com/',
+              'otaBaseUrl': 'https://ota-v2.inutix.com/',
             },
+            'providers': {
+              'poseidon': {
+                'enabled': true,
+                'mirrors': ['https://poseidon-new.co/', 'https://cuevana-new.eu'],
+              },
+              'serieskao': {
+                'enabled': true,
+                'mirrors': ['https://serieskao.lat/'],
+              },
+              'jkanime': {
+                'enabled': true,
+                'mirrors': ['https://jkanime.org/'],
+              },
+              'tioanime': {
+                'enabled': true,
+                'mirrors': ['https://tioanime.net/'],
+              },
+            },
+            'embeds': {
+              'mirrors': {
+                'vidhide': ['https://newvidhide.com/v/123', 'callistanise.com'],
+                'streamwish': ['newstreamwish.com'],
+              },
+            },
+            'updatedAt': '2026-11-24T19:33:41+00:00',
           }),
           200,
+          headers: {'etag': '"rev-33"'},
         );
       });
 
-      await RemoteProvidersConfig.instance.loadAndRefresh(
+      await cfg.loadAndRefresh(
         force: true,
         client: mockClient,
       );
 
-      final cfg = RemoteProvidersConfig.instance;
       expect(networkCalls, 1);
       expect(cfg.metaBaseUrl, 'https://meta-v2.inutix.com');
       expect(cfg.otaBaseUrl, 'https://ota-v2.inutix.com');
@@ -104,8 +111,10 @@ void main() {
       expect(cfg.vidHideMirrors, ['newvidhide.com', 'callistanise.com']);
       expect(cfg.streamWishMirrors, ['newstreamwish.com']);
 
-      // Reiniciar en memoria y recargar desde caché persistente (0 llamadas de red dentro del TTL)
+      // Reiniciar en memoria y recargar desde caché persistente con sesión activa (0 llamadas de red dentro del TTL)
       cfg.resetToDefaults();
+      cfg.bearerTokenProviderOverride = () => 'tok-test';
+      cfg.baseUrlsOverride = ['https://api.inutix.com'];
       expect(cfg.metaBaseUrl, 'https://meta.inutix.com');
       await cfg.loadAndRefresh(client: mockClient);
       expect(networkCalls, 1); // Sin nueva petición HTTP

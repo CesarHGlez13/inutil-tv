@@ -52,6 +52,9 @@ class JkAnimeService {
     Map<String, String>? extra,
     required Duration timeout,
   }) async {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      return null;
+    }
     final headers = Map<String, String>.from(_headers);
     if (extra != null) headers.addAll(extra);
     final uri = Uri.parse(url);
@@ -269,7 +272,10 @@ class JkAnimeService {
       return rawUrl;
     }
     if (cleanSlug.isNotEmpty) {
-      return 'https://cdn.jkdesa.com/assets/images/animes/image/$cleanSlug.jpg';
+      final cdnBase = RemoteProvidersConfig.instance.jkAnimeCdnImageBase.trim();
+      if (cdnBase.isNotEmpty) {
+        return '$cdnBase/assets/images/animes/image/$cleanSlug.jpg';
+      }
     }
     return '';
   }
@@ -893,8 +899,10 @@ class JkAnimeService {
           final rawTitle = ep['title'] as String? ?? 'Episodio $numVal';
           final title = VodEpisode.sanitizeEpisodeTitle(rawTitle, numVal);
           final img = ep['image'] as String? ?? '';
-          final thumb = img.isNotEmpty
-              ? 'https://cdn.jkdesa.com/assets/images/animes/video/image_thumb/$img'
+          final cdnBase =
+              RemoteProvidersConfig.instance.jkAnimeCdnImageBase.trim();
+          final thumb = (img.isNotEmpty && cdnBase.isNotEmpty)
+              ? '$cdnBase/assets/images/animes/video/image_thumb/$img'
               : '';
 
           eps.add(VodEpisode(
@@ -1064,10 +1072,12 @@ class JkAnimeService {
       return cached.sources;
     }
 
+    if (baseUrl.isEmpty) return [];
+
     final sources = <StreamSource>[];
     final seenUrls = <String>{};
-    const playbackHeaders = {
-      'Referer': 'https://jkanime.net/',
+    final playbackHeaders = {
+      'Referer': '$baseUrl/',
       'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36',
     };

@@ -9,11 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
 import 'firebase_auth_service.dart';
 import 'firebase_config.dart';
-import 'firebase_firestore_service.dart';
 import 'inutix_tv_catalog_cache_client.dart';
 import 'network_config_service.dart';
 import 'series_health_service.dart';
-import 'shared_http_pool.dart';
 import 'stream_validator.dart';
 
 /// Respuesta cruda HTTP GET usada por [RemoteProvidersConfig] para pruebas
@@ -90,22 +88,35 @@ class TvChannelOverride {
   }
 }
 
+/// Feed IPTV de respaldo entregado únicamente desde `liveTv.backupFeeds` en
+/// `GET /v1/tv/resolver-config` (cero URLs IPTV hardcodeadas en el APK).
+@immutable
+class TvLiveBackupFeed {
+  const TvLiveBackupFeed({
+    required this.url,
+    this.group = 'Internacional',
+    this.country = '',
+    this.kind = 'm3u',
+  });
+
+  final String url;
+  final String group;
+  final String country;
+  final String kind; // 'm3u' | 'tdt'
+}
+
 /// Configuración remota unificada de proveedores VOD/Anime/Live, hosts de embed
-/// y tuning de red para Inutix TV:
+/// y tuning de red para Inutix TV (Anti-Mod Fase 1 + 3):
 ///
-/// 1. Con sesión autenticada consulta `GET /v1/tv/resolver-config` con:
-///    - `Authorization: Bearer <idToken>`
-///    - `ETag` / `If-None-Match` (`304 Not Modified`)
-///    - TTL por defecto de **15 minutos (`900 s`)** y persistencia inmediata en
-///      `SharedPreferences`
-///    - Timeout estricto de **2.2 s**
-///    - Failover ordenado `LAN → api.inutix.com → backup.inutix.com`
-///    - Circuit breaker de **5 minutos** (reiniciado automáticamente al cambiar
-///      de interfaz Wi-Fi ↔ 4G/5G junto con sockets HTTP zombis)
-/// 2. Sin sesión o ante 404 en un relay legado, mantiene respaldo compatible con
-///    `app_config/providers`.
-/// 3. Aplica guardrail estricto: **nunca** permite dejar desactivados todos los
-///    proveedores de una categoría (`movies`, `series`, `anime`).
+/// 1. El APK NO empaqueta dominios/espejos hardcodeados de proveedores VOD/Anime,
+///    mirrors de embeds ni feeds IPTV: el 100 % llega exclusivamente desde
+///    `GET /v1/tv/resolver-config` con `Authorization: Bearer <idToken>`.
+/// 2. Usa `ETag` / `If-None-Match` (`304 Not Modified`), TTL de **15 min**,
+///    timeout **2.2 s**, failover `LAN → api.inutix.com → backup.inutix.com` y
+///    circuit breaker de **5 min**.
+/// 3. Si el servidor responde `401` o `403` (sesión inválida o licencia vencida/
+///    bloqueada), purga inmediatamente la caché local en disco y en memoria
+///    (config de resolvers, canales Live TV, EPG y respaldos).
 class RemoteProvidersConfig with ChangeNotifier {
   RemoteProvidersConfig._() {
     NetworkConfigService.instance.registerHttpClientResetter(
@@ -126,42 +137,31 @@ class RemoteProvidersConfig with ChangeNotifier {
   static const Duration circuitCooldown = Duration(minutes: 5);
   static const int _failuresToTripCircuit = 2;
 
-  // Defaults verificados en producción (usados al instante antes de cualquier red).
+  // Infraestructura propia de Inutix (cero dominios de scrapers/embeds/IPTV en el APK).
   static const String defaultMetaBaseUrl = 'https://meta.inutix.com';
   static const String defaultOtaBaseUrl = 'https://ota.inutix.com';
-  static const String defaultSeriesKaoBaseUrl = 'https://serieskao.top';
-  static const String defaultJkAnimeBaseUrl = 'https://jkanime.net';
-  static const String defaultTioAnimeBaseUrl = 'https://tioanime.com';
-  static const String defaultPoseidonReferer = 'https://player.poseidonhd2.co/';
-  static const String defaultJkAnimeCdnImageBase = 'https://cdn.jkdesa.com';
+  static const String defaultLiveAuthCatalogUrl =
+      'https://api.inutix.com/v1/tv/live/catalog';
+  static const String defaultLiveAuthCatalogBackupUrl =
+      'https://backup.inutix.com/v1/tv/live/catalog';
+  static const String defaultLiveAuthEpgUrl =
+      'https://api.inutix.com/v1/tv/live/epg';
+  static const String defaultLiveAuthEpgBackupUrl =
+      'https://backup.inutix.com/v1/tv/live/epg';
 
-  static const List<String> defaultPoseidonMirrors = [
-    'https://www.poseidonhd2.co',
-    'https://wv3.cuevana3.eu',
-  ];
+  // Anti-Mod: todos los espejos de VOD, Anime, Embeds y Live backupFeeds nacen
+  // vacíos en el APK y se reciben exclusivamente con licencia activa desde
+  // `GET /v1/tv/resolver-config`.
+  static const String defaultSeriesKaoBaseUrl = '';
+  static const String defaultJkAnimeBaseUrl = '';
+  static const String defaultTioAnimeBaseUrl = '';
+  static const String defaultPoseidonReferer = '';
+  static const String defaultJkAnimeCdnImageBase = '';
 
-  static const List<String> defaultPelisflixMirrors = [
-    'https://pelisflix1.golf',
-    'https://pelisflix1.guru',
-    'https://pelisflix.bio',
-  ];
-
-  static const List<String> defaultVidHideMirrors = [
-    'callistanise.com',
-    'peytonepre.com',
-    'smoothpre.com',
-    'dhtpre.com',
-  ];
-
-  static const List<String> defaultStreamWishMirrors = [
-    'swhoi.com',
-    'jodwish.com',
-    'embedwish.com',
-    'swishsrv.com',
-    'uqloads.xyz',
-    'iplayerhls.com',
-    'cdnwish.com',
-  ];
+  static const List<String> defaultPoseidonMirrors = <String>[];
+  static const List<String> defaultPelisflixMirrors = <String>[];
+  static const List<String> defaultVidHideMirrors = <String>[];
+  static const List<String> defaultStreamWishMirrors = <String>[];
 
   static const List<String> defaultMoviesOrder = [
     'poseidon',
@@ -216,6 +216,9 @@ class RemoteProvidersConfig with ChangeNotifier {
 
   String _metaBaseUrl = defaultMetaBaseUrl;
   String _otaBaseUrl = defaultOtaBaseUrl;
+  String _liveAuthCatalogUrl = defaultLiveAuthCatalogUrl;
+  String _liveAuthEpgUrl = defaultLiveAuthEpgUrl;
+  List<TvLiveBackupFeed> _liveBackupFeeds = const <TvLiveBackupFeed>[];
   String _seriesKaoBaseUrl = defaultSeriesKaoBaseUrl;
   String _jkAnimeBaseUrl = defaultJkAnimeBaseUrl;
   String _tioAnimeBaseUrl = defaultTioAnimeBaseUrl;
@@ -223,11 +226,21 @@ class RemoteProvidersConfig with ChangeNotifier {
   String _jkAnimeCdnImageBase = defaultJkAnimeCdnImageBase;
   List<String> _poseidonMirrors = defaultPoseidonMirrors;
   List<String> _pelisflixMirrors = defaultPelisflixMirrors;
-  List<String> _seriesKaoMirrors = const [defaultSeriesKaoBaseUrl];
-  List<String> _jkAnimeMirrors = const [defaultJkAnimeBaseUrl];
-  List<String> _tioAnimeMirrors = const [defaultTioAnimeBaseUrl];
+  List<String> _seriesKaoMirrors = const <String>[];
+  List<String> _jkAnimeMirrors = const <String>[];
+  List<String> _tioAnimeMirrors = const <String>[];
   List<String> _vidHideMirrors = defaultVidHideMirrors;
   List<String> _streamWishMirrors = defaultStreamWishMirrors;
+
+  final Map<String, Future<void> Function()> _authRevokedPurgers = {};
+
+  /// Registra un callback de limpieza de caché (Live TV, EPG, VOD) que se
+  /// ejecuta automáticamente cuando el servidor responde `401`/`403` o al
+  /// cerrar sesión, evitando que una cuenta vencida o APK parcheado conserve
+  /// listas viejas en disco o en memoria.
+  void registerAuthRevokedPurger(String id, Future<void> Function() purger) {
+    _authRevokedPurgers[id] = purger;
+  }
 
   Map<String, List<String>> _providerOrder = const {
     'movies': defaultMoviesOrder,
@@ -277,6 +290,9 @@ class RemoteProvidersConfig with ChangeNotifier {
 
   String get metaBaseUrl => _metaBaseUrl;
   String get otaBaseUrl => _otaBaseUrl;
+  String get liveAuthCatalogUrl => _liveAuthCatalogUrl;
+  String get liveAuthEpgUrl => _liveAuthEpgUrl;
+  List<TvLiveBackupFeed> get liveBackupFeeds => _liveBackupFeeds;
   String get seriesKaoBaseUrl => _seriesKaoBaseUrl;
   String get jkAnimeBaseUrl => _jkAnimeBaseUrl;
   String get tioAnimeBaseUrl => _tioAnimeBaseUrl;
@@ -289,6 +305,35 @@ class RemoteProvidersConfig with ChangeNotifier {
   List<String> get tioAnimeMirrors => _tioAnimeMirrors;
   List<String> get vidHideMirrors => _vidHideMirrors;
   List<String> get streamWishMirrors => _streamWishMirrors;
+
+  /// `true` si al menos un proveedor VOD/Anime recibió espejos desde el servidor.
+  bool get hasAnyProviderMirrors =>
+      _poseidonMirrors.isNotEmpty ||
+      _pelisflixMirrors.isNotEmpty ||
+      _seriesKaoMirrors.isNotEmpty ||
+      _jkAnimeMirrors.isNotEmpty ||
+      _tioAnimeMirrors.isNotEmpty;
+
+  /// `true` si [providerKey] tiene al menos un espejo activo recibido del servidor.
+  bool hasMirrorsFor(String providerKey) {
+    switch (providerKey.trim().toLowerCase()) {
+      case 'poseidon':
+        return _poseidonMirrors.isNotEmpty;
+      case 'pelisflix':
+        return _pelisflixMirrors.isNotEmpty;
+      case 'serieskao':
+        return _seriesKaoMirrors.isNotEmpty || _seriesKaoBaseUrl.isNotEmpty;
+      case 'jkanime':
+        return _jkAnimeMirrors.isNotEmpty || _jkAnimeBaseUrl.isNotEmpty;
+      case 'tioanime':
+        return _tioAnimeMirrors.isNotEmpty || _tioAnimeBaseUrl.isNotEmpty;
+      default:
+        return _providers[providerKey.trim().toLowerCase()]
+                ?.mirrors
+                .isNotEmpty ??
+            false;
+    }
+  }
   List<String> get embedPreferredOrder => _embedPreferredOrder;
   Set<String> get blockedEmbedHosts => _blockedEmbedHosts;
   Set<String> get penalizedEmbedHosts => _penalizedEmbedHosts;
@@ -379,8 +424,10 @@ class RemoteProvidersConfig with ChangeNotifier {
   }
 
   /// Devuelve el orden efectivo de proveedores habilitados para [category]
-  /// (`movies`, `series`, `anime`), aplicando el **guardrail** de jamás
-  /// desactivar todos los proveedores de la categoría a la vez.
+  /// (`movies`, `series`, `anime`) que tengan espejos recibidos del servidor,
+  /// aplicando el **guardrail** de jamás desactivar todos los proveedores con
+  /// espejos a la vez. Si aún no se recibió configuración autorizada del
+  /// servidor (0 espejos), devuelve lista vacía.
   List<String> effectiveProvidersFor(
     String category, {
     List<String>? fallbackOrder,
@@ -401,13 +448,19 @@ class RemoteProvidersConfig with ChangeNotifier {
     ];
     if (ordered.isEmpty) return const <String>[];
 
-    final enabled = <String>[
+    final withMirrors = <String>[
       for (final p in ordered)
+        if (hasMirrorsFor(p)) p,
+    ];
+    if (withMirrors.isEmpty) return const <String>[];
+
+    final enabled = <String>[
+      for (final p in withMirrors)
         if (_isRawProviderEnabled(p)) p,
     ];
-    // Guardrail: nunca dejar una categoría con 0 proveedores activos.
+    // Guardrail: nunca dejar una categoría con espejos en 0 proveedores activos.
     if (enabled.isEmpty) {
-      return List<String>.unmodifiable(<String>[ordered.first]);
+      return List<String>.unmodifiable(<String>[withMirrors.first]);
     }
     return List<String>.unmodifiable(enabled);
   }
@@ -417,6 +470,7 @@ class RemoteProvidersConfig with ChangeNotifier {
   bool isProviderEnabled(String providerKey, {String? category}) {
     final key = providerKey.trim().toLowerCase();
     if (key.isEmpty) return false;
+    if (!hasMirrorsFor(key)) return false;
     if (category != null && category.trim().isNotEmpty) {
       return effectiveProvidersFor(category).contains(key);
     }
@@ -553,13 +607,23 @@ class RemoteProvidersConfig with ChangeNotifier {
     return out;
   }
 
-  /// Carga caché local inmediata y refresca desde `GET /v1/tv/resolver-config`
-  /// (con fallback a `app_config/providers` cuando no hay sesión) si venció el
-  /// TTL (15 min por defecto) o si [force] es `true`.
+  /// Carga caché local inmediata (solo si hay sesión activa) y refresca desde
+  /// `GET /v1/tv/resolver-config` con Bearer Auth si venció el TTL (15 min por
+  /// defecto) o si [force] es `true`.
+  ///
+  /// Anti-Mod: sin token de sesión activo no hidrata espejos cacheados ni
+  /// consulta fallbacks sin licencia. Si el servidor responde `401`/`403`,
+  /// purga en memoria y en disco toda la configuración y dispara los purgers
+  /// de canales/EPG/VOD.
   Future<void> loadAndRefresh({
     bool force = false,
     http.Client? client,
   }) async {
+    final token = _bearerToken();
+    if (token.isEmpty) {
+      return;
+    }
+
     int fetchedAtMs = 0;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -596,7 +660,7 @@ class RemoteProvidersConfig with ChangeNotifier {
       return _inFlightRefresh;
     }
 
-    final future = _fetchRemote(client: client);
+    final future = _fetchRemote(token: token, client: client);
     _inFlightRefresh = future;
     try {
       await future;
@@ -605,6 +669,55 @@ class RemoteProvidersConfig with ChangeNotifier {
         _inFlightRefresh = null;
       }
     }
+  }
+
+  /// Purga en memoria y disco toda la configuración de resolvers, espejos y
+  /// overrides, además de invocar los purgers registrados de canales Live TV,
+  /// EPG y caché VOD (usado en `401`/`403` y al cerrar sesión).
+  Future<void> clearCachedConfigOnAuthDenied() async {
+    _liveAuthCatalogUrl = defaultLiveAuthCatalogUrl;
+    _liveAuthEpgUrl = defaultLiveAuthEpgUrl;
+    _liveBackupFeeds = const <TvLiveBackupFeed>[];
+    _seriesKaoBaseUrl = defaultSeriesKaoBaseUrl;
+    _jkAnimeBaseUrl = defaultJkAnimeBaseUrl;
+    _tioAnimeBaseUrl = defaultTioAnimeBaseUrl;
+    _poseidonReferer = defaultPoseidonReferer;
+    _jkAnimeCdnImageBase = defaultJkAnimeCdnImageBase;
+    _poseidonMirrors = defaultPoseidonMirrors;
+    _pelisflixMirrors = defaultPelisflixMirrors;
+    _seriesKaoMirrors = const <String>[];
+    _jkAnimeMirrors = const <String>[];
+    _tioAnimeMirrors = const <String>[];
+    _vidHideMirrors = defaultVidHideMirrors;
+    _streamWishMirrors = defaultStreamWishMirrors;
+    _providers = const {};
+    _embedHostHeaderRules = const {};
+    _liveChannelOverrides = const {};
+    _deadTitleKeys = const {};
+    _blockedTitles = const {};
+    _revision = '';
+    _updatedAt = '';
+    _etag = null;
+    _nextRefreshAt = null;
+    _loadedFromPrefs = false;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefsKey);
+      await prefs.remove(_prefsEtagKey);
+    } catch (_) {}
+
+    final purgers = List<Future<void> Function()>.of(
+      _authRevokedPurgers.values,
+    );
+    for (final purger in purgers) {
+      try {
+        await purger();
+      } catch (e) {
+        debugPrint('[RemoteProvidersConfig] Error en purger auth-denied: $e');
+      }
+    }
+    notifyListeners();
   }
 
   List<String> _resolverBaseUrls() {
@@ -631,20 +744,15 @@ class RemoteProvidersConfig with ChangeNotifier {
     return InutilAuthService.instance.currentUser?.idToken.trim() ?? '';
   }
 
-  Future<void> _fetchRemote({http.Client? client}) async {
-    final token = _bearerToken();
-    if (token.isNotEmpty && !isCircuitOpen) {
-      final handled = await _fetchResolverConfigEndpoint(
-        token: token,
-        client: client,
-      );
-      if (handled) return;
-    }
-
-    // Fallback legado compatible con `app_config/providers` (sesión aún no
-    // lista o tests que inyectan `MockClient` para Firestore REST).
-    if (httpGetOverride != null && client == null) return;
-    await _fetchLegacyProvidersDoc(client: client);
+  Future<void> _fetchRemote({
+    required String token,
+    http.Client? client,
+  }) async {
+    if (token.isEmpty || isCircuitOpen) return;
+    await _fetchResolverConfigEndpoint(
+      token: token,
+      client: client,
+    );
   }
 
   /// Consulta `GET /v1/tv/resolver-config` con ETag (`304 Not Modified`),
@@ -717,7 +825,13 @@ class RemoteProvidersConfig with ChangeNotifier {
           continue;
         }
         if (resp.statusCode == 401 || resp.statusCode == 403) {
-          // Sesión expirada o licencia denegada: no hacer failover inútil.
+          // Sesión expirada o licencia denegada: purgar cachés locales y no hacer failover.
+          if (!_isFlutterTest) {
+            debugPrint(
+              '[RemoteProvidersConfig] HTTP ${resp.statusCode} en /v1/tv/resolver-config — purgando caché local',
+            );
+          }
+          await clearCachedConfigOnAuthDenied();
           return true;
         }
         if (resp.statusCode != 404) {
@@ -766,39 +880,6 @@ class RemoteProvidersConfig with ChangeNotifier {
       body: body,
       etag: resp.headers.value(HttpHeaders.etagHeader),
     );
-  }
-
-  Future<void> _fetchLegacyProvidersDoc({http.Client? client}) async {
-    final httpClient = client ?? SharedHttpPool.metadata.client;
-    try {
-      final res = await InutilFirestoreService.instance.sendWithRelayFallback(
-        label: 'GET app_config/providers',
-        urlBuilder: () => Uri.parse(
-          '${FirebaseConfig.firestoreBaseUrl}/app_config/providers?${FirebaseConfig.keyParam}',
-        ),
-        send: (url) => httpClient.get(
-          url,
-          headers: const {
-            'Accept': 'application/json',
-            'User-Agent': 'InutilTV/3.3 (RemoteProvidersConfig)',
-          },
-        ).timeout(const Duration(seconds: 8)),
-      );
-
-      if (res.statusCode != 200) return;
-
-      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-      if (decoded is! Map<String, dynamic>) return;
-
-      final parsed = decodeDocument(decoded);
-      if (parsed.isEmpty) return;
-
-      applyMap(parsed);
-      _nextRefreshAt = _now().add(Duration(seconds: _ttlSeconds));
-      await _persistToPrefs(parsed, _etag);
-    } catch (e) {
-      debugPrint('[RemoteProvidersConfig] Refresh remoto omitido: $e');
-    }
   }
 
   Future<void> _persistToPrefs(Map<String, dynamic> map, String? etag) async {
@@ -1114,9 +1195,40 @@ class RemoteProvidersConfig with ChangeNotifier {
       }
     }
 
-    // 6.5. Live TV overrides (`liveTv.channelOverrides`)
+    // 6.5. Live TV: URLs autorizadas (`authCatalogUrl` / `authEpgUrl`),
+    // `backupFeeds` y `channelOverrides`.
     final rawLiveTv = map['liveTv'];
     if (rawLiveTv is Map) {
+      final authCat = _cleanHttpBase(rawLiveTv['authCatalogUrl']);
+      if (authCat != null) _liveAuthCatalogUrl = authCat;
+      final authEpg = _cleanHttpBase(rawLiveTv['authEpgUrl']);
+      if (authEpg != null) _liveAuthEpgUrl = authEpg;
+
+      if (rawLiveTv.containsKey('backupFeeds') &&
+          rawLiveTv['backupFeeds'] is List) {
+        final feeds = <TvLiveBackupFeed>[];
+        for (final item in rawLiveTv['backupFeeds'] as List) {
+          if (item is Map) {
+            final m = item.cast<String, dynamic>();
+            final url = _cleanHttpBase(m['url']) ?? '';
+            if (url.isNotEmpty) {
+              feeds.add(TvLiveBackupFeed(
+                url: url,
+                group: (m['group'] ?? '').toString().trim(),
+                country: (m['country'] ?? '').toString().trim(),
+                kind: (m['kind'] ?? 'm3u').toString().trim().toLowerCase(),
+              ));
+            }
+          } else if (item is String) {
+            final url = _cleanHttpBase(item) ?? '';
+            if (url.isNotEmpty) {
+              feeds.add(TvLiveBackupFeed(url: url));
+            }
+          }
+        }
+        _liveBackupFeeds = List<TvLiveBackupFeed>.unmodifiable(feeds);
+      }
+
       final rawOverrides = rawLiveTv['channelOverrides'];
       if (rawOverrides is Map) {
         final parsedOv = <String, TvChannelOverride>{};
@@ -1272,6 +1384,9 @@ class RemoteProvidersConfig with ChangeNotifier {
   void resetToDefaults() {
     _metaBaseUrl = defaultMetaBaseUrl;
     _otaBaseUrl = defaultOtaBaseUrl;
+    _liveAuthCatalogUrl = defaultLiveAuthCatalogUrl;
+    _liveAuthEpgUrl = defaultLiveAuthEpgUrl;
+    _liveBackupFeeds = const <TvLiveBackupFeed>[];
     _seriesKaoBaseUrl = defaultSeriesKaoBaseUrl;
     _jkAnimeBaseUrl = defaultJkAnimeBaseUrl;
     _tioAnimeBaseUrl = defaultTioAnimeBaseUrl;
@@ -1279,9 +1394,9 @@ class RemoteProvidersConfig with ChangeNotifier {
     _jkAnimeCdnImageBase = defaultJkAnimeCdnImageBase;
     _poseidonMirrors = defaultPoseidonMirrors;
     _pelisflixMirrors = defaultPelisflixMirrors;
-    _seriesKaoMirrors = const [defaultSeriesKaoBaseUrl];
-    _jkAnimeMirrors = const [defaultJkAnimeBaseUrl];
-    _tioAnimeMirrors = const [defaultTioAnimeBaseUrl];
+    _seriesKaoMirrors = const <String>[];
+    _jkAnimeMirrors = const <String>[];
+    _tioAnimeMirrors = const <String>[];
     _vidHideMirrors = defaultVidHideMirrors;
     _streamWishMirrors = defaultStreamWishMirrors;
     _providerOrder = const {

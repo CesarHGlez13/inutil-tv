@@ -20,8 +20,10 @@ class PelisflixService {
   factory PelisflixService() => _instance;
   PelisflixService._internal();
 
-  static String get baseUrl =>
-      RemoteProvidersConfig.instance.pelisflixMirrors.first;
+  static String get baseUrl {
+    final list = RemoteProvidersConfig.instance.pelisflixMirrors;
+    return list.isEmpty ? '' : list.first;
+  }
   static List<String> get mirrors =>
       RemoteProvidersConfig.instance.pelisflixMirrors;
 
@@ -60,6 +62,7 @@ class PelisflixService {
   ];
 
   Future<List<VodItem>> fetchMovies({int page = 1, String? genre}) async {
+    if (baseUrl.isEmpty) return [];
     final String url;
     if (genre != null && genre.isNotEmpty) {
       url = page > 1
@@ -74,6 +77,7 @@ class PelisflixService {
   }
 
   Future<List<VodItem>> fetchSeries({int page = 1}) async {
+    if (baseUrl.isEmpty) return [];
     final url = page > 1
         ? '$baseUrl/series-online/page/$page/'
         : '$baseUrl/series-online/';
@@ -88,7 +92,7 @@ class PelisflixService {
     bool includeDuplicateSlugs = false,
   }) async {
     final clean = query.trim();
-    if (clean.isEmpty) return [];
+    if (clean.isEmpty || baseUrl.isEmpty) return [];
 
     final q = Uri.encodeComponent(clean);
     var items = await _parseCatalogPage(
@@ -141,6 +145,7 @@ class PelisflixService {
     required bool isSeries,
     bool keepDuplicateTitles = false,
   }) async {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) return [];
     try {
       final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
@@ -273,6 +278,7 @@ class PelisflixService {
 
   /// Carga las temporadas y episodios de una serie de PelisFlix EN PARALELO
   Future<List<VodEpisode>> fetchSeriesEpisodes(String slug) async {
+    if (baseUrl.isEmpty) return [];
     try {
       final url = '$baseUrl/serie/$slug/';
       final res = await SharedHttpPool.scrapers.client
@@ -544,11 +550,12 @@ class PelisflixService {
     final resolved = <StreamSource>[];
     final seenUrls = <String>{};
     var playbackHeaders = {
-      'Referer': '$baseUrl/',
+      if (baseUrl.isNotEmpty) 'Referer': '$baseUrl/',
       'User-Agent': _headers['User-Agent']!,
     };
 
     try {
+      if (!slugOrUrl.startsWith('http') && baseUrl.isEmpty) return [];
       var pageUrl = slugOrUrl.startsWith('http')
           ? slugOrUrl
           : '$baseUrl/pelicula/$slugOrUrl/';

@@ -152,7 +152,7 @@ class InutilVpnTunnel extends ChangeNotifier {
   /// Sondeo real a través de `wss://api.inutix.com/v1/tun` abriendo un stream
   /// TCP hacia [probeHost]:[probePort] y verificando el ACK `0x00` del nodo.
   Future<TunnelProbeResult> probeTunnel({
-    String probeHost = 'jkanime.net',
+    String probeHost = 'api.inutix.com',
     int probePort = 443,
   }) async {
     final sw = Stopwatch()..start();

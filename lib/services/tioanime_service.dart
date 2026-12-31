@@ -32,6 +32,7 @@ class TioAnimeService {
 
   /// Directorio de anime de TioAnime (`/directorio?p=$page`, verificado 200 OK).
   Future<List<VodItem>> fetchDirectory({int page = 1, String? genre}) async {
+    if (baseUrl.isEmpty) return [];
     try {
       final url = (genre != null && genre.isNotEmpty)
           ? '$baseUrl/directorio?genero[]=$genre&p=$page'
@@ -50,7 +51,7 @@ class TioAnimeService {
   /// Búsqueda directa de anime en TioAnime (`/directorio?q=...`).
   Future<List<VodItem>> search(String query) async {
     final clean = query.trim();
-    if (clean.isEmpty) return [];
+    if (clean.isEmpty || baseUrl.isEmpty) return [];
     try {
       final q = Uri.encodeQueryComponent(clean);
       final res = await SharedHttpPool.scrapers.client
@@ -69,6 +70,7 @@ class TioAnimeService {
     String slugOrId, {
     int seasonNumber = 1,
   }) async {
+    if (baseUrl.isEmpty) return [];
     final slug = slugOrId.replaceFirst('tio_', '').trim();
     if (slug.isEmpty) return [];
     final cacheKey = '$slug#$seasonNumber';
@@ -165,6 +167,7 @@ class TioAnimeService {
     int episodeNumber, {
     void Function(String status)? onStatus,
   }) async {
+    if (baseUrl.isEmpty) return [];
     try {
       onStatus?.call('Buscando servidor alterno (Ep. $episodeNumber)...');
       final slug = await _findAnimeSlug(titleOrSlug);

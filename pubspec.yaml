@@ -40,8 +40,6 @@ flutter:
     - shaders/liquid_glass_refraction.frag
   assets:
     - assets/logo.png
-    - assets/channels_master.json
-    - assets/vod_master.json
     - assets/ai_series_curated.json
     - assets/ai_microdramas.json
     - assets/ai_huangguo.json

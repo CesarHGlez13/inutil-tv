@@ -228,28 +228,33 @@ void main() {
           ],
         },
       ]);
-      final client = MockClient((req) async {
-        if (req.url.host == 'api.pluto.tv') {
-          return http.Response(plutoJson, 200);
-        }
-        return http.Response('{}', 404);
-      });
-      await EpgService.instance.syncIfStale(client: client, force: true);
+      final parsedPluto = EpgService.parsePlutoGuideJson(plutoJson);
+      expect(parsedPluto['pluto tv deportes']?.first.title, 'Fútbol En Vivo');
+      expect(parsedPluto['pluto tv deportes']?.last.title, 'Resumen Deportivo');
 
-      const ch = Channel(
-        id: 'ch_dep',
-        name: 'Pluto TV Deportes HD',
-        sources: [],
-      );
-      final guide = EpgService.instance.guideFor(ch, now: now);
-      expect(guide.current?.title, 'Fútbol En Vivo');
-      expect(guide.next?.title, 'Resumen Deportivo');
-
-      // Coincidencia de prefijo para canales MX con sufijos (+1, 1.1 -1h, TV Cozumel)
+      // Guía EPG autenticada `/v1/tv/live/epg` con Bearer token + coincidencia
+      // de prefijo para canales MX con sufijos (+1, 1.1 -1h, TV Cozumel)
+      EpgService.instance.bearerTokenProviderOverride = () => 'tok-epg-test';
+      EpgService.instance.epgUrlsOverride = const [
+        'https://api.inutix.com/v1/tv/live/epg',
+      ];
       final edgeClient = MockClient((req) async {
-        if (req.url.path.endsWith('/catalog/epg_live.json')) {
+        expect(req.headers['Authorization'], 'Bearer tok-epg-test');
+        if (req.url.path == '/v1/tv/live/epg') {
           return http.Response(
             jsonEncode({
+              'Pluto TV Deportes': [
+                {
+                  't': 'Fútbol En Vivo',
+                  's': now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch,
+                  'e': now.add(const Duration(minutes: 30)).millisecondsSinceEpoch,
+                },
+                {
+                  't': 'Resumen Deportivo',
+                  's': now.add(const Duration(minutes: 30)).millisecondsSinceEpoch,
+                  'e': now.add(const Duration(minutes: 90)).millisecondsSinceEpoch,
+                },
+              ],
               'Azteca Uno': [
                 {
                   't': 'Hechos Noche',
@@ -261,9 +266,18 @@ void main() {
             200,
           );
         }
-        return http.Response('[]', 200);
+        return http.Response('{}', 404);
       });
       await EpgService.instance.syncIfStale(client: edgeClient, force: true);
+      const ch = Channel(
+        id: 'ch_dep',
+        name: 'Pluto TV Deportes HD',
+        sources: [],
+      );
+      final guide = EpgService.instance.guideFor(ch, now: now);
+      expect(guide.current?.title, 'Fútbol En Vivo');
+      expect(guide.next?.title, 'Resumen Deportivo');
+
       const azteca = Channel(id: 'az1', name: 'AZTECA UNO 1.1 -1h', sources: []);
       expect(EpgService.instance.guideFor(azteca, now: now).current?.title, 'Hechos Noche');
     });

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/models.dart';
@@ -10,6 +9,7 @@ import 'audio_language_priority.dart';
 import 'ai_microdrama_service.dart';
 import 'cuevana_poseidon_service.dart';
 import 'error_telemetry_service.dart';
+import 'firebase_auth_service.dart';
 import 'franchise_continuity_service.dart';
 import 'inutix_lab_service.dart';
 import 'inutix_tv_catalog_cache_client.dart';
@@ -30,35 +30,11 @@ import 'vod_resolution_cache_service.dart';
 
 part 'vod_catalog_search_part.dart';
 
-({List<VodItem> movies, List<VodItem> series}) _parseMasterVodInIsolate(
-  String jsonStr,
-) {
-  final list = json.decode(jsonStr) as List;
-  final movies = <VodItem>[];
-  final series = <VodItem>[];
-  for (final item in list) {
-    final vod = VodItem.fromJson(item as Map<String, dynamic>);
-    if (vod.isSeries) {
-      series.add(vod);
-    } else {
-      movies.add(vod);
-    }
-  }
-  return (movies: movies, series: series);
-}
-
-/// Servicio maestro multi-proveedor VOD para InútilTV v3.1.
+/// Servicio maestro multi-proveedor VOD para InútilTV v3.3.
 ///
-/// Arquitectura anti-caídas de múltiples proveedores:
-/// - **Series (Primario + Respaldo cruzado por episodio):**
-///   [SeriesKaoService] (`/series/populares` + `/series` + Embed69 AES-256-CBC
-///   con 100% disponibilidad multi-episodio) <-> [CuevanaPoseidonService]
-///   (`poseidonhd2.co` + `cuevana3.eu`) <-> [PelisflixService].
-///   Filtrado y priorización inteligente vía [SeriesHealthService].
-/// - **Películas (Primario + Respaldo):** [CuevanaPoseidonService] (metadatos
-///   TMDB HD) <-> [PelisflixService] + Clásicos permanentes (`vod_master.json`).
-/// - **Anime (Primario + Respaldo):** [JkAnimeService] (portadas HD + búsqueda
-///   sin tildes + paginación de +1,000 episodios) <-> [TioAnimeService].
+/// Anti-Mod: todos los espejos de proveedores llegan exclusivamente desde
+/// `GET /v1/tv/resolver-config` con licencia activa (sin catálogos empaquetados
+/// ni dominios hardcodeados en el APK).
 class VodCatalogService {
   static final VodCatalogService _instance = VodCatalogService._internal();
   factory VodCatalogService() => _instance;
@@ -66,6 +42,10 @@ class VodCatalogService {
     NetworkConfigService.instance.registerIpCacheInvalidator(
       'vod_catalog_resolutions',
       clearResolutionCaches,
+    );
+    RemoteProvidersConfig.instance.registerAuthRevokedPurger(
+      'vod_catalog_service',
+      clearDiskCacheOnAuthDenied,
     );
   }
 
@@ -168,23 +148,29 @@ class VodCatalogService {
     }
   }
 
-  /// Trae el catalogo empaquetado en la app y la ultima copia buena que se
-  /// vio en este telefono. Nunca lanza: si algo falla deja los respaldos
-  /// vacios y la pestaña mostrara el estado de red.
+  /// Purga en memoria y disco la copia local del catálogo VOD y resoluciones
+  /// cuando el servidor responde `401`/`403` o se cierra sesión.
+  Future<void> clearDiskCacheOnAuthDenied() async {
+    _limpiarCaches();
+    clearResolutionCaches();
+    _masterMovies = [];
+    _masterSeries = [];
+    try {
+      final archivo = File(await _rutaCopia());
+      if (await archivo.exists()) await archivo.delete();
+    } catch (_) {}
+  }
+
+  /// Carga salud de series y la última copia local válida (solo con sesión
+  /// autenticada; sin catálogo empaquetado en el APK).
   Future<void> _cargarRespaldos() => _respaldosFuture ??= () async {
         try {
           await _health.load();
         } catch (e) {
           debugPrint('[VodCatalogService] salud de series no cargada: $e');
         }
-        try {
-          final jsonStr = await rootBundle.loadString('assets/vod_master.json');
-          final parsed = await compute(_parseMasterVodInIsolate, jsonStr);
-          _masterMovies = parsed.movies;
-          _masterSeries = parsed.series;
-        } catch (e) {
-          debugPrint('[VodCatalogService] Error cargando vod_master.json: $e');
-        }
+        _masterMovies = [];
+        _masterSeries = [];
         await _leerCopiaLocal();
       }();
 
@@ -194,8 +180,14 @@ class VodCatalogService {
     return '$dir/inutiltv_catalogo_copia.json';
   }
 
-  /// Lee la copia buena guardada en el telefono (si existe y es legible).
+  bool get _hasActiveSessionForCopy =>
+      _copiaDirParaPruebas != null ||
+      (InutilAuthService.instance.currentUser?.idToken.trim().isNotEmpty ??
+          false);
+
+  /// Lee la copia buena guardada en el telefono (solo con sesión activa).
   Future<void> _leerCopiaLocal() async {
+    if (!_hasActiveSessionForCopy) return;
     try {
       final archivo = File(await _rutaCopia());
       if (!await archivo.exists()) return;
@@ -215,7 +207,11 @@ class VodCatalogService {
   /// Guarda la primera pagina que SÍ vino de la red, una sola vez por
   /// lista y por arrancada, para poder mostrarla cuando la red falle.
   void _guardarCopia(String clave, List<VodItem> items) {
-    if (items.isEmpty || _copiaGuardada.contains(clave)) return;
+    if (!_hasActiveSessionForCopy ||
+        items.isEmpty ||
+        _copiaGuardada.contains(clave)) {
+      return;
+    }
     _copiaGuardada.add(clave);
     if (clave == 'peliculas') _copiaMovies = items;
     if (clave == 'series') _copiaSeries = items;

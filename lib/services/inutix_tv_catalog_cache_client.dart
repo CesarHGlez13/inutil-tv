@@ -315,15 +315,17 @@ class InutixTvCatalogCacheClient {
     final cfg = RemoteProvidersConfig.instance;
     final p = provider.trim().toLowerCase();
 
-    String baseFor(List<String> mirrors, String fallback) {
-      final raw = mirrors.isNotEmpty ? mirrors.first.trim() : fallback;
+    String baseFor(List<String> mirrors) {
+      if (mirrors.isEmpty) return '';
+      final raw = mirrors.first.trim();
       return raw.endsWith('/') ? raw.substring(0, raw.length - 1) : raw;
     }
 
     String? candidate;
     switch (p) {
       case 'poseidon':
-        final base = baseFor(cfg.poseidonMirrors, 'https://www.poseidonhd2.co');
+        final base = baseFor(cfg.poseidonMirrors);
+        if (base.isEmpty) return null;
         final path = cleanSlug.startsWith('movies/') ||
                 cleanSlug.startsWith('series/') ||
                 cleanSlug.startsWith('pelicula/') ||
@@ -332,22 +334,26 @@ class InutixTvCatalogCacheClient {
             : '${isSeries ? 'series' : 'movies'}/$cleanSlug';
         candidate = '$base/$path';
       case 'pelisflix':
-        final base = baseFor(cfg.pelisflixMirrors, 'https://pelisflix1.vip');
+        final base = baseFor(cfg.pelisflixMirrors);
+        if (base.isEmpty) return null;
         candidate = '$base/${isSeries ? 'serie' : 'pelicula'}/$cleanSlug/';
       case 'serieskao':
         final base = cfg.seriesKaoBaseUrl.endsWith('/')
             ? cfg.seriesKaoBaseUrl.substring(0, cfg.seriesKaoBaseUrl.length - 1)
             : cfg.seriesKaoBaseUrl;
+        if (base.isEmpty) return null;
         candidate = '$base/${isSeries ? 'serie' : 'pelicula'}/$cleanSlug';
       case 'jkanime':
         final base = cfg.jkAnimeBaseUrl.endsWith('/')
             ? cfg.jkAnimeBaseUrl.substring(0, cfg.jkAnimeBaseUrl.length - 1)
             : cfg.jkAnimeBaseUrl;
+        if (base.isEmpty) return null;
         candidate = '$base/$cleanSlug/';
       case 'tioanime':
         final base = cfg.tioAnimeBaseUrl.endsWith('/')
             ? cfg.tioAnimeBaseUrl.substring(0, cfg.tioAnimeBaseUrl.length - 1)
             : cfg.tioAnimeBaseUrl;
+        if (base.isEmpty) return null;
         candidate = '$base/anime/$cleanSlug';
       default:
         return null;

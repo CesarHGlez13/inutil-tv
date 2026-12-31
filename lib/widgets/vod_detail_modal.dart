@@ -15,6 +15,7 @@ import '../services/my_list_service.dart';
 import '../services/offline_vault_service.dart';
 import '../services/playback_quality_and_timing.dart';
 import '../services/profile_service.dart';
+import '../services/remote_providers_config.dart';
 import '../services/title_logo_service.dart';
 import '../services/tmdb_enrichment_service.dart';
 import '../services/trailer_service.dart';
@@ -964,11 +965,12 @@ class _VodDetailModalState extends State<VodDetailModal>
       if (_item.isSeries) {
         final allEps = _episodes;
         final idx = _resolveMainEpisodeIndex(allEps, saved);
+        final jkBase = RemoteProvidersConfig.instance.jkAnimeBaseUrl;
         final targetEp = allEps.isNotEmpty
             ? allEps[idx]
             : VodEpisode(
-                id: _item.isAnime
-                    ? 'https://jkanime.net/${_item.slug}/1/'
+                id: (_item.isAnime && jkBase.isNotEmpty)
+                    ? '$jkBase/${_item.slug}/1/'
                     : 'ep_1_${_item.slug}',
                 title: 'Episodio 1',
                 episodeNumber: 1,
@@ -1000,9 +1002,10 @@ class _VodDetailModalState extends State<VodDetailModal>
         );
         return;
       }
+      final jkBase = RemoteProvidersConfig.instance.jkAnimeBaseUrl;
       final ep1 = VodEpisode(
-        id: _item.isAnime
-            ? 'https://jkanime.net/${_item.slug}/1/'
+        id: (_item.isAnime && jkBase.isNotEmpty)
+            ? '$jkBase/${_item.slug}/1/'
             : 'ep_1_${_item.slug}',
         title: 'Episodio 1',
         episodeNumber: 1,

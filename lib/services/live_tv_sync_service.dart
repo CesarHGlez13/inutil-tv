@@ -5,50 +5,36 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 import 'error_telemetry_service.dart';
+import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
 /// Sincronizador autónomo multi-fuente para TV en Vivo.
 ///
-/// Combina el catálogo maestro verificado (`assets/channels_master.json`) con
-/// actualizaciones en segundo plano desde listas públicas abiertas y sostenibles
-/// (`TDTChannels`, `iptv-org` México/Deportes/Cine y `Free-TV/IPTV`).
-/// - Si una señal se cae en el futuro, las fuentes de respaldo adicionales se
-///   fusionan automáticamente en `sources[]` sin esperar actualización de APK.
-/// - Mantiene caché local de 12 horas en `SharedPreferences`.
+/// Anti-Mod: no incluye URLs de listas IPTV ni TDT hardcodeadas en el APK.
+/// Consume exclusivamente `liveTv.backupFeeds` entregados por el servidor en
+/// `GET /v1/tv/resolver-config` con licencia activa, y purga su caché local
+/// automáticamente ante `401`/`403` o cierre de sesión.
 class LiveTvSyncService {
-  LiveTvSyncService._();
+  LiveTvSyncService._() {
+    RemoteProvidersConfig.instance.registerAuthRevokedPurger(
+      'live_tv_sync',
+      clearCache,
+    );
+  }
   static final LiveTvSyncService instance = LiveTvSyncService._();
 
   static const _kCacheKey = 'inutiltv_live_sync_cache_v3';
   static const _kTimestampKey = 'inutiltv_live_sync_ts_v3';
   static const _cacheTtl = Duration(hours: 12);
 
-  static const List<({String url, String group, String country})> _m3uFeeds = [
-    (
-      url: 'https://iptv-org.github.io/iptv/countries/mx.m3u',
-      group: 'México',
-      country: 'MX',
-    ),
-    (
-      url: 'https://iptv-org.github.io/iptv/categories/sports.m3u',
-      group: 'Deportes',
-      country: '',
-    ),
-    (
-      url: 'https://iptv-org.github.io/iptv/categories/movies.m3u',
-      group: 'Cine y Series',
-      country: '',
-    ),
-    (
-      url:
-          'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
-      group: 'Internacional',
-      country: '',
-    ),
-  ];
-
-  static const String _tdtChannelsUrl =
-      'https://www.tdtchannels.com/lists/tv.json';
+  /// Purga la caché en disco de feeds de respaldo Live TV (`401`/`403` / logout).
+  Future<void> clearCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kCacheKey);
+      await prefs.remove(_kTimestampKey);
+    } catch (_) {}
+  }
 
   /// Fusiona fuentes frescas (de caché o red) sobre la lista base [baseChannels].
   /// Devuelve la lista enriquecida sin duplicados de nombre ni URL.
@@ -56,6 +42,10 @@ class LiveTvSyncService {
     List<Channel> baseChannels, {
     bool forceRefresh = false,
   }) async {
+    if (baseChannels.isEmpty &&
+        RemoteProvidersConfig.instance.liveBackupFeeds.isEmpty) {
+      return const [];
+    }
     await DeadStreamRegistry.instance.load();
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -253,17 +243,27 @@ class LiveTvSyncService {
   }
 
   Future<List<Channel>> _fetchRemoteBackups() async {
+    final feeds = RemoteProvidersConfig.instance.liveBackupFeeds;
+    if (feeds.isEmpty) return const [];
     final results = await Future.wait<List<Channel>>([
-      _fetchTdtChannels(),
-      for (final f in _m3uFeeds) _fetchM3uFeed(f.url, f.group, f.country),
+      for (final f in feeds)
+        if (f.kind == 'tdt_json' || f.url.toLowerCase().endsWith('.json'))
+          _fetchTdtChannels(f.url)
+        else
+          _fetchM3uFeed(
+            f.url,
+            f.group.isNotEmpty ? f.group : 'Internacional',
+            f.country,
+          ),
     ]);
     return [for (final list in results) ...list];
   }
 
-  Future<List<Channel>> _fetchTdtChannels() async {
+  Future<List<Channel>> _fetchTdtChannels(String url) async {
+    if (url.isEmpty) return const [];
     try {
       final res = await SharedHttpPool.scrapers.client.get(
-        Uri.parse(_tdtChannelsUrl),
+        Uri.parse(url),
         headers: const {'User-Agent': StreamValidator.defaultUserAgent},
       ).timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];

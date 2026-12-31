@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -195,34 +194,9 @@ void main() {
     });
   });
 
-  group('Catálogo TV depurado (channels_master.json)', () {
-    test('0 URLs duplicadas, ESPN en Deportes y HBO en Cine y Series', () {
-      final raw = File('assets/channels_master.json').readAsStringSync();
-      final list = jsonDecode(raw) as List;
-      final urls = <String>{};
-      var espnInSports = false;
-      var hboInCine = false;
-
-      for (final item in list) {
-        final m = item as Map<String, dynamic>;
-        final srcs = (m['sources'] as List?) ?? [];
-        for (final s in srcs) {
-          final url = (s as Map)['url'] as String;
-          expect(urls.add(url), isTrue, reason: 'URL duplicada: $url');
-        }
-
-        final name = (m['name'] as String).toLowerCase();
-        final group = m['group'] as String;
-        if (name.contains('espn') && group == 'Deportes') {
-          espnInSports = true;
-        }
-        if (name.contains('hbo') && group == 'Cine y Series') {
-          hboInCine = true;
-        }
-      }
-
-      expect(espnInSports, isTrue);
-      expect(hboInCine, isTrue);
+  group('Catálogo TV (Anti-Mod: sin semilla local en APK)', () {
+    test('channels_master.json fue removido y se sirve autenticado desde servidor', () {
+      expect(File('assets/channels_master.json').existsSync(), isFalse);
     });
   });
 }

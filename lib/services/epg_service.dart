@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'shared_http_pool.dart';
 
 import '../models/models.dart';
+import 'firebase_auth_service.dart';
 import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
@@ -54,23 +57,85 @@ class EpgChannelGuide {
 /// Servicio ligero de **Guía EPG (Ahora / Siguiente)** + **Historial de últimos
 /// canales / Último canal** (estilo TiviMate) para TV en Vivo.
 ///
-/// Fuentes soportadas sin costo:
-/// 1. API oficial en vivo de Pluto TV (`api.pluto.tv/v2/channels`, cubre cientos
-///    de canales Pluto MX/LATAM/ES automáticamente).
-/// 2. Guía JSON opcional desde Edge (`meta.inutix.com/catalog/epg_live.json`).
-/// 3. Parser puro **XMLTV** (`parseXmlTv`) listo para cualquier guía XMLTV.
+/// Anti-Mod: obtiene la guía EPG exclusivamente desde el endpoint autenticado
+/// del servidor (`GET /v1/tv/live/epg`, failover `backup.inutix.com`) con
+/// `Authorization: Bearer <idToken>`, `ETag` + `If-None-Match -> 304` y TTL
+/// 15 min (`900 s`). Ante `401`/`403` o sin sesión, purga la caché local.
 class EpgService extends ChangeNotifier {
-  EpgService._();
+  EpgService._() {
+    RemoteProvidersConfig.instance.registerAuthRevokedPurger(
+      'epg_service',
+      clearCache,
+    );
+  }
   static final EpgService instance = EpgService._();
 
   static const _kRecentChannelsKey = 'inutix_recent_tv_channels_v1';
+  static const _kEpgEtagKey = 'inutix_remote_epg_etag_v1';
+  static const _kEpgFetchedAtKey = 'inutix_remote_epg_ts_v1';
+  static const Duration _epgRefreshTtl = Duration(seconds: 900);
   static const int _maxRecent = 8;
 
   final Map<String, List<EpgProgram>> _byNormName = {};
   final List<String> _recentChannelIds = [];
   DateTime? _lastSyncAt;
+  String? _etag;
   bool _syncing = false;
   bool _recentLoaded = false;
+
+  @visibleForTesting
+  String Function()? bearerTokenProviderOverride;
+  @visibleForTesting
+  List<String>? epgUrlsOverride;
+  @visibleForTesting
+  String? cacheDirForTest;
+
+  static bool get _isFlutterTest =>
+      Platform.environment.containsKey('FLUTTER_TEST');
+
+  String _bearerToken() {
+    final override = bearerTokenProviderOverride;
+    if (override != null) return override().trim();
+    return InutilAuthService.instance.currentUser?.idToken.trim() ?? '';
+  }
+
+  List<String> _epgCandidateUrls() {
+    final override = epgUrlsOverride;
+    if (override != null) return override;
+    final urls = <String>[];
+    final primary = RemoteProvidersConfig.instance.liveAuthEpgUrl.trim();
+    if (primary.isNotEmpty) urls.add(primary);
+    const backup = RemoteProvidersConfig.defaultLiveAuthEpgBackupUrl;
+    if (!urls.contains(backup)) urls.add(backup);
+    return urls;
+  }
+
+  Future<File?> _epgCacheFile() async {
+    try {
+      final dir = cacheDirForTest ??
+          (await getApplicationSupportDirectory()).path;
+      return File('$dir/inutix_remote_epg_v1.json');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Purga en memoria y en disco la guía EPG cacheada (`401`/`403` o logout).
+  Future<void> clearCache() async {
+    _byNormName.clear();
+    _lastSyncAt = null;
+    _etag = null;
+    try {
+      final f = await _epgCacheFile();
+      if (f != null && await f.exists()) await f.delete();
+    } catch (_) {}
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.remove(_kEpgEtagKey);
+      await sp.remove(_kEpgFetchedAtKey);
+    } catch (_) {}
+    notifyListeners();
+  }
 
   List<String> get recentChannelIds => List.unmodifiable(_recentChannelIds);
 
@@ -112,68 +177,148 @@ class EpgService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Sincroniza programación EPG en segundo plano (máx. 1 vez cada 25 min).
+  /// Sincroniza programación EPG en segundo plano desde `GET /v1/tv/live/epg`
+  /// (failover `backup.inutix.com`) con `Authorization: Bearer <idToken>` y
+  /// `ETag`/`304` (TTL 15 min / 900 s). Ante `401`/`403` o sin sesión, purga
+  /// la caché local en memoria y disco.
   Future<void> syncIfStale({http.Client? client, bool force = false}) async {
     if (_syncing) return;
+    final token = _bearerToken();
+    if (token.isEmpty) {
+      if (_byNormName.isNotEmpty || _etag != null) {
+        await clearCache();
+      }
+      return;
+    }
+
     final last = _lastSyncAt;
     if (!force &&
         last != null &&
-        DateTime.now().difference(last) < const Duration(minutes: 25) &&
+        DateTime.now().difference(last) < _epgRefreshTtl &&
         _byNormName.isNotEmpty) {
       return;
     }
     _syncing = true;
     final httpClient = client ?? SharedHttpPool.metadata.client;
     try {
-      // 1. Guía EPG compacta real desde Cloudflare Edge (~40–60 KB en vez de 3 MB):
-      //    combina KV XMLTV real (si el servidor la subió) + Pluto TV compactado en el borde.
-      var loadedFromEdge = false;
+      SharedPreferences? prefs;
       try {
-        final edgeUri = Uri.parse(
-          '${RemoteProvidersConfig.instance.metaBaseUrl}/catalog/epg_live.json',
-        );
-        final res = await httpClient.get(edgeUri, headers: const {
-          'Accept': 'application/json'
-        }).timeout(const Duration(seconds: 5));
-        if (res.statusCode == 200 && res.body.length > 20) {
-          final parsed = client != null
-              ? parseCompactEdgeJson(res.body)
-              : await compute(parseCompactEdgeJson, res.body);
-          if (parsed.isNotEmpty) {
-            _byNormName.addAll(parsed);
-            loadedFromEdge = true;
-          }
-        }
+        prefs = await SharedPreferences.getInstance();
       } catch (_) {}
 
-      // 2. Respaldo directo Pluto TV v2 SOLO si Edge no devolvió datos,
-      //    parseado en isolate (`compute`) para jamás congelar el hilo UI en TV Box 2 GB.
-      if (!loadedFromEdge) {
+      final cacheFile = await _epgCacheFile();
+      final hasDiskCache = cacheFile != null && await cacheFile.exists();
+
+      // Hidratar caché en disco si aún no hay datos en memoria (arranque rápido).
+      if (_byNormName.isEmpty && hasDiskCache) {
         try {
-          final now = DateTime.now().toUtc();
-          final start =
-              now.subtract(const Duration(minutes: 30)).toIso8601String();
-          final stop = now.add(const Duration(hours: 3)).toIso8601String();
-          final plutoUri = Uri.parse(
-            'https://api.pluto.tv/v2/channels?start=${Uri.encodeQueryComponent(start)}'
-            '&stop=${Uri.encodeQueryComponent(stop)}',
-          );
-          final res = await httpClient.get(plutoUri, headers: const {
-            'Accept': 'application/json'
-          }).timeout(const Duration(seconds: 6));
-          if (res.statusCode == 200) {
-            final parsed = client != null
-                ? parsePlutoGuideJson(res.body)
-                : await compute(parsePlutoGuideJson, res.body);
-            if (parsed.isNotEmpty) {
-              _byNormName.addAll(parsed);
-            }
+          final raw = await cacheFile.readAsString();
+          final parsed = client != null
+              ? parseCompactEdgeJson(raw)
+              : await compute(parseCompactEdgeJson, raw);
+          if (parsed.isNotEmpty) {
+            _byNormName.addAll(parsed);
+            notifyListeners();
           }
         } catch (_) {}
       }
 
-      _lastSyncAt = DateTime.now();
-      notifyListeners();
+      final lastTs = prefs?.getInt(_kEpgFetchedAtKey) ?? 0;
+      final ageMs = DateTime.now().millisecondsSinceEpoch - lastTs;
+      if (!force &&
+          hasDiskCache &&
+          _byNormName.isNotEmpty &&
+          lastTs > 0 &&
+          ageMs >= 0 &&
+          ageMs < _epgRefreshTtl.inMilliseconds) {
+        _lastSyncAt = DateTime.fromMillisecondsSinceEpoch(lastTs);
+        return;
+      }
+
+      final savedEtag =
+          _etag ?? (hasDiskCache ? prefs?.getString(_kEpgEtagKey) : null);
+      final headers = <String, String>{
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+        if (savedEtag != null && savedEtag.isNotEmpty)
+          'If-None-Match': savedEtag,
+      };
+
+      for (final rawUrl in _epgCandidateUrls()) {
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null) continue;
+        try {
+          final res = await httpClient
+              .get(uri, headers: headers)
+              .timeout(const Duration(seconds: 8));
+
+          if (res.statusCode == 401 || res.statusCode == 403) {
+            if (!_isFlutterTest) {
+              debugPrint(
+                '[EpgService] HTTP ${res.statusCode} en /v1/tv/live/epg — purgando caché EPG',
+              );
+            }
+            await clearCache();
+            return;
+          }
+
+          if (res.statusCode == 304) {
+            _lastSyncAt = DateTime.now();
+            await prefs?.setInt(
+              _kEpgFetchedAtKey,
+              _lastSyncAt!.millisecondsSinceEpoch,
+            );
+            if (!_isFlutterTest) {
+              debugPrint(
+                '[EpgService] /v1/tv/live/epg 304 Not Modified (${uri.host})',
+              );
+            }
+            return;
+          }
+
+          if (res.statusCode == 200 && res.body.length > 2) {
+            final parsed = client != null
+                ? parseCompactEdgeJson(res.body)
+                : await compute(parseCompactEdgeJson, res.body);
+            if (parsed.isNotEmpty) {
+              _byNormName
+                ..clear()
+                ..addAll(parsed);
+              _lastSyncAt = DateTime.now();
+              final newEtag = res.headers['etag']?.trim();
+              if (newEtag != null && newEtag.isNotEmpty) {
+                _etag = newEtag;
+                await prefs?.setString(_kEpgEtagKey, newEtag);
+              }
+              await prefs?.setInt(
+                _kEpgFetchedAtKey,
+                _lastSyncAt!.millisecondsSinceEpoch,
+              );
+              if (cacheFile != null) {
+                try {
+                  if (!await cacheFile.parent.exists()) {
+                    await cacheFile.parent.create(recursive: true);
+                  }
+                  final tmp = File('${cacheFile.path}.tmp');
+                  await tmp.writeAsString(res.body);
+                  await tmp.rename(cacheFile.path);
+                } catch (_) {}
+              }
+              if (!_isFlutterTest) {
+                debugPrint(
+                  '[EpgService] /v1/tv/live/epg 200 (${parsed.length} canales, host=${uri.host})',
+                );
+              }
+              notifyListeners();
+              return;
+            }
+          }
+        } catch (e) {
+          if (!_isFlutterTest) {
+            debugPrint('[EpgService] Falló ${uri.host} para /v1/tv/live/epg: $e');
+          }
+        }
+      }
     } finally {
       _syncing = false;
     }
@@ -394,7 +539,11 @@ class EpgService extends ChangeNotifier {
     _byNormName.clear();
     _recentChannelIds.clear();
     _lastSyncAt = null;
+    _etag = null;
     _recentLoaded = false;
+    bearerTokenProviderOverride = null;
+    epgUrlsOverride = null;
+    cacheDirForTest = null;
     notifyListeners();
   }
 }

@@ -609,9 +609,15 @@ class _MainScaffoldState extends State<MainScaffold> {
     if (InutilAuthService.instance.isOnlineValidationDisabled) return;
 
     // 0. Refrescar configuración remota unificada (`GET /v1/tv/resolver-config`)
-    //    con Bearer Auth + ETag/304 ahora que la sesión está activa y calentar
-    //    el índice verificado de Inicio (`GET /v1/tv/catalog/verified?section=home`).
-    unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
+    //    con Bearer Auth + ETag/304 ahora que la sesión está activa, luego
+    //    sincronizar canales Live TV (`/v1/tv/live/catalog`), guía EPG
+    //    (`/v1/tv/live/epg`) y catálogo verificado (`home`).
+    unawaited(
+      RemoteProvidersConfig.instance.loadAndRefresh(force: true).then((_) {
+        unawaited(XuperService().refreshLiveCatalog());
+        unawaited(EpgService.instance.syncIfStale(force: true));
+      }).catchError((_) {}),
+    );
     unawaited(
       InutixTvCatalogCacheClient.instance
           .lookupVerifiedSection('home')

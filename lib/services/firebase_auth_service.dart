@@ -16,6 +16,7 @@ import 'firebase_firestore_service.dart';
 import 'inutil_wrapped_service.dart';
 import 'inutix_license_ticket_service.dart';
 import 'legacy_data_cleanup.dart';
+import 'remote_providers_config.dart';
 import 'tv_mode_service.dart';
 
 /// Modelo de usuario unificado de la familia INÚTIL (Inútil Music + InútilTV).
@@ -1208,6 +1209,7 @@ class InutilAuthService extends ChangeNotifier {
       } catch (_) {}
     }
     await _clearSession(prefs);
+    unawaited(RemoteProvidersConfig.instance.clearCachedConfigOnAuthDenied());
   }
 
   /// Recuperación de contraseña por correo.

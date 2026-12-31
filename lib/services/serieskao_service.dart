@@ -131,6 +131,7 @@ class SeriesKaoService {
     bool includeAnime = false,
     bool onlyAnime = false,
   }) async {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) return [];
     try {
       final res = await SharedHttpPool.scrapers.client
           .get(Uri.parse(url), headers: _headers)
@@ -251,6 +252,7 @@ class SeriesKaoService {
   /// completa de temporadas y episodios con títulos reales). Soporta tanto
   /// `/serie/<slug>` como `/anime/<slug>`.
   Future<VodItem?> fetchDetail(VodItem item) async {
+    if (baseUrl.isEmpty) return null;
     final slug = _cleanSlug(item);
     if (slug.isEmpty) return null;
 
@@ -417,6 +419,7 @@ class SeriesKaoService {
     void Function(String status)? onStatus,
     String? preferredAudioLang,
   }) async {
+    if (baseUrl.isEmpty) return [];
     final slug = _cleanSlug(item);
     if (slug.isEmpty) return [];
 

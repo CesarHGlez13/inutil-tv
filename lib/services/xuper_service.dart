@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 
 import '../models/models.dart';
 import 'artwork_cache_service.dart';
@@ -22,37 +20,12 @@ import 'tv_taste_profile_service.dart';
 import 'vod_catalog_service.dart' show VodCatalogService;
 import 'watch_history.dart';
 
-List<Channel> _parseChannelsInIsolate(String jsonStr) {
-  final list = json.decode(jsonStr) as List;
-  return [
-    for (final item in list) Channel.fromJson(item as Map<String, dynamic>),
-  ];
-}
-
-({List<VodItem> movies, List<VodItem> series}) _parseVodInIsolate(
-  String jsonStr,
-) {
-  final vodList = json.decode(jsonStr) as List;
-  final movies = <VodItem>[];
-  final series = <VodItem>[];
-  for (final item in vodList) {
-    final vod = VodItem.fromJson(item as Map<String, dynamic>);
-    if (vod.isSeries) {
-      series.add(vod);
-    } else {
-      movies.add(vod);
-    }
-  }
-  return (movies: movies, series: series);
-}
-
 /// Servicio central reactivo de datos de InútilTV v3.3 (`ChangeNotifier`).
 ///
-/// - Carga instantánea de **1,183 canales verificados** (`assets/channels_master.json`)
-///   + sincronización en segundo plano con listas públicas abiertas (`LiveTvSyncService`).
-/// - Estrenos de Cine y Series desde **PoseidonHD2 / Cuevana3** y **SeriesKao**
-///   (portadas TMDB HD, sinopsis reales en español y calificaciones reales) con failover.
-/// - Anime en tendencia desde **JKAnime** (portadas HD + failover a TioAnime).
+/// Anti-Mod: 100% de los canales de TV en Vivo, espejos VOD y Anime se reciben
+/// exclusivamente desde el servidor con licencia activa (`GET /v1/tv/live/catalog`
+/// y `GET /v1/tv/resolver-config`), sin semillas empaquetadas ni dominios
+/// hardcodeados en el APK.
 /// - **Personalización viva**: escucha cambios de `WatchHistory`, `MyListService` y
 ///   `TvTasteProfileService` para re-rankear Novedades, Hero y rieles por usuario,
 ///   excluir vistos/abandonados y rotar sin repetición.
@@ -61,13 +34,49 @@ class XuperService extends ChangeNotifier {
   factory XuperService() => _instance;
   XuperService._internal() {
     RemoteProvidersConfig.instance.addListener(_onRemoteProvidersConfigChanged);
+    RemoteProvidersConfig.instance.registerAuthRevokedPurger(
+      'xuper_service',
+      clearAllLicensedData,
+    );
   }
+
+  bool _refreshTriggeredFromConfig = false;
 
   void _onRemoteProvidersConfigChanged() {
     _featuredCache.clear();
     if (_initialized) {
       _updateCategories();
+      if (RemoteProvidersConfig.instance.hasAnyProviderMirrors &&
+          !_refreshTriggeredFromConfig &&
+          (_allChannels.isEmpty ||
+              (_liveMovies.isEmpty &&
+                  _liveSeries.isEmpty &&
+                  _liveAnime.isEmpty))) {
+        _refreshTriggeredFromConfig = true;
+        unawaited(_refreshLiveCatalogInBackground());
+        unawaited(_syncLiveTvInBackground());
+      } else if (!RemoteProvidersConfig.instance.hasAnyProviderMirrors) {
+        _refreshTriggeredFromConfig = false;
+      }
     }
+    notifyListeners();
+  }
+
+  /// Purga en memoria todos los canales Live TV y catálogos VOD/Anime cuando
+  /// el servidor rechaza la licencia (`401`/`403`) o se cierra sesión.
+  Future<void> clearAllLicensedData() async {
+    _allChannels = [];
+    _liveMovies = [];
+    _trendingMovies = [];
+    _classicMovies = [];
+    _liveSeries = [];
+    _latestSeries = [];
+    _liveAnime = [];
+    _tasteBonusItems = [];
+    _vodCategories = {};
+    _featuredCache.clear();
+    _liveCatalogLoaded = false;
+    _refreshTriggeredFromConfig = false;
     notifyListeners();
   }
 
@@ -175,9 +184,8 @@ class XuperService extends ChangeNotifier {
         DeadStreamRegistry.instance.load(),
       ]);
 
-      // 1. Cargar catálogo de TV en Vivo: primero el catálogo remoto curado en
-      //    disco (actualizado desde meta.inutix.com/catalog/live_channels.json
-      //    sin OTA) y, si aún no existe caché local, la semilla empaquetada.
+      // 1. Cargar catálogo de TV en Vivo únicamente desde la caché local
+      //    asociada a una sesión autenticada (sin semilla empaquetada en APK).
       final channels = <Channel>[];
       try {
         final remoteCached =
@@ -188,35 +196,7 @@ class XuperService extends ChangeNotifier {
       } catch (e) {
         debugPrint('[XuperService] Error leyendo caché remota live: $e');
       }
-      if (channels.isEmpty) {
-        try {
-          final jsonStr =
-              await rootBundle.loadString('assets/channels_master.json');
-          channels.addAll(await compute(_parseChannelsInIsolate, jsonStr));
-        } catch (e) {
-          debugPrint('[XuperService] Error cargando channels_master.json: $e');
-        }
-      }
 
-      if (channels.isEmpty) {
-        channels.addAll(const [
-          Channel(
-            id: 'canal_once_mexico',
-            name: 'Canal Once México',
-            logo:
-                'https://upload.wikimedia.org/wikipedia/commons/thumb/d/d4/Canal_Once_logo_%282020%29.svg/512px-Canal_Once_logo_%282020%29.svg.png',
-            group: 'México',
-            country: 'MX',
-            sources: [
-              StreamSource(
-                url:
-                    'https://vivo.canaloncelive.tv/securepkgr3/oncemexico/playlist.m3u8',
-                quality: 'HD · Fuente 1',
-              ),
-            ],
-          ),
-        ]);
-      }
       _allChannels = [
         for (final ch in channels)
           Channel(
@@ -233,27 +213,18 @@ class XuperService extends ChangeNotifier {
           ),
       ];
 
-      // 2. Cargar clásicos offline de respaldo en isolate secundario
-      try {
-        final vodJsonStr =
-            await rootBundle.loadString('assets/vod_master.json');
-        final parsed = await compute(_parseVodInIsolate, vodJsonStr);
-        _classicMovies = parsed.movies;
-        if (parsed.series.isNotEmpty) _liveSeries = parsed.series;
-      } catch (e) {
-        debugPrint('[XuperService] Error cargando vod_master.json: $e');
-      }
-
-      // Arrancar con destacados curados mientras llegan los catálogos en vivo
-      _liveMovies = _buildFallbackMovies();
-      if (_liveSeries.isEmpty) _liveSeries = _buildFallbackSeries();
-      _liveAnime = _buildFallbackAnime();
+      // 2. Sin catálogos empaquetados ni fallbacks hardcodeados en el APK:
+      //    Cine, Series y Anime llegan únicamente con licencia activa.
+      _classicMovies = [];
+      _liveMovies = [];
+      _liveSeries = [];
+      _liveAnime = [];
 
       _updateCategories(recordImpressions: false);
       _initialized = true;
       notifyListeners();
 
-      // 3. Cargar catálogo en vivo + auto-sincronizar respaldos IPTV en background
+      // 3. Cargar catálogo en vivo + auto-sincronizar TV en Vivo autenticada en background
       unawaited(_refreshLiveCatalogInBackground());
       unawaited(_syncLiveTvInBackground());
     } catch (e) {
@@ -805,26 +776,34 @@ class XuperService extends ChangeNotifier {
 
   Future<void> _syncLiveTvInBackground({bool forceRefresh = false}) async {
     try {
-      // 1. Actualizar salud VOD (espejos vivos, hosts penalizados, bloqueos)
+      // 1. Actualizar salud VOD (solo con sesión activa)
       unawaited(
         RemoteCatalogService.instance.loadAndRefreshVodHealth(
           force: forceRefresh,
         ),
       );
-      // 2. Descargar catálogo remoto curado desde Cloudflare Edge (ETag/304, sin OTA)
+      // 2. Descargar catálogo de TV en Vivo autenticado (`GET /v1/tv/live/catalog`)
       final remoteFresh = await RemoteCatalogService.instance
           .refreshLiveChannels(force: forceRefresh);
-      if (remoteFresh != null && remoteFresh.isNotEmpty) {
+      if (remoteFresh != null) {
+        if (remoteFresh.isEmpty) {
+          // Sin sesión o 401/403: vaciar lista en memoria inmediatamente.
+          if (_allChannels.isNotEmpty) {
+            _allChannels = [];
+            notifyListeners();
+          }
+          return;
+        }
         _allChannels = remoteFresh;
         notifyListeners();
         return;
       }
 
-      // Si ya contamos con el catálogo Edge curado (verificado con FFmpeg) en
-      // memoria/caché, evitar descargar y parsear 4 listas M3U + TDT en el hilo
-      // UI al arrancar (en TV Box de 2 GB RAM producía tirones cada 12 h).
-      // LiveTvSyncService sigue activo bajo demanda vía `repairChannel()`.
-      if (_allChannels.length >= 100 && !forceRefresh) {
+      // Si ya contamos con el catálogo autenticado o no hay backupFeeds remotos,
+      // evitar sincronización redundante.
+      if (_allChannels.isEmpty ||
+          RemoteProvidersConfig.instance.liveBackupFeeds.isEmpty ||
+          (_allChannels.length >= 100 && !forceRefresh)) {
         return;
       }
 
@@ -898,6 +877,9 @@ class XuperService extends ChangeNotifier {
   Future<void> _refreshLiveCatalogInBackground({
     bool forceShuffle = false,
   }) async {
+    if (!RemoteProvidersConfig.instance.hasAnyProviderMirrors) {
+      return;
+    }
     try {
       unawaited(
         InutixTvCatalogCacheClient.instance
@@ -1038,75 +1020,6 @@ class XuperService extends ChangeNotifier {
     _initialized = true;
     _updateCategories(recordImpressions: false);
     notifyListeners();
-  }
-
-  List<VodItem> _buildFallbackMovies() {
-    return const [
-      VodItem(
-        id: 'cp_m_49519',
-        title: 'Los Croods',
-        slug: 'movies/49519/los-croods',
-        poster:
-            'https://image.tmdb.org/t/p/w500/p3bV4j38yP80n2G2j1W6e9jK1pG.jpg',
-        backdrop:
-            'https://image.tmdb.org/t/p/w780/w5k9i9A7M9iX9g9v2Y5v1n0p4tL.jpg',
-        overview:
-            'Cuando la cueva que siempre ha protegido a su familia queda destruida, los Croods emprenden un viaje inolvidable por un mundo lleno de criaturas fantásticas.',
-        year: '2013',
-        genre: 'Animación · Aventura · Familia',
-        rating: '7.0',
-        duration: '1h 38m',
-        provider: 'poseidon',
-        quality: 'HD',
-      ),
-    ];
-  }
-
-  List<VodItem> _buildFallbackSeries() {
-    return const [
-      VodItem(
-        id: 'cp_s_253372',
-        title: 'El instituto',
-        slug: 'series/253372/the-institute',
-        poster:
-            'https://image.tmdb.org/t/p/w500/fK9XYdRf4Mi0QkTu27prFX8FsM9.jpg',
-        backdrop:
-            'https://image.tmdb.org/t/p/w780/fK9XYdRf4Mi0QkTu27prFX8FsM9.jpg',
-        overview:
-            'Luke Ellis, un genio de 14 años, es secuestrado en plena noche y trasladado a una misteriosa instalación llena de jóvenes con habilidades extraordinarias.',
-        year: '2025',
-        genre: 'Misterio · Ciencia Ficción',
-        rating: '7.8',
-        duration: '50m',
-        isSeries: true,
-        provider: 'poseidon',
-        quality: 'HD',
-      ),
-    ];
-  }
-
-  List<VodItem> _buildFallbackAnime() {
-    return const [
-      VodItem(
-        id: 'jk_one-piece',
-        title: 'One Piece',
-        slug: 'one-piece',
-        poster:
-            'https://cdn.jkdesa.com/assets/images/animes/image/one-piece.jpg',
-        backdrop:
-            'https://cdn.jkdesa.com/assets/images/animes/image/one-piece.jpg',
-        overview:
-            'Monkey D. Luffy zarpa hacia el Grand Line junto a su tripulación en busca del tesoro legendario One Piece para convertirse en el Rey de los Piratas.',
-        year: '1999',
-        genre: 'Serie · Sub Español',
-        rating: '',
-        duration: '24m',
-        isSeries: true,
-        isAnime: true,
-        provider: 'jkanime',
-        quality: 'HD',
-      ),
-    ];
   }
 
   List<String> getChannelCategories() {
