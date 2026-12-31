@@ -81,6 +81,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
   bool _awaitingPaymentReturn = false;
   String? _pendingInitPoint;
   String? _pendingPlanName;
+  String _pendingPlanId = '';
+  InutilUser? _checkoutBeforeUser;
+  bool _checkoutBeforePaid = false;
   String? _statusMessage;
   bool _statusIsError = false;
   bool _statusIsSuccess = false;
@@ -127,6 +130,8 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
   Future<void> _startCheckout(SubscriptionPlan plan) async {
     if (!plan.isCheckoutEligible || _busyPlanId != null) return;
     final isTv = TvModeService.instance.isTv;
+    final beforeUser =
+        widget.userOverride ?? InutilAuthService.instance.currentUser;
     setState(() {
       _busyPlanId = plan.id;
       _statusMessage = null;
@@ -134,6 +139,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
       _statusIsSuccess = false;
     });
 
+    final beforePaid = await _service.checkSubscriptionPaidNow();
     final result = await _service.createCheckout(
       plan: plan,
       provider: _catalog.defaultProvider,
@@ -164,6 +170,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
       _awaitingPaymentReturn = true;
       _pendingInitPoint = result.initPoint;
       _pendingPlanName = plan.name;
+      _pendingPlanId = plan.id;
+      _checkoutBeforeUser = beforeUser;
+      _checkoutBeforePaid = beforePaid;
       _statusIsError = false;
       _statusIsSuccess = false;
       _statusMessage = launched
@@ -188,7 +197,14 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
     final status = await _service.refreshSubscriptionStatus();
     if (!mounted) return;
 
-    final activated = status.licenseValid || status.subscriptionPaid;
+    final afterUser = status.user ?? widget.userOverride;
+    final activated = SubscriptionsService.isCheckoutConfirmed(
+      beforeUser: _checkoutBeforeUser,
+      afterUser: afterUser,
+      beforeSubscriptionPaid: _checkoutBeforePaid,
+      afterSubscriptionPaid: status.subscriptionPaid,
+      targetPlanId: _pendingPlanId,
+    );
     setState(() {
       _checkingStatus = false;
       if (activated) {
@@ -200,8 +216,8 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
         _statusIsSuccess = true;
       } else {
         _statusMessage = fromResume
-            ? 'Aún no llega la confirmación de Mercado Pago. Si acabas de pagar, espera unos segundos y pulsa «Comprobar estado».'
-            : 'Tu cuenta aún aparece sin pago confirmado. Si ya autorizaste el cobro en Mercado Pago, reintenta en unos segundos.';
+            ? 'No se detectó ningún pago todavía. Si regresaste sin pagar, puedes elegir un plan cuando quieras; si ya pagaste, pulsa «Comprobar estado» en unos segundos.'
+            : 'Todavía no llega la confirmación de pago de Mercado Pago. Si ya autorizaste el cobro, reintenta en unos segundos.';
         _statusIsError = false;
         _statusIsSuccess = false;
       }
@@ -1325,6 +1341,9 @@ class _InlineSubscriptionCheckoutSectionState
   bool _checking = false;
   String? _pendingInitPoint;
   String? _pendingPlanName;
+  String _pendingPlanId = '';
+  InutilUser? _checkoutBeforeUser;
+  bool _checkoutBeforePaid = false;
   String? _statusMessage;
   bool _statusIsError = false;
   bool _statusIsSuccess = false;
@@ -1381,12 +1400,14 @@ class _InlineSubscriptionCheckoutSectionState
   Future<void> _checkout(SubscriptionPlan plan) async {
     if (_busyPlanId != null || !plan.isCheckoutEligible) return;
     final isTv = TvModeService.instance.isTv;
+    final beforeUser = InutilAuthService.instance.currentUser;
     setState(() {
       _busyPlanId = plan.id;
       _statusMessage = null;
       _statusIsError = false;
       _statusIsSuccess = false;
     });
+    final beforePaid = await _service.checkSubscriptionPaidNow();
     final res = await _service.createCheckout(
       plan: plan,
       provider: _catalog.defaultProvider,
@@ -1411,6 +1432,9 @@ class _InlineSubscriptionCheckoutSectionState
       _awaitingReturn = true;
       _pendingInitPoint = res.initPoint;
       _pendingPlanName = plan.name;
+      _pendingPlanId = plan.id;
+      _checkoutBeforeUser = beforeUser;
+      _checkoutBeforePaid = beforePaid;
       _statusIsError = false;
       _statusMessage = launched
           ? 'Abrimos Mercado Pago en tu navegador. Al completar el pago, vuelve y activaremos tu cuenta automáticamente.'
@@ -1425,7 +1449,13 @@ class _InlineSubscriptionCheckoutSectionState
     setState(() => _checking = true);
     final res = await _service.refreshSubscriptionStatus();
     if (!mounted) return;
-    final active = res.licenseValid || res.subscriptionPaid;
+    final active = SubscriptionsService.isCheckoutConfirmed(
+      beforeUser: _checkoutBeforeUser,
+      afterUser: res.user,
+      beforeSubscriptionPaid: _checkoutBeforePaid,
+      afterSubscriptionPaid: res.subscriptionPaid,
+      targetPlanId: _pendingPlanId,
+    );
     setState(() {
       _checking = false;
       if (active) {
@@ -1434,10 +1464,11 @@ class _InlineSubscriptionCheckoutSectionState
         _statusIsSuccess = true;
         _statusIsError = false;
         _statusMessage = '¡Pago confirmado! Tu suscripción ya está activa.';
-      } else if (!fromResume) {
+      } else {
         _statusIsError = false;
-        _statusMessage =
-            'Aún no llega la confirmación de Mercado Pago. Reintenta en unos segundos.';
+        _statusMessage = fromResume
+            ? 'No se detectó ningún pago todavía. Si regresaste sin pagar, elige un plan para continuar o pulsa «Comprobar estado» si ya pagaste.'
+            : 'Aún no llega la confirmación de Mercado Pago. Reintenta en unos segundos.';
       }
     });
     if (active) widget.onActivated?.call();

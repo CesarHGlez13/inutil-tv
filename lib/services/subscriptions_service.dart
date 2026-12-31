@@ -26,6 +26,7 @@ class SubscriptionsService extends ChangeNotifier {
     Future<void> Function()? profileRefresher,
     Future<bool> Function(String uid)? subscriptionPaidChecker,
     String Function()? uidProvider,
+    InutilUser? Function()? currentUserProvider,
     String Function()? apiBaseUrlProvider,
     DateTime Function()? clock,
   })  : _httpClient = httpClient,
@@ -38,6 +39,8 @@ class SubscriptionsService extends ChangeNotifier {
             ((uid) => InutilFirestoreService.instance.isSubscriptionPaid(uid)),
         _uidProvider =
             uidProvider ?? (() => InutilAuthService.instance.currentUser?.uid ?? ''),
+        _currentUserProvider = currentUserProvider ??
+            (() => InutilAuthService.instance.currentUser),
         _apiBaseUrlProvider = apiBaseUrlProvider ?? (() => defaultApiBaseUrl),
         _clock = clock ?? DateTime.now;
 
@@ -62,6 +65,7 @@ class SubscriptionsService extends ChangeNotifier {
   final Future<void> Function() _profileRefresher;
   final Future<bool> Function(String uid) _subscriptionPaidChecker;
   final String Function() _uidProvider;
+  final InutilUser? Function() _currentUserProvider;
   final String Function() _apiBaseUrlProvider;
   final DateTime Function() _clock;
 
@@ -293,7 +297,7 @@ class SubscriptionsService extends ChangeNotifier {
   /// Al regresar del navegador externo (onResume o botón "Comprobar estado"),
   /// reconsulta `users/{uid}` (licencia principal) y `metrics/{uid}/subscription`
   /// para reflejar inmediatamente la activación automática del webhook.
-  Future<({bool licenseValid, bool subscriptionPaid})>
+  Future<({bool licenseValid, bool subscriptionPaid, InutilUser? user})>
       refreshSubscriptionStatus() async {
     try {
       await _profileRefresher();
@@ -305,10 +309,92 @@ class SubscriptionsService extends ChangeNotifier {
         paid = await _subscriptionPaidChecker(uid);
       } catch (_) {}
     }
-    final user = InutilAuthService.instance.currentUser;
+    final user = _currentUserProvider();
     final valid = user != null && (user.isAdmin || user.licenseValid);
     notifyListeners();
-    return (licenseValid: valid, subscriptionPaid: paid);
+    return (licenseValid: valid, subscriptionPaid: paid, user: user);
+  }
+
+  /// Consulta rápida de `metrics/{uid}/subscription` antes de iniciar checkout
+  /// para poder comparar estado previo vs posterior al regresar del navegador.
+  Future<bool> checkSubscriptionPaidNow() async {
+    final uid = _uidProvider().trim();
+    if (uid.isEmpty) return false;
+    try {
+      return await _subscriptionPaidChecker(uid);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Determina si un checkout realmente fue confirmado por el webhook de
+  /// Mercado Pago comparando el estado previo al abrir el navegador vs el
+  /// estado refrescado al regresar.
+  ///
+  /// Evita falsos positivos cuando una cuenta en prueba gratis (`trialing`),
+  /// en `free_active_15d`, activa o permanente regresa de Mercado Pago sin pagar.
+  static bool isCheckoutConfirmed({
+    required InutilUser? beforeUser,
+    required InutilUser? afterUser,
+    required bool beforeSubscriptionPaid,
+    required bool afterSubscriptionPaid,
+    required String targetPlanId,
+  }) {
+    final target = targetPlanId.trim().toLowerCase();
+    final beforePlan = beforeUser?.planId.trim().toLowerCase() ?? '';
+    final afterPlan = afterUser?.planId.trim().toLowerCase() ?? '';
+    final afterSubStatus =
+        afterUser?.subscriptionStatus.trim().toLowerCase() ?? '';
+
+    // Mientras el perfil siga en prueba gratis (trialing / planId=trial),
+    // jamás reportar pago confirmado.
+    if (afterUser != null && afterUser.isTrialing) {
+      return false;
+    }
+
+    // Si la cuenta antes NO tenía licencia válida (pending / expired),
+    // basta con que ahora sea válida (no trial) o que el servidor reporte paid.
+    if (beforeUser == null || !beforeUser.licenseValid) {
+      if (afterUser != null && afterUser.licenseValid && !afterUser.isTrialing) {
+        return true;
+      }
+      return !beforeSubscriptionPaid && afterSubscriptionPaid;
+    }
+
+    // Si la cuenta antes estaba en prueba gratis (trialing):
+    // requiere evidencia real de transición a plan pagado.
+    if (beforeUser.isTrialing) {
+      final transitionedToPaidPlan = afterPlan.isNotEmpty &&
+          afterPlan != 'trial' &&
+          afterPlan != 'free_active_15d' &&
+          (target.isEmpty || afterPlan == target || afterSubStatus == 'active');
+      final extendedExpiry = _expiryExtended(
+        beforeUser.accountExpiresAt,
+        afterUser?.accountExpiresAt,
+      );
+      final becamePaid = !beforeSubscriptionPaid && afterSubscriptionPaid;
+      return transitionedToPaidPlan || extendedExpiry || becamePaid;
+    }
+
+    // Cuenta ya activa (free_active_15d, plan pagado previo o permanente):
+    // solo confirmar si el webhook cambió planId a un plan pagado, extendió la
+    // vigencia o encendió `paid` en metrics/{uid}/subscription.
+    final changedToPaidPlan = afterPlan.isNotEmpty &&
+        afterPlan != beforePlan &&
+        afterPlan != 'trial' &&
+        afterPlan != 'free_active_15d';
+    final extendedExpiry = _expiryExtended(
+      beforeUser.accountExpiresAt,
+      afterUser?.accountExpiresAt,
+    );
+    final becamePaid = !beforeSubscriptionPaid && afterSubscriptionPaid;
+    return changedToPaidPlan || extendedExpiry || becamePaid;
+  }
+
+  static bool _expiryExtended(DateTime? before, DateTime? after) {
+    if (after == null) return false;
+    if (before == null) return true;
+    return after.difference(before) > const Duration(hours: 1);
   }
 
   Future<SubscriptionCatalog?> _readCache(

@@ -242,11 +242,119 @@ void main() {
   });
 
   group('SubscriptionSheet & InutilLicenseBlockedScreen — UI móvil y Smart TV', () {
-    testWidgets('SubscriptionSheet muestra solo planes price > 0, destaca ahorro anual, abre init_point y reconsulta en onResume', (tester) async {
+    test('isCheckoutConfirmed rechaza falsos positivos al volver sin pagar en trial, free_active_15d o permanente', () {
+      final exp3d = DateTime.now().add(const Duration(days: 3));
+      final trialUser = InutilUser(
+        uid: 'u_trial',
+        email: 'cpolilla611@gmail.com',
+        status: 'active',
+        isActive: true,
+        planId: 'trial',
+        subscriptionStatus: 'trialing',
+        accountDurationDays: 3,
+        accountExpiresAt: exp3d,
+        trialUsed: true,
+      );
+
+      // 1. Regresó de Mercado Pago SIN pagar: sigue en trial (incluso si licenseValid==true)
+      expect(
+        SubscriptionsService.isCheckoutConfirmed(
+          beforeUser: trialUser,
+          afterUser: trialUser,
+          beforeSubscriptionPaid: false,
+          afterSubscriptionPaid: false,
+          targetPlanId: 'inutix_monthly',
+        ),
+        isFalse,
+      );
+      // Incluso si metrics/subscription reportara paid:true mientras sigue trialing
+      expect(
+        SubscriptionsService.isCheckoutConfirmed(
+          beforeUser: trialUser,
+          afterUser: trialUser,
+          beforeSubscriptionPaid: false,
+          afterSubscriptionPaid: true,
+          targetPlanId: 'inutix_monthly',
+        ),
+        isFalse,
+      );
+
+      // 2. Ahora SÍ pagó: webhook cambia planId a inutix_monthly y subscriptionStatus a active
+      final paidUser = trialUser.copyWith(
+        planId: 'inutix_monthly',
+        subscriptionStatus: 'active',
+        accountDurationDays: 30,
+        accountExpiresAt: DateTime.now().add(const Duration(days: 30)),
+      );
+      expect(
+        SubscriptionsService.isCheckoutConfirmed(
+          beforeUser: trialUser,
+          afterUser: paidUser,
+          beforeSubscriptionPaid: false,
+          afterSubscriptionPaid: true,
+          targetPlanId: 'inutix_monthly',
+        ),
+        isTrue,
+      );
+
+      // 3. Cuenta free_active_15d que regresa SIN pagar -> false
+      final free15 = InutilUser(
+        uid: 'u_free',
+        email: 'free@ejemplo.com',
+        status: 'active',
+        isActive: true,
+        planId: 'free_active_15d',
+        accountExpiresAt: DateTime.now().add(const Duration(days: 15)),
+      );
+      expect(
+        SubscriptionsService.isCheckoutConfirmed(
+          beforeUser: free15,
+          afterUser: free15,
+          beforeSubscriptionPaid: false,
+          afterSubscriptionPaid: false,
+          targetPlanId: 'inutix_monthly',
+        ),
+        isFalse,
+      );
+
+      // 4. Cuenta permanente/admin que prueba abrir Mercado Pago y regresa SIN pagar -> false
+      final adminUser = InutilUser(
+        uid: 'u_admin',
+        email: 'admin@ejemplo.com',
+        role: 'admin',
+        status: 'active',
+        isActive: true,
+        accountExpiresAt: DateTime(2099, 12, 31),
+      );
+      expect(
+        SubscriptionsService.isCheckoutConfirmed(
+          beforeUser: adminUser,
+          afterUser: adminUser,
+          beforeSubscriptionPaid: false,
+          afterSubscriptionPaid: false,
+          targetPlanId: 'inutix_monthly',
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets('SubscriptionSheet en trial: regresar SIN pagar NO muestra confirmación falsa; al pagar SÍ confirma', (tester) async {
       Uri? launchedUri;
       int profileRefreshes = 0;
       int subPaidChecks = 0;
       bool subActivated = false;
+
+      final trialUser = InutilUser(
+        uid: 'uid_buyer_2',
+        email: 'comprador@ejemplo.com',
+        status: 'active',
+        isActive: true,
+        planId: 'trial',
+        subscriptionStatus: 'trialing',
+        accountDurationDays: 3,
+        accountExpiresAt: DateTime.now().add(const Duration(days: 2)),
+      );
+      InutilUser currentUser = trialUser;
 
       final client = MockClient((request) async {
         if (request.method == 'GET') {
@@ -274,28 +382,26 @@ void main() {
         httpClient: client,
         idTokenProvider: () async => 'jwt_buyer_2',
         uidProvider: () => 'uid_buyer_2',
+        currentUserProvider: () => currentUser,
         externalUrlLauncher: (uri) async {
           launchedUri = uri;
           return true;
         },
         profileRefresher: () async {
           profileRefreshes++;
+          if (subActivated) {
+            currentUser = trialUser.copyWith(
+              planId: 'inutix_monthly',
+              subscriptionStatus: 'active',
+              accountDurationDays: 30,
+              accountExpiresAt: DateTime.now().add(const Duration(days: 30)),
+            );
+          }
         },
         subscriptionPaidChecker: (uid) async {
           subPaidChecks++;
           return subActivated;
         },
-      );
-
-      final trialUser = InutilUser(
-        uid: 'uid_buyer_2',
-        email: 'comprador@ejemplo.com',
-        status: 'active',
-        isActive: true,
-        planId: 'trial',
-        subscriptionStatus: 'trialing',
-        accountDurationDays: 3,
-        accountExpiresAt: DateTime.now().add(const Duration(days: 2)),
       );
 
       tester.view.physicalSize = const Size(430, 932);
@@ -350,14 +456,33 @@ void main() {
         findsOneWidget,
       );
 
-      // Regreso a la app (onResume) -> reconsulta automáticamente
-      subActivated = true;
+      // 1) Regreso a la app SIN pagar -> NO debe mostrar "¡Suscripción confirmada!"
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
 
       expect(profileRefreshes, 1);
-      expect(subPaidChecks, 1);
+      expect(
+        find.text('¡Suscripción confirmada! Tu cuenta Inutix ya está activa.'),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('No se detectó ningún pago todavía'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('subscription-check-status-btn')),
+        findsOneWidget,
+      );
+
+      // 2) Ahora SÍ completa el pago y vuelve -> webhook actualiza a inutix_monthly -> SÍ confirma
+      subActivated = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(profileRefreshes, 2);
+      expect(subPaidChecks, greaterThanOrEqualTo(2));
       expect(
         find.text('¡Suscripción confirmada! Tu cuenta Inutix ya está activa.'),
         findsOneWidget,
