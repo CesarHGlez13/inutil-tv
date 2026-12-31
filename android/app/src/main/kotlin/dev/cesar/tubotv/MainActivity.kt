@@ -34,6 +34,7 @@ import android.util.Rational
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -50,6 +51,7 @@ class MainActivity : FlutterActivity() {
         private const val APP_UPDATE_CHANNEL = "inutil_tv/app_update"
         private const val DEVICE_CHANNEL = "inutil_tv/device"
         private const val NETWORK_CHANNEL = "inutil_tv/network"
+        private const val CHROME_PACKAGE = "com.android.chrome"
     }
 
     private var deviceChannel: MethodChannel? = null
@@ -262,6 +264,10 @@ class MainActivity : FlutterActivity() {
                 "openSoundSettings" -> {
                     result.success(openSystemSoundSettings())
                 }
+                "openCheckoutChromeCustomTab" -> {
+                    val url = call.argument<String>("url")?.trim().orEmpty()
+                    result.success(openCheckoutInChromeCustomTab(url))
+                }
                 "setScreenOrientation" -> {
                     val mode = (call.argument<String>("mode") ?: "auto").lowercase()
                     runOnUiThread {
@@ -400,6 +406,68 @@ class MainActivity : FlutterActivity() {
             true
         } catch (e: Exception) {
             Log.w(TAG, "openSystemSoundSettings failed", e)
+            false
+        }
+    }
+
+    private fun isPackageInstalledAndEnabled(pkg: String): Boolean {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(
+                    pkg,
+                    PackageManager.ApplicationInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(pkg, 0)
+            }
+            info.enabled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Abre Mercado Pago Checkout Pro forzando Google Chrome (`com.android.chrome`)
+     * en Custom Tabs cuando está instalado y habilitado. Esto evita que navegadores
+     * OEM por defecto (como Mi Browser) fallen con `net::ERR_UNKNOWN_URL_SCHEME` al
+     * recibir `mercadopago://webview2/`. Si Chrome no está disponible, usa
+     * `Intent(ACTION_VIEW, uri)` como fallback al navegador externo.
+     */
+    private fun openCheckoutInChromeCustomTab(url: String): Boolean {
+        val uri = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return false
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {
+            return false
+        }
+
+        if (isPackageInstalledAndEnabled(CHROME_PACKAGE)) {
+            try {
+                val customTabsIntent = CustomTabsIntent.Builder()
+                    .setShowTitle(true)
+                    .build()
+                customTabsIntent.intent.setPackage(CHROME_PACKAGE)
+                customTabsIntent.launchUrl(this, uri)
+                Log.i(TAG, "[Checkout] Launched via Chrome Custom Tabs ($CHROME_PACKAGE)")
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "[Checkout] Chrome Custom Tabs failed, falling back to ACTION_VIEW", e)
+            }
+        }
+
+        return try {
+            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(fallback)
+            Log.i(TAG, "[Checkout] Chrome unavailable; launched via external ACTION_VIEW")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "[Checkout] External ACTION_VIEW fallback failed", e)
             false
         }
     }

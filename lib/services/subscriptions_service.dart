@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -14,9 +15,11 @@ import 'firebase_firestore_service.dart';
 /// - `GET  https://api.inutix.com/v1/subscriptions/plans` (sin auth, caché 5m)
 /// - `POST https://api.inutix.com/v1/subscriptions/checkout` (Bearer token;
 ///   funciona incluso cuando la cuenta está `pending` o `expired`)
-/// - Abre `init_point` en Chrome Custom Tabs (`LaunchMode.inAppBrowserView`,
-///   con fallback a `LaunchMode.externalApplication` solo si devuelve `false`)
-///   sin SDK de pago nativo; al volver a la app reconsulta `users/{uid}` y
+/// - En Android abre `init_point` forzando Google Chrome (`com.android.chrome`)
+///   vía Custom Tabs nativo (`inutil_tv/device` -> `openCheckoutChromeCustomTab`)
+///   con fallback a `Intent(ACTION_VIEW, uri)` si Chrome no está instalado;
+///   en otras plataformas usa `LaunchMode.inAppBrowserView` con fallback a
+///   `LaunchMode.externalApplication`. Al volver reconsulta `users/{uid}` y
 ///   `metrics/{uid}/subscription`.
 class SubscriptionsService extends ChangeNotifier {
   SubscriptionsService({
@@ -24,6 +27,7 @@ class SubscriptionsService extends ChangeNotifier {
     Future<SharedPreferences> Function()? prefsProvider,
     Future<String?> Function()? idTokenProvider,
     Future<bool> Function(Uri uri)? externalUrlLauncher,
+    Future<bool?> Function(Uri uri)? androidChromeCustomTabLauncher,
     Future<bool> Function(Uri uri, LaunchMode mode)? urlModeLauncher,
     Future<void> Function()? profileRefresher,
     Future<bool> Function(String uid)? subscriptionPaidChecker,
@@ -37,6 +41,8 @@ class SubscriptionsService extends ChangeNotifier {
         _externalUrlLauncher = externalUrlLauncher ??
             ((uri) => launchCheckoutUri(
                   uri,
+                  androidChromeLauncher: androidChromeCustomTabLauncher ??
+                      _defaultAndroidChromeCustomTabLauncher,
                   launcher: urlModeLauncher ?? _platformModeLauncher,
                 )),
         _profileRefresher = profileRefresher ??
@@ -90,26 +96,62 @@ class SubscriptionsService extends ChangeNotifier {
     return tok.isEmpty ? null : tok;
   }
 
+  static const MethodChannel _androidDeviceChannel =
+      MethodChannel('inutil_tv/device');
+
+  static Future<bool?> _defaultAndroidChromeCustomTabLauncher(Uri uri) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return null;
+    }
+    try {
+      return await _androidDeviceChannel.invokeMethod<bool>(
+        'openCheckoutChromeCustomTab',
+        <String, Object>{'url': uri.toString()},
+      );
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> _platformModeLauncher(Uri uri, LaunchMode mode) {
     return launchUrl(uri, mode: mode);
   }
 
-  /// Abre `init_point` de Mercado Pago priorizando Chrome Custom Tabs
-  /// (`LaunchMode.inAppBrowserView`) para evitar `ERR_UNKNOWN_URL_SCHEME` en
-  /// navegadores OEM (p. ej. Mi Browser) ante redirecciones `mercadopago://`.
+  /// Abre `init_point` de Mercado Pago priorizando en Android el canal nativo
+  /// `openCheckoutChromeCustomTab` que fuerza `com.android.chrome` en Custom Tabs
+  /// (evitando que navegadores OEM como Mi Browser fallen con
+  /// `net::ERR_UNKNOWN_URL_SCHEME` ante `mercadopago://webview2/`).
   ///
-  /// Solo cae a `LaunchMode.externalApplication` si `inAppBrowserView`
-  /// devuelve `false` o lanza excepción (p. ej. equipos sin Chrome).
+  /// - Si el canal nativo Android devuelve `true`, finaliza sin invocar `url_launcher`.
+  /// - Si el canal nativo Android devuelve `false` (fallaron Chrome y `ACTION_VIEW`),
+  ///   solo intenta `LaunchMode.externalApplication` (nunca `inAppBrowserView` OEM).
+  /// - En otras plataformas (`null`), prioriza `LaunchMode.inAppBrowserView` y
+  ///   cae a `LaunchMode.externalApplication` si devuelve `false` o lanza excepción.
   static Future<bool> launchCheckoutUri(
     Uri uri, {
+    Future<bool?> Function(Uri uri)? androidChromeLauncher,
     Future<bool> Function(Uri uri, LaunchMode mode)? launcher,
   }) async {
-    final run = launcher ?? _platformModeLauncher;
+    final nativeChrome =
+        androidChromeLauncher ?? _defaultAndroidChromeCustomTabLauncher;
+    bool? nativeResult;
     try {
-      final openedInCustomTab = await run(uri, LaunchMode.inAppBrowserView);
-      if (openedInCustomTab) return true;
+      nativeResult = await nativeChrome(uri);
     } catch (_) {
-      // Fallback al navegador externo si Custom Tabs falla o no está disponible.
+      nativeResult = false;
+    }
+    if (nativeResult == true) return true;
+
+    final run = launcher ?? _platformModeLauncher;
+    if (nativeResult == null) {
+      try {
+        final openedInCustomTab = await run(uri, LaunchMode.inAppBrowserView);
+        if (openedInCustomTab) return true;
+      } catch (_) {
+        // Fallback al navegador externo si Custom Tabs falla o no está disponible.
+      }
     }
     try {
       return await run(uri, LaunchMode.externalApplication);

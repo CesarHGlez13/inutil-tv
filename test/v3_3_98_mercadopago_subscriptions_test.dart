@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -300,6 +301,53 @@ void main() {
         modesFail,
         const [LaunchMode.inAppBrowserView, LaunchMode.externalApplication],
       );
+    });
+
+    test('openCheckoutUrl en Android invoca MethodChannel openCheckoutChromeCustomTab (com.android.chrome) y evita inAppBrowserView OEM', () async {
+      const url =
+          'https://www.mercadopago.com.mx/checkout/v1/redirect?pref_id=123456-abc';
+      const channel = MethodChannel('inutil_tv/device');
+      final nativeCalls = <MethodCall>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        nativeCalls.add(call);
+        if (call.method == 'openCheckoutChromeCustomTab') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final fallbackModes = <LaunchMode>[];
+      final serviceNativeOk = SubscriptionsService(
+        urlModeLauncher: (uri, mode) async {
+          fallbackModes.add(mode);
+          return true;
+        },
+      );
+
+      expect(await serviceNativeOk.openCheckoutUrl(url), isTrue);
+      expect(nativeCalls.length, 1);
+      expect(nativeCalls.single.method, 'openCheckoutChromeCustomTab');
+      expect(nativeCalls.single.arguments, <String, Object>{'url': url});
+      expect(fallbackModes, isEmpty);
+
+      // Si el canal nativo Android devuelve false (falló Chrome + ACTION_VIEW),
+      // jamás vuelve a abrir inAppBrowserView OEM (Mi Browser); solo prueba externalApplication.
+      final modesAfterFalse = <LaunchMode>[];
+      final serviceNativeFalse = SubscriptionsService(
+        androidChromeCustomTabLauncher: (_) async => false,
+        urlModeLauncher: (uri, mode) async {
+          modesAfterFalse.add(mode);
+          return mode == LaunchMode.externalApplication;
+        },
+      );
+      expect(await serviceNativeFalse.openCheckoutUrl(url), isTrue);
+      expect(modesAfterFalse, const [LaunchMode.externalApplication]);
     });
   });
 

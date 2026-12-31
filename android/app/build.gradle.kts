@@ -103,4 +103,6 @@ dependencies {
     implementation("com.google.android.play:integrity:1.4.0")
     // Motor de audio profesional de baja latencia de Google (AAudio MMAP + fallback OpenSL ES).
     implementation("com.google.oboe:oboe:1.9.3")
+    // Chrome Custom Tabs nativo para forzar com.android.chrome en Checkout Pro (Mercado Pago).
+    implementation("androidx.browser:browser:1.8.0")
 }
