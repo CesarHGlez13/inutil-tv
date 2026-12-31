@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 import 'profile_service.dart';
+import 'remote_providers_config.dart';
 import 'stream_validator.dart';
 
 /// Puntaje de salud por serie/título (inspirado en arquitectura Source Health Scoring).
@@ -126,17 +127,31 @@ class SeriesHealthService {
   /// por el scraper (delegado a [VodItem.sanitizeTitle]).
   static String sanitizeVodTitle(String raw) => VodItem.sanitizeTitle(raw);
 
-  /// Filtra títulos rotos conocidos (series o películas), aplica Modo Niños si
-  /// está activo, sanea títulos corruptos y (salvo [preserveOrder]) prioriza
-  /// títulos sanos.
+  /// Devuelve `true` si el [item] está marcado en `deadTitles`/`blockedTitles`
+  /// remotos (match por `titleKey`, `tmdbId`, `id`, `slug` o título) o falla
+  /// repetidamente en este dispositivo.
+  bool isKnownBrokenItem(VodItem item) {
+    if (RemoteProvidersConfig.instance.isItemDeadOrBlocked(item)) return true;
+    return isKnownBroken(item.title);
+  }
+
+  /// Filtra títulos rotos conocidos (series o películas), aplica `deadTitles`
+  /// remotos (jamás se reviven), Modo Niños si está activo, sanea títulos
+  /// corruptos y (salvo [preserveOrder]) prioriza títulos sanos.
   List<VodItem> filterAndRankItems(
     List<VodItem> items, {
     bool preserveOrder = false,
   }) {
     if (items.isEmpty) return items;
-    final allowed = ProfileService.instance.isKidsMode
-        ? items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
-        : items;
+    final cfg = RemoteProvidersConfig.instance;
+    final allowed = items.where((v) {
+      if (ProfileService.instance.isKidsMode &&
+          ProfileService.isExplicitAdult(v)) {
+        return false;
+      }
+      if (cfg.isItemDeadOrBlocked(v)) return false;
+      return true;
+    }).toList();
     if (allowed.isEmpty) return const [];
     final clean = allowed.where((it) => !isKnownBroken(it.title)).toList();
     final pool =

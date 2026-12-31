@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 import '../models/models.dart';
 import 'cuevana_poseidon_service.dart';
 import 'error_telemetry_service.dart';
+import 'inutix_tv_catalog_cache_client.dart';
+import 'inutix_tv_resolver_telemetry_service.dart';
 import 'pelisflix_service.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
@@ -1179,6 +1181,19 @@ class JkAnimeService {
           final pf = PelisflixService();
           final embedResults = await Future.wait(
             remoteEmbeds.take(4).map((e) async {
+              final telKey = 'embed:${e.server}';
+              final sw = Stopwatch()..start();
+              if (RemoteProvidersConfig.instance.isEmbedHostBlocked(e.server) ||
+                  RemoteProvidersConfig.instance.isEmbedHostBlocked(e.url)) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: telKey,
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode: 'host_blocked',
+                );
+                return null;
+              }
               try {
                 List<StreamSource> cands = const [];
                 if (e.server == 'voe') {
@@ -1216,9 +1231,42 @@ class JkAnimeService {
                     timeout: const Duration(seconds: 7),
                     server: e.server,
                   );
-                  if (probe.isValid) return cand;
+                  if (probe.isValid) {
+                    sw.stop();
+                    InutixTvResolverTelemetryService.instance.recordOutcome(
+                      profileKey: telKey,
+                      ok: true,
+                      latencyMs: sw.elapsedMilliseconds,
+                    );
+                    InutixTvCatalogCacheClient.recordVerifiedEmbedInZone(
+                      TvCatalogEmbed(
+                        provider: 'jkanime',
+                        embedHost: e.server,
+                        embedUrl: e.url,
+                        lang: 'sub',
+                        qualityLabel: 'HD',
+                      ),
+                    );
+                    return cand;
+                  }
                 }
-              } catch (_) {}
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: telKey,
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode: cands.isEmpty ? 'parse_empty' : 'probe_invalid',
+                );
+              } catch (err) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: telKey,
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode:
+                      InutixTvResolverTelemetryService.classifyError(err),
+                );
+              }
               return null;
             }),
           );

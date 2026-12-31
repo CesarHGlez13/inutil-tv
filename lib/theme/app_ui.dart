@@ -12,6 +12,16 @@ const double appNavPillRadius = 28.0;
 const double appListCardIconSize = 44.0;
 const double appListCardIconRadius = 14.0;
 
+/// Acento efectivo seguro por brillo (equivalente a `appAccentFor` de Music):
+/// - En Modo Oscuro usa el color semilla vibrante (o blanco `#F5F7F5` en Blanco Puro).
+/// - En Modo Claro usa la variante oscura con contraste AA/AAA (tinta carbón
+///   `#181B20` en Blanco Puro), evitando jamás pintar texto, iconos, badges o
+///   pills blancos sobre fondos claros.
+Color appAccentFor(BuildContext context) => AppColors.accentFor(context);
+
+/// Color de primer plano (texto/icono) legible sobre [appAccentFor].
+Color appOnAccentFor(BuildContext context) => AppColors.onAccentFor(context);
+
 TextStyle appTabTitleStyle(BuildContext context) {
   return Theme.of(context).textTheme.headlineSmall!.copyWith(
         fontWeight: FontWeight.w800,

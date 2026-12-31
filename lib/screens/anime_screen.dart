@@ -6,6 +6,7 @@ import '../services/artwork_cache_service.dart';
 import '../services/jkanime_service.dart';
 import '../services/adult_content_filter.dart';
 import '../services/profile_service.dart';
+import '../services/remote_providers_config.dart';
 import '../services/tv_mode_service.dart';
 import '../services/vod_catalog_service.dart';
 import '../theme/app_colors.dart';
@@ -55,6 +56,7 @@ class _AnimeScreenState extends State<AnimeScreen> {
     super.initState();
     ProfileService.instance.addListener(_onProfileChanged);
     AdultContentFilter.instance.addListener(_onProfileChanged);
+    RemoteProvidersConfig.instance.addListener(_onProfileChanged);
     _loadPage(page: 1, reset: true);
     _scrollCtl.addListener(_onScroll);
   }
@@ -63,6 +65,7 @@ class _AnimeScreenState extends State<AnimeScreen> {
   void dispose() {
     ProfileService.instance.removeListener(_onProfileChanged);
     AdultContentFilter.instance.removeListener(_onProfileChanged);
+    RemoteProvidersConfig.instance.removeListener(_onProfileChanged);
     _debounce?.cancel();
     _scrollCtl.removeListener(_onScroll);
     _scrollCtl.dispose();
@@ -86,9 +89,15 @@ class _AnimeScreenState extends State<AnimeScreen> {
 
   /// Modo Niños: se oculta SOLO contenido para adultos (hentai/ecchi/+18 o
   /// marcado adulto por TMDB). Sin red en el render: 0 latencia.
-  List<VodItem> get _visibleItems => ProfileService.instance.isKidsMode
-      ? _items.where((v) => !ProfileService.isExplicitAdult(v)).toList()
-      : _items;
+  List<VodItem> get _visibleItems {
+    final isKids = ProfileService.instance.isKidsMode;
+    final cfg = RemoteProvidersConfig.instance;
+    return _items
+        .where((v) =>
+            !cfg.isItemDeadOrBlocked(v) &&
+            (!isKids || !ProfileService.isExplicitAdult(v)))
+        .toList();
+  }
 
   void _onScroll() {
     if (_isSearching || _loadingMore || _loading || !_hasMore) return;
@@ -405,6 +414,11 @@ class _AnimeScreenState extends State<AnimeScreen> {
           ),
         ),
         const SizedBox(height: 6),
+        if (_falloDeRed &&
+            !_loading &&
+            _visibleItems.isNotEmpty &&
+            !_isSearching)
+          CatalogDegradedBanner(onRetry: _reintentar),
         Expanded(
           child: _loading
               ? Center(

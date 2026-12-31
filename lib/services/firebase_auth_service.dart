@@ -505,6 +505,9 @@ class InutilAuthService extends ChangeNotifier {
     _initialized = true;
     if (_currentUser != null) {
       await _notifyWrappedAccountSwitch();
+      // Registra este equipo en `devices/<deviceId>` (antes la TV solo
+      // reclamaba la ranura por QR y el panel veía 0 dispositivos).
+      unawaited(registerDevice());
     }
     notifyListeners();
 
@@ -514,6 +517,32 @@ class InutilAuthService extends ChangeNotifier {
     await _ensureFreshIdToken();
     unawaited(_validateSession(reason: 'arranque'));
     if (!testSkipOnlineValidation) _startValidationTimer();
+  }
+
+  /// Escribe `users/<uid>/devices/<deviceId>` con heartbeat `lastSeenMs`.
+  /// El relay (device_presence_summary / panel_user_360) lee esta colección;
+  /// sin esto, una TV que nunca emparejó por QR no aparecía en Admin.
+  Future<void> registerDevice() async {
+    final uid = _currentUser?.uid;
+    if (uid == null || uid.isEmpty || _deviceId == null || _deviceId!.isEmpty) {
+      return;
+    }
+    try {
+      await InutilFirestoreService.instance.setDocument(
+        'users/$uid/devices/$_deviceId',
+        {
+          'deviceId': _deviceId,
+          'name': _deviceName,
+          'platform': _devicePlatform,
+          'appVersion': AppInfo.appVersion,
+          'isOnline': true,
+          'lastSeenMs': DateTime.now().millisecondsSinceEpoch,
+        },
+        merge: true,
+      );
+    } catch (e) {
+      debugPrint('[InutilAuth] registerDevice: $e');
+    }
   }
 
   void _startValidationTimer() {
@@ -1290,9 +1319,16 @@ class InutilAuthService extends ChangeNotifier {
           notifyListeners();
           return;
         case 'LICENSE_EXPIRED':
+          // Conservar isActive=true y la fecha real si ya venció (evita mostrar
+          // "CUENTA SUSPENDIDA" con "31/12/1969 18:00" cuando solo caducó).
+          final expiredAt = (user.accountExpiresAt != null &&
+                  user.accountExpiresAt!.isBefore(DateTime.now()))
+              ? user.accountExpiresAt
+              : DateTime.now().subtract(const Duration(seconds: 1));
           _currentUser = user.copyWith(
-            isActive: false,
-            accountExpiresAt: DateTime.fromMillisecondsSinceEpoch(0),
+            status: 'active',
+            isActive: true,
+            accountExpiresAt: expiredAt,
           );
           _kickedOutReason = '';
           await _saveSession();
@@ -1515,6 +1551,7 @@ class InutilAuthService extends ChangeNotifier {
             );
       _kickedOutReason = '';
       await _saveSession();
+      unawaited(registerDevice());
       notifyListeners();
     }
   }

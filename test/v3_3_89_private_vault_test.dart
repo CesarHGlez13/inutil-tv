@@ -121,7 +121,7 @@ html5player.setVideoUrlLow('https://mp4-cdn77.xvideos-cdn.com/test/low.mp4');
     });
 
     test('catálogo tiene más de 60 categorías sin IDs duplicados', () {
-      final cats = AdultCatalogService.categories;
+      const cats = AdultCatalogService.categories;
       expect(cats.length, greaterThanOrEqualTo(60));
       final ids = cats.map((c) => c.id).toSet();
       expect(ids.length, cats.length);

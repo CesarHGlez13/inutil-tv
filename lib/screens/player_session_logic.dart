@@ -8,6 +8,22 @@ extension _PlayerSessionLogic on _PlayerScreenState {
       unawaited(_resolveSmartSkipSegments());
     });
     _syncNativeMediaSession(isPlaying: _player.state.playing);
+    if (_isLiveChannelMode &&
+        _hasChannels &&
+        _channelIndex >= 0 &&
+        _channelIndex < widget.channelList!.length &&
+        _current >= 0 &&
+        _current < _activePlayables.length) {
+      final ch = widget.channelList![_channelIndex];
+      InutixTvChannelHealthService.instance.recordOutcome(
+        channelId: ch.id,
+        channelName: ch.name,
+        sourceIndex: _current,
+        sourceUrl: _activePlayables[_current].url,
+        ok: true,
+        startupMs: _loadSw.elapsedMilliseconds,
+      );
+    }
     if (_isVodMode && WatchPartyService.instance.isInRoom) {
       if (WatchPartyService.instance.isHost) {
         _publishWatchPartyState(force: true);

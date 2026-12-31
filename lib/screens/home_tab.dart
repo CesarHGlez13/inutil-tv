@@ -16,6 +16,7 @@ import '../services/offline_vault_service.dart';
 import '../services/play_target.dart';
 import '../services/profile_service.dart';
 import '../services/remote_catalog_service.dart';
+import '../services/remote_providers_config.dart';
 import '../services/tmdb_enrichment_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_remote_service.dart';
@@ -28,6 +29,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
 import '../theme/inutix_seasonal_theme.dart';
+import '../widgets/catalog_empty_state.dart';
 import '../widgets/content_rail.dart';
 import '../widgets/continue_watching_rail.dart';
 import '../widgets/fast_artwork.dart';
@@ -77,7 +79,9 @@ class _HomeTabState extends State<HomeTab> {
   final _heroPlayFocusNode = FocusNode(debugLabel: 'heroPlayFocus');
 
   bool _loading = true;
+  bool _catalogLoadFailed = false;
   bool _heroInView = true;
+  Timer? _loadWatchdog;
   int _featuredSeed = 0;
   List<Channel> _sportsChannels = [];
   List<Channel> _mexicoChannels = [];
@@ -140,6 +144,7 @@ class _HomeTabState extends State<HomeTab> {
   @override
   void dispose() {
     _idleWarmupTimer?.cancel();
+    _loadWatchdog?.cancel();
     _homeScrollController.removeListener(_onHomeScroll);
     _homeScrollController.dispose();
     _heroPlayFocusNode.dispose();
@@ -186,14 +191,37 @@ class _HomeTabState extends State<HomeTab> {
   Future<void> _loadData() => _refreshHomeData(shuffle: false);
 
   Future<void> _refreshHomeData({bool shuffle = false}) async {
-    await Future.wait([
-      _history.load(),
-      _myList.load(),
-      TvTasteProfileService.instance.load(),
-      _vault.initialize(),
-      _service.refreshLiveCatalog(forceShuffle: shuffle),
-    ]);
-    final channels = await _service.getLiveChannels();
+    _loadWatchdog?.cancel();
+    _loadWatchdog = Timer(const Duration(seconds: 12), () {
+      if (!mounted || !_loading) return;
+      setState(() {
+        _catalogLoadFailed = true;
+        _loading = false;
+      });
+    });
+
+    var hadNetworkFailure = false;
+    try {
+      await Future.wait([
+        _history.load(),
+        _myList.load(),
+        TvTasteProfileService.instance.load(),
+        _vault.initialize(),
+        _service.refreshLiveCatalog(forceShuffle: shuffle),
+      ]);
+    } catch (_) {
+      hadNetworkFailure = true;
+    }
+
+    List<Channel> channels = const [];
+    try {
+      channels = await _service.getLiveChannels();
+    } catch (_) {
+      hadNetworkFailure = true;
+      channels = _service.channels;
+    }
+    _loadWatchdog?.cancel();
+    _loadWatchdog = null;
     if (!mounted) return;
 
     final sports = channels
@@ -217,6 +245,7 @@ class _HomeTabState extends State<HomeTab> {
       if (shuffle) {
         _featuredSeed = DateTime.now().millisecondsSinceEpoch;
       }
+      _catalogLoadFailed = hadNetworkFailure;
       _loading = false;
     });
     _scheduleIdleHomeWarmup();
@@ -247,6 +276,7 @@ class _HomeTabState extends State<HomeTab> {
         List<VodItem> filterVod(List<VodItem> src) => src
             .where(
               (v) =>
+                  !RemoteProvidersConfig.instance.isItemDeadOrBlocked(v) &&
                   !tasteSvc.isDisliked(v.id) &&
                   (!isKids || !ProfileService.isExplicitAdult(v)),
             )
@@ -550,6 +580,33 @@ class _HomeTabState extends State<HomeTab> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
+                  if (featured.isEmpty &&
+                      liveMovies.isEmpty &&
+                      series.isEmpty &&
+                      anime.isEmpty &&
+                      liveNow.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: CatalogEmptyState(
+                        fallaRed: true,
+                        onRetry: () {
+                          setState(() {
+                            _loading = true;
+                            _catalogLoadFailed = false;
+                          });
+                          unawaited(_refreshHomeData(shuffle: false));
+                        },
+                        tituloSinResultados: 'No llegó el catálogo',
+                      ),
+                    )
+                  else if (_catalogLoadFailed)
+                    CatalogDegradedBanner(
+                      onRetry: () {
+                        setState(() => _catalogLoadFailed = false);
+                        unawaited(_refreshHomeData(shuffle: false));
+                      },
+                    ),
 
                   // 1. Hero Carousel con Estrenos TMDB HD
                   if (showHero) ...[

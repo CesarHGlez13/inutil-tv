@@ -1147,6 +1147,7 @@ class NetworkConfigService extends ChangeNotifier {
       }
     } else {
       // Ruta rápida: DNS del sistema primero (0 ms de sobrecarga en Wi-Fi / 4G / red lenta)
+      var systemDnsFailed = false;
       try {
         raw = await Socket.connect(host, port, timeout: timeout);
         // Si un firewall envenenó el DNS devolviendo 0.0.0.0/127.x para un host externo,
@@ -1162,8 +1163,15 @@ class NetworkConfigService extends ChangeNotifier {
           _preferDohFirstUntil =
               DateTime.now().add(const Duration(minutes: 10));
         }
-      } catch (_) {
+      } catch (e) {
         raw = null;
+        if (e is SocketException) {
+          final msg = e.message.toLowerCase();
+          final code = e.osError?.errorCode;
+          systemDnsFailed = msg.contains('failed host lookup') ||
+              code == 7 ||
+              code == 8;
+        }
       }
 
       if (raw == null && !isLiteralOrLocal && _secureDns) {
@@ -1182,7 +1190,12 @@ class NetworkConfigService extends ChangeNotifier {
       }
 
       if (raw == null) {
-        _lastIssue = NetworkIssue.dnsBlocked;
+        // Solo atribuir a DNS bloqueado/proxy corporativo cuando realmente hubo
+        // fallo de resolución DNS o envenenamiento previo; un servidor remoto
+        // caído o con timeout en Wi-Fi/4G normal NO debe sugerir proxy empresa.
+        if (!isLiteralOrLocal && (systemDnsFailed || _dnsPoisoned)) {
+          _lastIssue = NetworkIssue.dnsBlocked;
+        }
         throw SocketException('No se pudo conectar a $host:$port');
       }
     }

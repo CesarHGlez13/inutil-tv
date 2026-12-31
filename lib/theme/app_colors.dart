@@ -72,7 +72,7 @@ abstract final class AppColors {
   static Color cardSurfaceFor(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final accent = accentSeedFor(context);
+    final accent = accentFor(context);
     final isDark = theme.brightness == Brightness.dark;
     if (isDark) {
       final base = visualThemeFor(context).surfaceDark;
@@ -82,14 +82,14 @@ abstract final class AppColors {
       );
     }
     return Color.alphaBlend(
-      accent.withValues(alpha: 0.04),
+      accent.withValues(alpha: 0.03),
       colors.surface,
     );
   }
 
   static Color elevatedSurfaceFor(BuildContext context) {
     final theme = Theme.of(context);
-    final accent = accentSeedFor(context);
+    final accent = accentFor(context);
     if (theme.brightness == Brightness.dark) {
       final base = visualThemeFor(context).elevatedDark;
       return Color.alphaBlend(
@@ -118,7 +118,7 @@ abstract final class AppColors {
 
   static Color inputSurfaceFor(BuildContext context) {
     final theme = Theme.of(context);
-    final accent = accentSeedFor(context);
+    final accent = accentFor(context);
     if (theme.brightness == Brightness.dark) {
       final base = visualThemeFor(context).inputDark;
       return Color.alphaBlend(
@@ -127,7 +127,7 @@ abstract final class AppColors {
       );
     }
     return Color.alphaBlend(
-      accent.withValues(alpha: 0.04),
+      accent.withValues(alpha: 0.03),
       const Color(0xFFE9ECEA),
     );
   }
@@ -332,9 +332,9 @@ abstract final class AppColors {
       surfaceContainerHighest: const Color(0xFFEBEFF0),
       primary: lightPrimary,
       onPrimary: Colors.white,
-      primaryContainer: accent.seedColor.withValues(alpha: 0.18),
+      primaryContainer: lightPrimary.withValues(alpha: 0.12),
       secondary: lightPrimary,
-      tertiary: accent.seedColor,
+      tertiary: lightPrimary,
       onSurface: const Color(0xFF111315),
       onSurfaceVariant: const Color(0xFF5A6270),
     );
@@ -390,6 +390,46 @@ abstract final class AppColors {
           borderRadius: BorderRadius.circular(shapeStyle.inputRadius),
         ),
         behavior: SnackBarBehavior.floating,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: ButtonStyle(
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return const BorderSide(color: Color(0xFF0284C7), width: 3.0);
+            }
+            return BorderSide.none;
+          }),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: ButtonStyle(
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return const BorderSide(color: Color(0xFF0284C7), width: 3.0);
+            }
+            return null;
+          }),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: ButtonStyle(
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return const BorderSide(color: Color(0xFF0284C7), width: 2.0);
+            }
+            return BorderSide.none;
+          }),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: ButtonStyle(
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return const BorderSide(color: Color(0xFF0284C7), width: 2.2);
+            }
+            return BorderSide.none;
+          }),
+        ),
       ),
     );
   }

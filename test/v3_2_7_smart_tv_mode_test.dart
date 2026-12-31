@@ -92,7 +92,7 @@ void main() {
     testWidgets('PosterCard recibe foco y abre detalle al pulsar OK (select)',
         (tester) async {
       var opened = false;
-      final item = VodItem(
+      const item = VodItem(
         id: 'm_tv_1',
         title: 'Película en Smart TV',
         poster: '',

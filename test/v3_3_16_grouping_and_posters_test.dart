@@ -193,7 +193,7 @@ void main() {
 
     test('duplicados de distinto proveedor NO inflan seasonRefs ni crean temporadas fantasma',
         () {
-      final jkS1 = VodItem(
+      const jkS1 = VodItem(
         id: 'jk_jujutsu-kaisen-tv',
         title: 'Jujutsu Kaisen (TV)',
         slug: 'jujutsu-kaisen-tv',
@@ -203,7 +203,7 @@ void main() {
         isAnime: true,
         provider: 'jkanime',
       );
-      final jkS2 = VodItem(
+      const jkS2 = VodItem(
         id: 'jk_jujutsu-kaisen-2nd-season',
         title: 'Jujutsu Kaisen 2nd Season',
         slug: 'jujutsu-kaisen-2nd-season',
@@ -213,7 +213,7 @@ void main() {
         isAnime: true,
         provider: 'jkanime',
       );
-      final skDup = VodItem(
+      const skDup = VodItem(
         id: 'sk_a_jujutsu-kaisen',
         title: 'Jujutsu Kaisen',
         slug: 'jujutsu-kaisen',
@@ -223,7 +223,7 @@ void main() {
         isAnime: true,
         provider: 'serieskao',
       );
-      final tioDup = VodItem(
+      const tioDup = VodItem(
         id: 'tio_jujutsu-kaisen',
         title: 'Jujutsu Kaisen',
         slug: 'jujutsu-kaisen',

@@ -223,6 +223,7 @@ void main() {
 
     test('regex unicode de prefijo emoji limpia 🎮/🎬/🎞️ sin romper surrogates UTF-16', () {
       final re = RegExp(
+        // ignore: valid_regexps
         r'^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0E\uFE0F\u200D]+\s*',
         unicode: true,
       );

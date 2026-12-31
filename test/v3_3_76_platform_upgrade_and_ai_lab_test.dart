@@ -343,13 +343,13 @@ void main() {
     });
 
     test('resolvePlaybackSources devuelve m3u8 con cabeceras Referer/UA', () async {
-      final item = VodItem(
+      const item = VodItem(
         id: 'sd_test',
         title: 'Prueba IA',
         isSeries: true,
         provider: 'stardust',
         slug: 'hls:https://v.stardust-tv.com/prod/1/1/abc.m3u8',
-        episodes: const [
+        episodes: [
           VodEpisode(
             id: 'sd_test_e1',
             title: 'Episodio 1',

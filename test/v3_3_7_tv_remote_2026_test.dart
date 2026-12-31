@@ -174,7 +174,7 @@ void main() {
       final playerCmd = TvRemoteCommand(
         commandId: 'cmd-lan-1',
         action: 'seek_absolute',
-        payload: {'positionSec': 450},
+        payload: const {'positionSec': 450},
         createdAt: DateTime.now(),
       );
       TvRemoteService.instance.dispatchCommandLocally(playerCmd);
@@ -186,7 +186,7 @@ void main() {
       final navCmd = TvRemoteCommand(
         commandId: 'cmd-lan-2',
         action: 'dpad_down',
-        payload: {},
+        payload: const {},
         createdAt: DateTime.now(),
       );
       TvRemoteService.instance.dispatchCommandLocally(navCmd);

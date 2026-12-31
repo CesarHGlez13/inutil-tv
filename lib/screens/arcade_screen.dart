@@ -2880,6 +2880,10 @@ class _ArcadeJoinMultiplayerSheetState
         return;
       }
       if (await romFile.exists()) {
+        if (!mounted) {
+          client.dispose();
+          return;
+        }
         client.setMirrorEnabled(false);
         final nav = Navigator.of(context);
         nav.pop();

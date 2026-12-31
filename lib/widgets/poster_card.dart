@@ -57,6 +57,7 @@ class _PosterCardState extends State<PosterCard> {
   // unicode: true evita que Dart trate los emojis suplementarios como pares de
   // surrogates UTF-16 sueltos (lo que antes partía '🎮' dejando un rombo '').
   static final _emojiPrefixRe = RegExp(
+    // ignore: valid_regexps
     r'^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0E\uFE0F\u200D]+\s*',
     unicode: true,
   );

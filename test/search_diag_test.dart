@@ -1,4 +1,5 @@
 @Tags(['live'])
+// ignore_for_file: avoid_print
 library;
 
 import 'dart:io';
@@ -59,7 +60,6 @@ void main() {
       isTrue,
       reason: 'lo que se muestra debe ser relevante para lo que se busco',
     );
-    // ignore: avoid_print
     print('hoy: pagina=${pf.parseItemsFromHtml(page.body).length} items, '
         'filtrados=${pfItems.length} (el filtro de relevancia hace su trabajo)');
 

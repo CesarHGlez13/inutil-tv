@@ -304,6 +304,20 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       if (!(isCellular && isTimeout)) {
         DeadStreamRegistry.instance.recordDead(failedUrl);
       }
+      if (_isLiveChannelMode &&
+          _hasChannels &&
+          _channelIndex >= 0 &&
+          _channelIndex < widget.channelList!.length) {
+        final ch = widget.channelList![_channelIndex];
+        InutixTvChannelHealthService.instance.recordOutcome(
+          channelId: ch.id,
+          channelName: ch.name,
+          sourceIndex: _current,
+          sourceUrl: failedUrl,
+          ok: false,
+          errorCode: InutixTvChannelHealthService.classifyFailureReason(reason),
+        );
+      }
     }
     final next = _nextUntried();
     if (next != null) {
@@ -325,8 +339,9 @@ extension _PlayerPlaybackController on _PlayerScreenState {
       }));
     } else {
       _applyState(() {
-        _error =
-            'No fue posible reproducir este título en este momento.\nIntenta reintentar o prueba otro episodio.';
+        _error = _isVodMode
+            ? 'No fue posible reproducir este título en este momento.\nIntenta reintentar o prueba otro episodio.'
+            : 'No fue posible conectar con este canal en este momento.\nIntenta reintentar o elige otro canal.';
         _buffering = false;
         _hasVideo = false;
       });
@@ -597,8 +612,9 @@ extension _PlayerPlaybackController on _PlayerScreenState {
         _applyState(() {
           _buffering = false;
           _hasVideo = false;
-          _error =
-              'No fue posible reproducir este título en este momento.\nIntenta reintentar o prueba otro episodio.';
+          _error = _isVodMode
+              ? 'No fue posible reproducir este título en este momento.\nIntenta reintentar o prueba otro episodio.'
+              : 'No fue posible conectar con este canal en este momento.\nIntenta reintentar o elige otro canal.';
         });
       }
       return;

@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import 'network_config_service.dart';
+import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
 
 /// Resultado granular de la validación de un enlace de video:
@@ -46,7 +48,12 @@ class _HostStats {
 /// automáticamente al final de la cola para que las películas y episodios
 /// elijan primero los servidores rápidos y fluidos.
 class StreamHostHealth {
-  StreamHostHealth._();
+  StreamHostHealth._() {
+    NetworkConfigService.instance.registerIpCacheInvalidator(
+      'stream_host_health',
+      clearPenalties,
+    );
+  }
   static final StreamHostHealth instance = StreamHostHealth._();
 
   static const Duration _penaltyDuration = Duration(minutes: 12);
@@ -180,14 +187,33 @@ class StreamHostHealth {
       score -= (latencyMs / 10.0).clamp(0.0, 800.0);
     }
 
-    // Heurística conocida: enlaces con throttling explícito `&sp=500` de VidHide
-    // suelen saturarse en hora pico frente a StreamWish / Vidara.
-    final lower = url.toLowerCase();
-    if (lower.contains('acek-cdn.com') || lower.contains('&sp=500')) {
+    // Heurística y lista remota (`embeds.blockedHosts` / `penalizedHosts` /
+    // `penalizedUrlTokens`) desde `GET /v1/tv/resolver-config`.
+    final cfg = RemoteProvidersConfig.instance;
+    if (cfg.isEmbedHostBlocked(url) ||
+        (server != null && server.isNotEmpty && cfg.isEmbedHostBlocked(server))) {
+      score -= 9000.0;
+    }
+    if (cfg.isEmbedHostPenalized(url) ||
+        (server != null &&
+            server.isNotEmpty &&
+            cfg.isEmbedHostPenalized(server))) {
       score -= 350.0;
     }
 
     return score;
+  }
+
+  /// Limpia penalizaciones temporales de hosts tras handoff Wi-Fi ↔ 4G/5G.
+  void clearPenalties() {
+    for (final st in _byHost.values) {
+      st.penalizedUntil = null;
+      st.stallCount = 0;
+    }
+    for (final st in _byServer.values) {
+      st.penalizedUntil = null;
+      st.stallCount = 0;
+    }
   }
 
   void resetForTest() {

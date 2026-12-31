@@ -12,18 +12,23 @@ import 'cuevana_poseidon_service.dart';
 import 'error_telemetry_service.dart';
 import 'franchise_continuity_service.dart';
 import 'inutix_lab_service.dart';
+import 'inutix_tv_catalog_cache_client.dart';
+import 'inutix_tv_resolver_telemetry_service.dart';
 import 'profile_service.dart';
 import 'provider_circuit_breaker.dart';
 import 'jkanime_service.dart';
 import 'network_config_service.dart';
 import 'pelisflix_service.dart';
 import 'remote_catalog_service.dart';
+import 'remote_providers_config.dart';
 import 'series_health_service.dart';
 import 'serieskao_service.dart';
 import 'stream_validator.dart';
 import 'tmdb_enrichment_service.dart';
 import 'tioanime_service.dart';
 import 'vod_resolution_cache_service.dart';
+
+part 'vod_catalog_search_part.dart';
 
 ({List<VodItem> movies, List<VodItem> series}) _parseMasterVodInIsolate(
   String jsonStr,
@@ -248,6 +253,11 @@ class VodCatalogService {
     if (_moviePageCache.containsKey(cacheKey)) {
       return _moviePageCache[cacheKey]!;
     }
+    final Future<TvVerifiedSectionSnapshot?>? verifiedFuture =
+        (page == 1 && (genre == null || genre.isEmpty))
+            ? InutixTvCatalogCacheClient.instance
+                .lookupVerifiedSection('movies')
+            : null;
 
     if (genre == 'clasicos') {
       const pageSize = 24;
@@ -262,37 +272,60 @@ class VodCatalogService {
     var falloDeRed = false;
     List<VodItem> primary = [];
     final cb = ProviderCircuitBreaker.instance;
-    if (cb.allowRequest('poseidon')) {
-      try {
-        primary = await _poseidon.fetchMovies(page: page, genre: genre);
-        if (primary.isNotEmpty) cb.recordSuccess('poseidon');
-      } catch (e) {
-        falloDeRed = true;
-        cb.recordFailure(
-          'poseidon',
-          e,
-          context: 'poseidon.fetchMovies(p=$page,g=${genre ?? "all"})',
-        );
-      }
-    } else {
-      falloDeRed = true;
-    }
+    final tel = InutixTvResolverTelemetryService.instance;
+    final activeMovieProviders =
+        RemoteProvidersConfig.instance.effectiveProvidersFor('movies');
 
-    if (primary.isEmpty && genre != 'tendencias') {
-      if (cb.allowRequest('pelisflix')) {
-        try {
-          primary = await _pelisflix.fetchMovies(page: page, genre: genre);
-          if (primary.isNotEmpty) cb.recordSuccess('pelisflix');
-        } catch (e) {
-          falloDeRed = true;
-          cb.recordFailure(
-            'pelisflix',
-            e,
-            context: 'pelisflix.fetchMovies(p=$page,g=${genre ?? "all"})',
+    for (final provider in activeMovieProviders) {
+      if (primary.isNotEmpty) break;
+      if (provider == 'pelisflix' && genre == 'tendencias') continue;
+      if (provider != 'poseidon' && provider != 'pelisflix') continue;
+
+      if (!cb.allowRequest(provider)) {
+        falloDeRed = true;
+        tel.recordOutcome(
+          profileKey: 'vod:$provider',
+          ok: false,
+          errorCode: 'circuit_open',
+        );
+        continue;
+      }
+
+      final sw = Stopwatch()..start();
+      try {
+        primary = provider == 'poseidon'
+            ? await _poseidon.fetchMovies(page: page, genre: genre)
+            : await _pelisflix.fetchMovies(page: page, genre: genre);
+        sw.stop();
+        if (primary.isNotEmpty) {
+          cb.recordSuccess(provider);
+          tel.recordOutcome(
+            profileKey: 'vod:$provider',
+            ok: true,
+            latencyMs: sw.elapsedMilliseconds,
+          );
+        } else {
+          tel.recordOutcome(
+            profileKey: 'vod:$provider',
+            ok: false,
+            latencyMs: sw.elapsedMilliseconds,
+            errorCode: 'parse_empty',
           );
         }
-      } else {
+      } catch (e) {
+        sw.stop();
         falloDeRed = true;
+        cb.recordFailure(
+          provider,
+          e,
+          context: '$provider.fetchMovies(p=$page,g=${genre ?? "all"})',
+        );
+        tel.recordOutcome(
+          profileKey: 'vod:$provider',
+          ok: false,
+          latencyMs: sw.elapsedMilliseconds,
+          errorCode: InutixTvResolverTelemetryService.classifyError(e),
+        );
       }
     }
 
@@ -320,7 +353,16 @@ class VodCatalogService {
       }
     }
 
-    final unique = _health.filterAndRankItems(_dedupeByTitle(combined));
+    if (verifiedFuture != null) {
+      await verifiedFuture.catchError((_) => null);
+    }
+    var unique = _health.filterAndRankItems(_dedupeByTitle(combined));
+    if (page == 1 && (genre == null || genre.isEmpty)) {
+      unique = InutixTvCatalogCacheClient.instance.prioritizeVerified(
+        unique,
+        section: 'movies',
+      );
+    }
     // La bandera honesta es «la red no trajo títulos», aunque un respaldo
     // local haya llenado la pestaña: así el aviso nunca miente.
     ultimoErrorDeRed = primary.isEmpty;
@@ -346,6 +388,11 @@ class VodCatalogService {
     if (_seriesPageCache.containsKey(cacheKey)) {
       return _seriesPageCache[cacheKey]!;
     }
+    final Future<TvVerifiedSectionSnapshot?>? verifiedFuture =
+        (page == 1 && (category == 'populares' || category == 'para_ti'))
+            ? InutixTvCatalogCacheClient.instance
+                .lookupVerifiedSection('series')
+            : null;
 
     var falloDeRed = false;
     List<VodItem> primary = [];
@@ -448,7 +495,16 @@ class VodCatalogService {
         : <VodItem>[];
     final deduped = _dedupeGroupedByShow([...primary, ...masterSlice],
         reset: page == 1, stream: 'series');
-    final healthy = _health.filterAndRankSeries(deduped);
+    if (verifiedFuture != null) {
+      await verifiedFuture.catchError((_) => null);
+    }
+    var healthy = _health.filterAndRankSeries(deduped);
+    if (page == 1 && (category == 'populares' || category == 'para_ti')) {
+      healthy = InutixTvCatalogCacheClient.instance.prioritizeVerified(
+        healthy,
+        section: 'series',
+      );
+    }
     ultimoErrorDeRed = primary.isEmpty;
     if (healthy.isEmpty) return healthy; // vacío: se reintenta al tocar
     if (page == 1 && !falloDeRed && primary.isNotEmpty) {
@@ -467,6 +523,11 @@ class VodCatalogService {
     if (_animePageCache.containsKey(key)) {
       return _animePageCache[key]!;
     }
+    final isMainAnimeRail =
+        page == 1 && (genre == null || genre.isEmpty || genre == 'estado:emision');
+    final Future<TvVerifiedSectionSnapshot?>? verifiedFuture = isMainAnimeRail
+        ? InutixTvCatalogCacheClient.instance.lookupVerifiedSection('anime')
+        : null;
 
     var falloDeRed = false;
     List<VodItem> list = [];
@@ -524,10 +585,19 @@ class VodCatalogService {
       }
     }
 
+    if (verifiedFuture != null) {
+      await verifiedFuture.catchError((_) => null);
+    }
     ultimoErrorDeRed = !vinoDeRed;
     list = _health.filterAndRankItems(
       _dedupeGroupedByShow(list, reset: page == 1, stream: 'anime'),
     );
+    if (isMainAnimeRail) {
+      list = InutixTvCatalogCacheClient.instance.prioritizeVerified(
+        list,
+        section: 'anime',
+      );
+    }
     if (list.isEmpty) return list; // vacío: se reintenta al tocar
     if (page == 1 && !falloDeRed) _guardarCopia('anime', list);
     _animePageCache[key] = list;
@@ -545,9 +615,7 @@ class VodCatalogService {
     await Future.wait(
       items.map((it) async {
         var rating = it.kidsAllowed;
-        if (rating == null) {
-          rating = await TmdbEnrichmentService.instance.fetchKidsRating(it);
-        }
+        rating ??= await TmdbEnrichmentService.instance.fetchKidsRating(it);
         out.add(rating == null ? it : it.copyWith(kidsAllowed: rating));
       }),
     );
@@ -803,7 +871,11 @@ class VodCatalogService {
     final tokens =
         qNorm.split(RegExp(r'\s+')).where((t) => t.length >= 2).toList();
 
-    final grouped = _foldStraySeasonCards(groupByShowStateless(rawItems));
+    final liveRaw = rawItems
+        .where((it) => !RemoteProvidersConfig.instance.isItemDeadOrBlocked(it))
+        .toList();
+    if (liveRaw.isEmpty) return const [];
+    final grouped = _foldStraySeasonCards(groupByShowStateless(liveRaw));
 
     // Plegar arcos sueltos de JKAnime y TioAnime ("Jujutsu Kaisen: Shimetsu
     // Kaiyuu - Zenpen", "Kimetsu no Yaiba: Yuukaku-hen") dentro de la tarjeta
@@ -1039,125 +1111,6 @@ class VodCatalogService {
         else
           it,
     ];
-  }
-
-  /// Búsqueda unificada en tiempo real sobre SeriesKao + PoseidonHD2 + JKAnime + PelisFlix + Local.
-  /// Cada proveedor tiene un presupuesto estricto de 2.8 s para que un scraper
-  /// lento jamás bloquee la búsqueda durante 6–10 segundos.
-  Future<List<VodItem>> search(String query) async {
-    final q = query.trim();
-    if (q.isEmpty) return [];
-
-    const perScraperBudget = Duration(milliseconds: 2800);
-    Future<List<VodItem>> bounded(Future<List<VodItem>> f) => f
-        .timeout(perScraperBudget, onTimeout: () => const <VodItem>[])
-        .catchError((_) => const <VodItem>[]);
-
-    final qNorm = StreamValidator.normalizeTitle(q);
-    final aliases = aliasesForQuery(q);
-    final tokens =
-        qNorm.split(RegExp(r'\s+')).where((t) => t.length >= 2).toList();
-
-    final localMatches = [..._masterMovies, ..._masterSeries].where((item) {
-      final hay = StreamValidator.normalizeTitle(item.title);
-      return hay.contains(qNorm) ||
-          (tokens.isNotEmpty && tokens.every((t) => hay.contains(t))) ||
-          aliases.any((a) => hay.contains(a));
-    }).toList();
-
-    final primaryAlias = aliases.isNotEmpty ? aliases.first : null;
-    final remoteResults = await Future.wait<List<VodItem>>([
-      bounded(_serieskao.searchSeries(q)),
-      bounded(_serieskao.searchAnimes(q)),
-      bounded(_poseidon.search(q)),
-      bounded(_jkanime.search(q)),
-      bounded(_tioanime.search(q)),
-      bounded(_pelisflix.search(q)),
-      if (primaryAlias != null) bounded(_poseidon.search(primaryAlias)),
-      if (primaryAlias != null) bounded(_jkanime.search(primaryAlias)),
-    ]);
-
-    final all = <VodItem>[
-      ...remoteResults[
-          0], // SeriesKao (Series TV / Live Action exactas primero)
-      ...remoteResults[
-          3], // JKAnime (Autoridad al corriente para Anime + temporadas en emisión)
-      if (remoteResults.length > 7)
-        ...remoteResults[7], // JKAnime alias Romaji/EN
-      ...remoteResults[1], // SeriesKao Animes (Overlay Latino + metadatos TMDB)
-      ...remoteResults[2], // Poseidon/Cuevana (Películas + Series TMDB HD)
-      if (remoteResults.length > 6) ...remoteResults[6], // Poseidon alias ES/EN
-      ...remoteResults[4], // TioAnime (respaldo sólido)
-      ...remoteResults[5], // PelisFlix respaldo
-      ...localMatches,
-    ];
-
-    return filterAndRankSearchResults(all, q);
-  }
-
-  Future<List<VodItem>> searchMovies(String query) async {
-    final q = query.trim();
-    if (q.isEmpty) return [];
-    final qNorm = StreamValidator.normalizeTitle(q);
-
-    final localMatches = _masterMovies
-        .where((m) => StreamValidator.normalizeTitle(m.title).contains(qNorm))
-        .toList();
-
-    final results = await Future.wait([
-      _poseidon.search(q),
-      _pelisflix.search(q),
-    ]);
-
-    final movies = [
-      ...results[0].where((it) => !it.isSeries),
-      ...results[1].where((it) => !it.isSeries),
-      ...localMatches,
-    ];
-    return filterAndRankSearchResults(movies, q);
-  }
-
-  Future<List<VodItem>> searchSeries(String query) async {
-    final q = query.trim();
-    if (q.isEmpty) return [];
-    final qNorm = StreamValidator.normalizeTitle(q);
-
-    final localMatches = _masterSeries
-        .where((s) => StreamValidator.normalizeTitle(s.title).contains(qNorm))
-        .toList();
-
-    final results = await Future.wait([
-      _serieskao.searchSeries(q),
-      _poseidon.search(q),
-      _pelisflix.search(q),
-    ]);
-
-    final series = [
-      ...results[0],
-      ...results[1].where((it) => it.isSeries && !it.isAnime),
-      ...results[2].where((it) => it.isSeries && !it.isAnime),
-      ...localMatches,
-    ];
-    return _health.filterAndRankItems(
-      filterAndRankSearchResults(series, q),
-      preserveOrder: true,
-    );
-  }
-
-  Future<List<VodItem>> searchAnime(String query) async {
-    final q = query.trim();
-    if (q.isEmpty) return [];
-    final results = await Future.wait([
-      _jkanime.search(q),
-      _serieskao.searchAnimes(q),
-      _tioanime.search(q),
-    ]);
-    final combined = <VodItem>[
-      ...results[0],
-      ...results[1],
-      ...results[2],
-    ];
-    return filterAndRankSearchResults(combined, q);
   }
 
   /// Carga episodios completos de cualquier serie o anime.
@@ -1805,7 +1758,7 @@ class VodCatalogService {
       activeSessionLang: preferredAudioLang,
     );
 
-    // 0. Caché rápida de 3 niveles (RAM <0.1ms → Disco <5ms → Edge colaborativo <650ms).
+    // 0. Caché local rápida (L1 RAM <0.1ms → L2 Disco <5ms).
     final cached = await VodResolutionCacheService.instance.lookup(
       item,
       episode: episode,
@@ -1822,11 +1775,60 @@ class VodCatalogService {
       }
     }
 
-    final sources = await _resolveAllPlaybackSourcesRaw(
-      item,
-      episode,
-      onStatus,
-      preferredAudioLang,
+    // 0.25. Caché colaborativa de embeds limpios (`GET /v1/tv/catalog/title/{key}`):
+    //       resuelve `.m3u8`/`.mp4` localmente contra la IP del dispositivo sin
+    //       raspar HTML del proveedor (solo embeds públicos limpios, nunca streams).
+    final titleSw = Stopwatch()..start();
+    final sharedTitle = await InutixTvCatalogCacheClient.instance.lookupTitle(
+      item: item,
+      episode: episode,
+    );
+    titleSw.stop();
+    if (sharedTitle != null) {
+      final cachedEmbeds = sharedTitle.embedsFor(
+        season: episode?.seasonNumber ?? 0,
+        episode: episode?.episodeNumber ?? 0,
+      );
+      if (cachedEmbeds.isNotEmpty) {
+        InutixTvResolverTelemetryService.instance.recordOutcome(
+          profileKey: 'cache:tv_title',
+          ok: true,
+          latencyMs: titleSw.elapsedMilliseconds,
+        );
+        final fromEmbeds = await _resolveSourcesFromCachedEmbeds(
+          cachedEmbeds,
+          desiredLang: desired,
+          onStatus: onStatus,
+        );
+        if (fromEmbeds.isNotEmpty) {
+          final healthy = DeadStreamRegistry.instance.orderHealthyFirst(
+            fromEmbeds,
+            dropDeadIfHealthyExists: true,
+          );
+          if (healthy.isNotEmpty) {
+            unawaited(
+              VodResolutionCacheService.instance.save(
+                item,
+                healthy,
+                episode: episode,
+                desiredLang: desired,
+              ),
+            );
+            return healthy;
+          }
+        }
+      }
+    }
+
+    final discoveredEmbeds = <TvCatalogEmbed>[];
+    final sources = await InutixTvCatalogCacheClient.runWithEmbedCollector(
+      discoveredEmbeds,
+      () => _resolveAllPlaybackSourcesRaw(
+        item,
+        episode,
+        onStatus,
+        preferredAudioLang,
+      ),
     );
     if (sources.isEmpty) return const [];
     final ordered = DeadStreamRegistry.instance.orderHealthyFirst(
@@ -1842,6 +1844,19 @@ class VodCatalogService {
           desiredLang: desired,
         ),
       );
+      if (discoveredEmbeds.isNotEmpty) {
+        unawaited(
+          InutixTvCatalogCacheClient.instance.contributeTitle(
+            item: item,
+            episode: episode,
+            embeds: discoveredEmbeds,
+          ),
+        );
+      } else if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+        debugPrint(
+          '[InutixTvCatalogCache] title skip contribute key=${InutixTvCatalogCacheClient.titleKeyFor(item)} (no clean embeds; sources=${ordered.length}, first=${ordered.first.server})',
+        );
+      }
     }
     return ordered;
   }

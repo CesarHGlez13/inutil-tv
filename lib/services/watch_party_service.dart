@@ -292,8 +292,9 @@ class WatchPartyState {
 
   /// Posición estimada compensando el tiempo transcurrido desde el último push.
   int estimatedPositionMs([DateTime? now]) {
-    if (!isPlaying || playbackUpdatedAtMs <= 0)
+    if (!isPlaying || playbackUpdatedAtMs <= 0) {
       return positionMs.clamp(0, 86400000);
+    }
     final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final elapsed = (nowMs - playbackUpdatedAtMs).clamp(0, 60000);
     return (positionMs + (elapsed * speed).round()).clamp(0, 86400000);

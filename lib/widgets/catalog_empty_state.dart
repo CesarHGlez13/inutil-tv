@@ -36,7 +36,8 @@ class CatalogEmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final subColor = AppColors.contentSubtitleFor(context);
-    final accent = AppColors.accentFor(context);
+    final accent = appAccentFor(context);
+    final onAccent = appOnAccentFor(context);
     final isTv = TvModeService.of(context);
     final vpnActivo = !isTv && NetworkConfigService.instance.vpnRealEnabled;
     final mostrarBotonVpn = fallaRed && !isTv && !vpnActivo;
@@ -82,7 +83,7 @@ class CatalogEmptyState extends StatelessWidget {
                   FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: accent,
-                      foregroundColor: AppColors.onAccentFor(context),
+                      foregroundColor: onAccent,
                     ),
                     onPressed: _activarVpnYReintentar,
                     icon: const Icon(Icons.vpn_lock_rounded, size: 18),
@@ -96,9 +97,10 @@ class CatalogEmptyState extends StatelessWidget {
                   )
                 else
                   FilledButton.icon(
+                    autofocus: isTv,
                     style: FilledButton.styleFrom(
                       backgroundColor: accent,
-                      foregroundColor: AppColors.onAccentFor(context),
+                      foregroundColor: onAccent,
                     ),
                     onPressed: onRetry,
                     icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -108,6 +110,82 @@ class CatalogEmptyState extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Banner compacto y honesto cuando el catálogo en vivo no respondió y se
+/// muestra una copia de respaldo. Enfocable por D-Pad en Smart TV y con
+/// contraste AA/AAA en Modo Claro y Oscuro. Jamás expone nombres internos de
+/// proveedores/scrapers al usuario.
+class CatalogDegradedBanner extends StatelessWidget {
+  const CatalogDegradedBanner({
+    super.key,
+    required this.onRetry,
+    this.message = 'Mostrando catálogo de respaldo por falla de conexión.',
+    this.margin = const EdgeInsets.fromLTRB(
+      appPagePaddingHorizontal,
+      4,
+      appPagePaddingHorizontal,
+      8,
+    ),
+  });
+
+  final VoidCallback onRetry;
+  final String message;
+  final EdgeInsetsGeometry margin;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = appAccentFor(context);
+    final onAccent = appOnAccentFor(context);
+    final surface = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+
+    return Container(
+      key: const ValueKey('catalog-degraded-banner'),
+      margin: margin,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border, width: 0.9),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 18, color: accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: heading,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: accent,
+              foregroundColor: onAccent,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(0, 34),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onRetry,
+            child: const Text(
+              'Reintentar',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
       ),
     );
   }

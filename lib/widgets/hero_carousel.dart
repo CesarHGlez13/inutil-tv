@@ -645,8 +645,9 @@ class _HeroCarouselState extends State<HeroCarousel>
                         // Botón Reproducir fijo
                         Focus(
                           onKeyEvent: (node, event) {
-                            if (event is! KeyDownEvent)
+                            if (event is! KeyDownEvent) {
                               return KeyEventResult.ignored;
+                            }
                             if (event.logicalKey ==
                                 LogicalKeyboardKey.arrowLeft) {
                               _prevSlide(fromTv: true);
@@ -722,8 +723,9 @@ class _HeroCarouselState extends State<HeroCarousel>
                         // Botón Detalles fijo
                         Focus(
                           onKeyEvent: (node, event) {
-                            if (event is! KeyDownEvent)
+                            if (event is! KeyDownEvent) {
                               return KeyEventResult.ignored;
+                            }
                             if (event.logicalKey ==
                                 LogicalKeyboardKey.arrowLeft) {
                               (widget.playFocusNode ?? _internalPlayFocusNode)

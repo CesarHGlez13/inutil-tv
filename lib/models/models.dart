@@ -183,24 +183,20 @@ class VodEpisode {
 
     // 2. Patrón genérico de JKAnime: "<Nombre del anime> - <N>" o "<Nombre> <N>"
     final jkDash = RegExp(
-      r'^.+\s*[-–—]\s*0*' + '$episodeNumber' + r'\s*$',
+      r'^.+\s*[-–—]\s*0*' '$episodeNumber' r'\s*$',
     );
     if (jkDash.hasMatch(t)) {
       return 'Episodio $episodeNumber';
     }
     final jkBareNum = RegExp(
-      r'^(?!episodio\b|cap[ií]tulo\b|parte\b).+\s+0*' +
-          '$episodeNumber' +
-          r'\s*$',
+      r'^(?!episodio\b|cap[ií]tulo\b|parte\b).+\s+0*' '$episodeNumber' r'\s*$',
       caseSensitive: false,
     );
     // Solo si termina en el número exacto del episodio tras el título del show
     // (ej. "One Piece 1", "Black Clover (TV) 12"), no títulos como "Parte 2".
     if (jkBareNum.hasMatch(t) &&
         !RegExp(
-                r'\b(parte|act|acto|fase|round|nivel)\s+' +
-                    '$episodeNumber' +
-                    r'$',
+                r'\b(parte|act|acto|fase|round|nivel)\s+' '$episodeNumber' r'$',
                 caseSensitive: false)
             .hasMatch(t)) {
       return 'Episodio $episodeNumber';

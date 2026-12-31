@@ -207,28 +207,28 @@ void main() {
 
   group('VodDetailModal — Organizar Títulos Similares por Género', () {
     final sampleRecs = [
-      VodItem(
+      const VodItem(
         id: '1',
         title: 'Mad Max',
         poster: '',
         genre: 'Acción · Ciencia Ficción · Lat',
         provider: 'poseidon',
       ),
-      VodItem(
+      const VodItem(
         id: '2',
         title: 'Superbad',
         poster: '',
         genre: 'Comedia · Lat',
         provider: 'poseidon',
       ),
-      VodItem(
+      const VodItem(
         id: '3',
         title: 'El Conjuro',
         poster: '',
         genre: 'Terror · Suspenso',
         provider: 'poseidon',
       ),
-      VodItem(
+      const VodItem(
         id: '4',
         title: 'John Wick',
         poster: '',

@@ -8,6 +8,7 @@ import '../models/models.dart';
 import 'artwork_cache_service.dart';
 import 'cuevana_poseidon_service.dart';
 import 'fullscreen_playback_coordinator.dart';
+import 'inutix_tv_catalog_cache_client.dart';
 import 'jkanime_service.dart';
 import 'live_tv_sync_service.dart';
 import 'my_list_service.dart';
@@ -58,7 +59,17 @@ List<Channel> _parseChannelsInIsolate(String jsonStr) {
 class XuperService extends ChangeNotifier {
   static final XuperService _instance = XuperService._internal();
   factory XuperService() => _instance;
-  XuperService._internal();
+  XuperService._internal() {
+    RemoteProvidersConfig.instance.addListener(_onRemoteProvidersConfigChanged);
+  }
+
+  void _onRemoteProvidersConfigChanged() {
+    _featuredCache.clear();
+    if (_initialized) {
+      _updateCategories();
+    }
+    notifyListeners();
+  }
 
   bool _initialized = false;
   bool _liveCatalogLoaded = false;
@@ -262,6 +273,8 @@ class XuperService extends ChangeNotifier {
     await Future.wait([
       RemoteProvidersConfig.instance.loadAndRefresh(force: true),
       RemoteCatalogService.instance.loadAndRefreshVodHealth(force: true),
+      InutixTvCatalogCacheClient.instance
+          .lookupVerifiedSection('home', forceRefresh: true),
       _refreshLiveCatalogInBackground(forceShuffle: forceShuffle),
       _syncLiveTvInBackground(forceRefresh: true),
     ]);
@@ -329,8 +342,16 @@ class XuperService extends ChangeNotifier {
     ).take(18).toList();
 
     if (novedades.isNotEmpty) {
-      map['Novedades para ti'] = novedades;
-      usedInTopRails.addAll(novedades.take(10).map((e) => e.id));
+      map['Novedades para ti'] = InutixTvCatalogCacheClient.instance
+          .prioritizeVerified(
+            novedades,
+            section: 'home',
+            prependMissingVerified: true,
+          )
+          .take(18)
+          .toList();
+      usedInTopRails
+          .addAll(map['Novedades para ti']!.take(10).map((e) => e.id));
     }
 
     // 2. Recomendaciones contextuales: hasta 2 anclas distintas
@@ -827,7 +848,10 @@ class XuperService extends ChangeNotifier {
   List<Channel> _healthyVisibleChannels() {
     final reg = DeadStreamRegistry.instance;
     final alive = <Channel>[];
-    for (final ch in _allChannels) {
+    final ordered = RemoteProvidersConfig.instance.applyChannelOverrides(
+      _allChannels,
+    );
+    for (final ch in ordered) {
       if (ch.sources.isEmpty) continue;
       final healthySources =
           ch.sources.where((s) => !reg.isDead(s.url)).toList();
@@ -846,7 +870,7 @@ class XuperService extends ChangeNotifier {
               ),
       );
     }
-    return alive.isNotEmpty ? alive : _allChannels;
+    return alive.isNotEmpty ? alive : ordered;
   }
 
   /// Valida y repara en segundo plano un canal cuya señal actual falló,
@@ -875,6 +899,18 @@ class XuperService extends ChangeNotifier {
     bool forceShuffle = false,
   }) async {
     try {
+      unawaited(
+        InutixTvCatalogCacheClient.instance
+            .lookupVerifiedSection('home')
+            .then((snap) {
+          if (snap != null &&
+              (snap.items.isNotEmpty || snap.verifiedKeys.isNotEmpty)) {
+            _featuredCache.clear();
+            _updateCategories();
+            notifyListeners();
+          }
+        }).catchError((_) {}),
+      );
       final cp = CuevanaPoseidonService();
       final sk = SeriesKaoService();
       final results = await Future.wait([
@@ -1117,23 +1153,37 @@ class XuperService extends ChangeNotifier {
     return _healthyVisibleChannels();
   }
 
-  List<VodItem> getMovies() =>
-      [..._trendingMovies, ..._liveMovies, ..._classicMovies];
+  List<VodItem> getMovies() => InutixTvCatalogCacheClient.instance
+      .prioritizeVerified(
+        [..._trendingMovies, ..._liveMovies, ..._classicMovies],
+        section: 'movies',
+      );
 
   List<VodItem> getLiveMovies() => List.unmodifiable(
-        _trendingMovies.isNotEmpty ? _trendingMovies : _liveMovies,
+        InutixTvCatalogCacheClient.instance.prioritizeVerified(
+          _trendingMovies.isNotEmpty ? _trendingMovies : _liveMovies,
+          section: 'movies',
+        ),
       );
 
   List<VodItem> getSeries() => List.unmodifiable(
-        _latestSeries.isNotEmpty
-            ? VodCatalogService.groupByShowStateless([
-                ..._latestSeries,
-                ..._liveSeries,
-              ])
-            : _liveSeries,
+        InutixTvCatalogCacheClient.instance.prioritizeVerified(
+          _latestSeries.isNotEmpty
+              ? VodCatalogService.groupByShowStateless([
+                  ..._latestSeries,
+                  ..._liveSeries,
+                ])
+              : _liveSeries,
+          section: 'series',
+        ),
       );
 
-  List<VodItem> getAnime() => List.unmodifiable(_liveAnime);
+  List<VodItem> getAnime() => List.unmodifiable(
+        InutixTvCatalogCacheClient.instance.prioritizeVerified(
+          _liveAnime,
+          section: 'anime',
+        ),
+      );
 
   Map<String, List<VodItem>> getVodCategories() => _vodCategories;
 }

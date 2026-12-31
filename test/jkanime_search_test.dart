@@ -1,4 +1,5 @@
 @Tags(['live'])
+// ignore_for_file: avoid_print
 library;
 
 import 'dart:convert';

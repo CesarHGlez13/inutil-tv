@@ -62,8 +62,9 @@ class WatchProgress {
   String get label {
     final epPrefix = isSeries ? 'T$seasonNumber·E$episodeNumber · ' : '';
     if (durationSec <= 0) return '${epPrefix}Viendo';
-    if (isSeries && finished)
+    if (isSeries && finished) {
       return 'T$seasonNumber·E$episodeNumber listo · Siguiente';
+    }
     final left = ((durationSec - positionSec) / 60).round();
     if (left <= 0) return '${epPrefix}Casi terminada';
     return '${epPrefix}Quedan $left min';

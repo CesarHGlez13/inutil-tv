@@ -374,8 +374,9 @@ class InutilTvWrappedService {
           _dailyUsage[dayKey] = fromDisk;
           continue;
         }
-        if (fromDisk.seconds > current.seconds)
+        if (fromDisk.seconds > current.seconds) {
           current.seconds = fromDisk.seconds;
+        }
         if (fromDisk.sessions > current.sessions) {
           current.sessions = fromDisk.sessions;
         }

@@ -9,6 +9,8 @@ import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'cuevana_poseidon_service.dart';
 import 'error_telemetry_service.dart';
+import 'inutix_tv_catalog_cache_client.dart';
+import 'inutix_tv_resolver_telemetry_service.dart';
 import 'pelisflix_service.dart';
 import 'profile_service.dart';
 import 'remote_providers_config.dart';
@@ -505,6 +507,19 @@ class SeriesKaoService {
           final batchResults =
               await CuevanaPoseidonService.collectBatchWithFastWin(
             batch.map((e) async {
+              final telKey = 'embed:${e.server}';
+              final sw = Stopwatch()..start();
+              if (RemoteProvidersConfig.instance.isEmbedHostBlocked(e.server) ||
+                  RemoteProvidersConfig.instance.isEmbedHostBlocked(e.url)) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: telKey,
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode: 'host_blocked',
+                );
+                return (null as StreamSource?, StreamValidationStatus.invalid);
+              }
               List<StreamSource> extracted = const [];
               if (e.server == 'vidhide') {
                 extracted = await cp.extractVidHideCandidates(
@@ -541,6 +556,13 @@ class SeriesKaoService {
                 }
               }
               if (extracted.isEmpty) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: telKey,
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode: 'parse_empty',
+                );
                 return (null as StreamSource?, StreamValidationStatus.invalid);
               }
 
@@ -553,6 +575,21 @@ class SeriesKaoService {
                   server: src.server,
                 );
                 if (probe.isValid) {
+                  sw.stop();
+                  InutixTvResolverTelemetryService.instance.recordOutcome(
+                    profileKey: telKey,
+                    ok: true,
+                    latencyMs: sw.elapsedMilliseconds,
+                  );
+                  InutixTvCatalogCacheClient.recordVerifiedEmbedInZone(
+                    TvCatalogEmbed(
+                      provider: 'serieskao',
+                      embedHost: e.server,
+                      embedUrl: e.url,
+                      lang: AudioLanguagePriority.normalizeLanguage(e.langLabel),
+                      qualityLabel: 'HD',
+                    ),
+                  );
                   probeScores[src.url] = StreamHostHealth.instance.scoreFor(
                     url: src.url,
                     server: src.server,
@@ -566,6 +603,13 @@ class SeriesKaoService {
                   timedOutCandidate = src;
                 }
               }
+              sw.stop();
+              InutixTvResolverTelemetryService.instance.recordOutcome(
+                profileKey: telKey,
+                ok: false,
+                latencyMs: sw.elapsedMilliseconds,
+                errorCode: timedOutCandidate != null ? 'timeout' : 'probe_invalid',
+              );
               if (timedOutCandidate != null) {
                 return (timedOutCandidate, StreamValidationStatus.timeout);
               }

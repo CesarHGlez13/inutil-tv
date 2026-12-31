@@ -745,8 +745,9 @@ query (\$start: Int, \$end: Int) {
         if (hasAdultGenre) continue;
       }
       final pop = (media['popularity'] as num?)?.toInt() ?? 0;
-      if (pop < 2500)
+      if (pop < 2500) {
         continue; // Filtrar títulos sin relevancia para mantener calidad
+      }
       final titleMap = media['title'] as Map? ?? const {};
       final title =
           ((titleMap['english'] ?? titleMap['romaji']) ?? '').toString().trim();

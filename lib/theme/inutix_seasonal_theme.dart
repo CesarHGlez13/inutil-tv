@@ -617,15 +617,18 @@ String? resolveSeasonalGreeting({
   }
   // Mexico peak dates
   if (cc == 'MX') {
-    if (m == 2 && d == 24)
+    if (m == 2 && d == 24) {
       return neutralWithName('Día de la Bandera', 'Flag Day');
-    if (m == 5 && d == 5)
+    }
+    if (m == 5 && d == 5) {
       return withName('¡Feliz 5 de Mayo', 'Happy Cinco de Mayo');
+    }
     if (m == 9 && (d == 15 || d == 16)) {
       return withName('¡Viva México', 'Happy Independence Day');
     }
-    if (m == 11 && d == 2)
+    if (m == 11 && d == 2) {
       return neutralWithName('Día de Muertos', 'Día de Muertos');
+    }
     if (m == 11 && d == 20) {
       return neutralWithName('Revolución Mexicana', 'Mexican Revolution');
     }
@@ -640,16 +643,18 @@ String? resolveSeasonalGreeting({
     if (m == 3 && d == 17) {
       return withName('¡Feliz San Patricio', "Happy St. Patrick's Day");
     }
-    if (m == 5 && d == 5)
+    if (m == 5 && d == 5) {
       return withName('¡Feliz 5 de Mayo', 'Happy Cinco de Mayo');
+    }
     if (m == 5 && d == lastWeekdayOfMonth(now.year, 5, DateTime.monday)) {
       return neutralWithName('Memorial Day', 'Memorial Day');
     }
     if (m == 6 && d == 19) {
       return withName('¡Feliz Juneteenth', 'Happy Juneteenth');
     }
-    if (m == 7 && d == 4)
+    if (m == 7 && d == 4) {
       return withName('¡Feliz 4 de Julio', 'Happy 4th of July');
+    }
     if (m == 11 && d == 11) {
       return neutralWithName('Día de los Veteranos', 'Veterans Day');
     }

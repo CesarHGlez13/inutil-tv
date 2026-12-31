@@ -349,7 +349,7 @@ void main() {
         await req.response.close();
       });
 
-      final movie = VodItem(
+      const movie = VodItem(
         id: 'mv_mp4_1',
         title: 'Película MP4 Cifrada',
         year: '2026',
@@ -415,15 +415,15 @@ void main() {
         await req.response.close();
       });
 
-      final series = VodItem(
+      const series = VodItem(
         id: 'sr_1',
         title: 'Serie Épica',
         isSeries: true,
         year: '2026',
       );
       final eps = [
-        VodEpisode(id: 'e1', title: 'Piloto', episodeNumber: 1, seasonNumber: 1),
-        VodEpisode(id: 'e2', title: 'El Secreto', episodeNumber: 2, seasonNumber: 1),
+        const VodEpisode(id: 'e1', title: 'Piloto', episodeNumber: 1, seasonNumber: 1),
+        const VodEpisode(id: 'e2', title: 'El Secreto', episodeNumber: 2, seasonNumber: 1),
       ];
 
       final vault = OfflineVaultService.instance;
@@ -491,7 +491,7 @@ void main() {
           ];
 
       final entry = await vault.enqueueMovie(
-        VodItem(id: 'resume_hls', title: 'Reanudable HLS'),
+        const VodItem(id: 'resume_hls', title: 'Reanudable HLS'),
       );
       await Future<void>.delayed(const Duration(milliseconds: 110));
       await vault.pauseDownload(entry.id);
@@ -560,20 +560,20 @@ void main() {
 
     testWidgets('VodDetailModal muestra botón de descarga en película y lote en serie',
         (tester) async {
-      final movie = VodItem(
+      const movie = VodItem(
         id: 'ui_mv_1',
         title: 'Cine Offline HD',
         year: '2026',
         genre: 'Acción',
       );
-      await tester.pumpWidget(wrapTheme(Scaffold(body: VodDetailModal(item: movie))));
+      await tester.pumpWidget(wrapTheme(const Scaffold(body: VodDetailModal(item: movie))));
       await tester.pump(const Duration(milliseconds: 200));
 
       // v3.3.22 rediseñó la ficha estilo Crunchyroll: la descarga de película
       // es un action-item con icono y etiqueta, sin el key antiguo.
       expect(find.text('Descargar'), findsOneWidget);
 
-      final series = VodItem(
+      const series = VodItem(
         id: 'ui_sr_1',
         title: 'Serie Offline HD',
         isSeries: true,

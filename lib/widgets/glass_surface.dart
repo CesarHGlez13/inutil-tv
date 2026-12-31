@@ -225,7 +225,7 @@ class _GlassSurfaceState extends State<GlassSurface> {
     final isDark = theme.brightness == Brightness.dark;
     final isTv = TvModeService.of(context);
     final mode = AppColors.surfaceBackgroundModeFor(context);
-    final accent = AppColors.accentSeedFor(context);
+    final accent = AppColors.accentFor(context);
     final visualBase =
         isDark ? AppColors.visualThemeFor(context).surfaceDark : Colors.white;
 

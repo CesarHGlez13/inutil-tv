@@ -28,6 +28,7 @@ import 'services/firebase_auth_service.dart';
 import 'services/firebase_config.dart';
 import 'services/inutil_cloud_backup_service.dart';
 import 'services/inutil_promo_popup_service.dart';
+import 'services/inutix_tv_catalog_cache_client.dart';
 import 'services/liquid_nav_metrics.dart';
 import 'services/my_list_service.dart';
 import 'services/network_config_service.dart';
@@ -587,6 +588,21 @@ class _MainScaffoldState extends State<MainScaffold> {
   Future<void> _runPostAuthExperience() async {
     if (InutilAuthService.instance.isOnlineValidationDisabled) return;
 
+    // 0. Refrescar configuración remota unificada (`GET /v1/tv/resolver-config`)
+    //    con Bearer Auth + ETag/304 ahora que la sesión está activa y calentar
+    //    el índice verificado de Inicio (`GET /v1/tv/catalog/verified?section=home`).
+    unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
+    unawaited(
+      InutixTvCatalogCacheClient.instance
+          .lookupVerifiedSection('home')
+          .then((snap) {
+        if (snap != null &&
+            (snap.items.isNotEmpty || snap.verifiedKeys.isNotEmpty)) {
+          XuperService().notifyDeadChannelsUpdated();
+        }
+      }).catchError((_) {}),
+    );
+
     // 1. Restaurar respaldo en la nube si la instalación es nueva + auto-sync
     final backup = InutilTvCloudBackupService.instance;
     if (backup.canSync) {
@@ -797,13 +813,48 @@ class _MainScaffoldState extends State<MainScaffold> {
                     onNotification: _handleMobileScroll,
                     child: tabsStack,
                   ),
-                  if (!isImmersive && !parentalLocked)
+                  if (!isImmersive && !parentalLocked) ...[
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: IgnorePointer(
+                        child: Container(
+                          key: const ValueKey('bottom-navigation-scrim'),
+                          height: liquidNavBottomInset(context) +
+                              kLiquidNavHeight +
+                              36,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              stops: const [0.0, 0.45, 1.0],
+                              colors: [
+                                theme.scaffoldBackgroundColor
+                                    .withValues(alpha: 0.0),
+                                theme.scaffoldBackgroundColor.withValues(
+                                  alpha: theme.brightness == Brightness.dark
+                                      ? 0.56
+                                      : 0.72,
+                                ),
+                                theme.scaffoldBackgroundColor.withValues(
+                                  alpha: theme.brightness == Brightness.dark
+                                      ? 0.88
+                                      : 0.96,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
                       child: _buildFloatingLiquidNav(context),
                     ),
+                  ],
                   if (parentalLocked)
                     ParentalTimeLockOverlay(
                       onOpenParentalSettings: () =>

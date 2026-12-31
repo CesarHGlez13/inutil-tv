@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'error_telemetry_service.dart';
+import 'inutix_tv_catalog_cache_client.dart';
+import 'inutix_tv_resolver_telemetry_service.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
 import 'stream_validator.dart';
@@ -376,7 +378,6 @@ class PelisflixService {
 
   /// Headers requeridos por el CDN HLS de Nupload (`sv*.ibra.lat` exige
   /// `Referer` y `Origin` de `nupload.my`, no del sitio PelisFlix).
-  @visibleForTesting
   static Map<String, String> nuploadHeadersFor(String nuploadEmbedUrl) {
     final uri = Uri.tryParse(nuploadEmbedUrl);
     final origin = (uri != null && uri.hasScheme && uri.host.isNotEmpty)
@@ -635,22 +636,42 @@ class PelisflixService {
 
       // 1. Probar Nupload + VOE en paralelo con sonda de velocidad real (rechaza DMCA y prioriza el más rápido)
       final scored = <({StreamSource source, double score})>[];
-      final nuploadCandidates = orderedPlayers
-          .where((x) =>
-              x.url.contains('nupload.my') && !x.url.contains('/iframe/'))
-          .take(4)
-          .toList();
-      final voeCandidates =
-          orderedPlayers.where((x) => x.url.contains('voe.')).take(3).toList();
+      final cfg = RemoteProvidersConfig.instance;
+      final nuploadCandidates = cfg.isEmbedHostBlocked('nupload')
+          ? const <({String url, String lang})>[]
+          : orderedPlayers
+              .where((x) =>
+                  x.url.contains('nupload.my') &&
+                  !x.url.contains('/iframe/') &&
+                  !cfg.isEmbedHostBlocked(x.url))
+              .take(4)
+              .toList();
+      final voeCandidates = cfg.isEmbedHostBlocked('voe')
+          ? const <({String url, String lang})>[]
+          : orderedPlayers
+              .where((x) =>
+                  x.url.contains('voe.') && !cfg.isEmbedHostBlocked(x.url))
+              .take(3)
+              .toList();
 
       if (nuploadCandidates.isNotEmpty || voeCandidates.isNotEmpty) {
         onStatus?.call('Verificando servidores rápidos...');
         final probeTasks = <Future<({StreamSource source, double score})?>>[
           for (var i = 0; i < nuploadCandidates.length; i++)
             () async {
+              final sw = Stopwatch()..start();
               final cand = nuploadCandidates[i];
               final stream = await _decryptNupload(cand.url, referer: pageUrl);
-              if (stream == null || stream.isEmpty) return null;
+              if (stream == null || stream.isEmpty) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: 'embed:nupload',
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode: 'parse_empty',
+                );
+                return null;
+              }
               final nuploadHdrs = nuploadHeadersFor(cand.url);
               final probe = await StreamValidator.probeUrl(
                 stream,
@@ -658,7 +679,27 @@ class PelisflixService {
                 timeout: const Duration(seconds: 7),
                 server: 'nupload',
               );
+              sw.stop();
+              InutixTvResolverTelemetryService.instance.recordOutcome(
+                profileKey: 'embed:nupload',
+                ok: probe.isValid,
+                latencyMs: sw.elapsedMilliseconds,
+                errorCode: probe.isValid
+                    ? null
+                    : (probe.status == StreamValidationStatus.timeout
+                        ? 'timeout'
+                        : 'probe_invalid'),
+              );
               if (!probe.isValid) return null;
+              InutixTvCatalogCacheClient.recordVerifiedEmbedInZone(
+                TvCatalogEmbed(
+                  provider: 'pelisflix',
+                  embedHost: 'nupload',
+                  embedUrl: cand.url,
+                  lang: AudioLanguagePriority.normalizeLanguage(cand.lang),
+                  qualityLabel: 'HD',
+                ),
+              );
               final label = cand.lang.isNotEmpty
                   ? '${cand.lang} HD · Servidor ${i + 1}'
                   : 'Servidor HD #${i + 1}';
@@ -679,16 +720,46 @@ class PelisflixService {
             }(),
           for (var i = 0; i < voeCandidates.length; i++)
             () async {
+              final sw = Stopwatch()..start();
               final cand = voeCandidates[i];
               final stream = await _decryptVoe(cand.url, referer: pageUrl);
-              if (stream == null || stream.isEmpty) return null;
+              if (stream == null || stream.isEmpty) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: 'embed:voe',
+                  ok: false,
+                  latencyMs: sw.elapsedMilliseconds,
+                  errorCode: 'parse_empty',
+                );
+                return null;
+              }
               final probe = await StreamValidator.probeUrl(
                 stream,
                 headers: playbackHeaders,
                 timeout: const Duration(seconds: 7),
                 server: 'voe',
               );
+              sw.stop();
+              InutixTvResolverTelemetryService.instance.recordOutcome(
+                profileKey: 'embed:voe',
+                ok: probe.isValid,
+                latencyMs: sw.elapsedMilliseconds,
+                errorCode: probe.isValid
+                    ? null
+                    : (probe.status == StreamValidationStatus.timeout
+                        ? 'timeout'
+                        : 'probe_invalid'),
+              );
               if (!probe.isValid) return null;
+              InutixTvCatalogCacheClient.recordVerifiedEmbedInZone(
+                TvCatalogEmbed(
+                  provider: 'pelisflix',
+                  embedHost: 'voe',
+                  embedUrl: cand.url,
+                  lang: AudioLanguagePriority.normalizeLanguage(cand.lang),
+                  qualityLabel: 'HD',
+                ),
+              );
               final label = cand.lang.isNotEmpty
                   ? '${cand.lang} HD · VOE'
                   : 'Servidor HD';
@@ -785,6 +856,11 @@ class PelisflixService {
     final all = await resolveAllStreamSources(slugOrUrl);
     return all.isNotEmpty ? all.first.url : null;
   }
+
+  /// Expone el descifrador de Nupload.my para resolver embeds públicos limpios
+  /// cacheados en `GET /v1/tv/catalog/title/{key}` sin raspar HTML.
+  Future<String?> decryptNupload(String nuploadUrl, {String? referer}) =>
+      _decryptNupload(nuploadUrl, referer: referer);
 
   /// Descifra el stream HLS directo de Nupload.my
   Future<String?> _decryptNupload(String nuploadUrl, {String? referer}) async {

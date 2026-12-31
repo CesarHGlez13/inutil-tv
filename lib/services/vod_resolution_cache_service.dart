@@ -107,8 +107,11 @@ class VodResolutionCacheService {
   bool? edgeEnabledOverride;
 
   bool get _edgeEnabled {
-    if (edgeEnabledOverride != null) return edgeEnabledOverride!;
-    if (Platform.environment.containsKey('FLUTTER_TEST')) return false;
+    // Regla estricta de seguridad: los enlaces `.m3u8`/`.mp4` resueltos pueden
+    // tener tokens/IP-lock por usuario y solo viven en L1 RAM + L2 disco local.
+    // El caché compartido usa `InutixTvCatalogCacheClient` (`/v1/tv/catalog/*`)
+    // únicamente con metadatos públicos limpios.
+    if (edgeEnabledOverride != true) return false;
     final until = _edgeBackoffUntil;
     if (until != null && DateTime.now().isBefore(until)) return false;
     return _cloudRelayHost.isNotEmpty;

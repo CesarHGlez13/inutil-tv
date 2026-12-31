@@ -296,8 +296,9 @@ class EpgService extends ChangeNotifier {
           final title = (item['t'] ?? item['title'] ?? '').toString().trim();
           final sMs = (item['s'] as num?)?.toInt();
           final eMs = (item['e'] as num?)?.toInt();
-          if (title.isEmpty || sMs == null || eMs == null || eMs <= sMs)
+          if (title.isEmpty || sMs == null || eMs == null || eMs <= sMs) {
             continue;
+          }
           list.add(EpgProgram(
             title: title,
             description: (item['d'] ?? '').toString(),

@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 
 import 'error_telemetry_service.dart';
+import 'network_config_service.dart';
+import 'remote_providers_config.dart';
 
 enum CircuitState { closed, open, halfOpen }
 
@@ -45,11 +47,18 @@ class _ProviderCircuitEntry {
 /// - Al expirar el cooldown pasa a `halfOpen` y permite un intento real de
 ///   auto-recuperación; si responde bien, el circuito se cierra al instante.
 class ProviderCircuitBreaker {
-  ProviderCircuitBreaker._();
+  ProviderCircuitBreaker._() {
+    NetworkConfigService.instance.registerIpCacheInvalidator(
+      'provider_circuit_breaker',
+      resetAll,
+    );
+  }
   static final ProviderCircuitBreaker instance = ProviderCircuitBreaker._();
 
-  static const int defaultFailureThreshold = 3;
-  static const Duration defaultCooldown = Duration(minutes: 5);
+  static int get defaultFailureThreshold =>
+      RemoteProvidersConfig.instance.circuitFailureThreshold;
+  static Duration get defaultCooldown =>
+      RemoteProvidersConfig.instance.circuitCooldownDuration;
 
   final Map<String, _ProviderCircuitEntry> _entries = {};
 
@@ -57,8 +66,8 @@ class ProviderCircuitBreaker {
   bool allowRequest(
     String provider, {
     DateTime? now,
-    int failureThreshold = defaultFailureThreshold,
-    Duration cooldown = defaultCooldown,
+    int? failureThreshold,
+    Duration? cooldown,
   }) {
     final state = stateOf(
       provider,
@@ -72,17 +81,19 @@ class ProviderCircuitBreaker {
   CircuitState stateOf(
     String provider, {
     DateTime? now,
-    int failureThreshold = defaultFailureThreshold,
-    Duration cooldown = defaultCooldown,
+    int? failureThreshold,
+    Duration? cooldown,
   }) {
+    final thr = failureThreshold ?? defaultFailureThreshold;
+    final cd = cooldown ?? defaultCooldown;
     final e = _entries[provider];
-    if (e == null || e.consecutiveFailures < failureThreshold) {
+    if (e == null || e.consecutiveFailures < thr) {
       return CircuitState.closed;
     }
     final opened = e.openedAt;
     if (opened == null) return CircuitState.closed;
     final current = now ?? DateTime.now();
-    if (current.difference(opened) >= cooldown) {
+    if (current.difference(opened) >= cd) {
       return CircuitState.halfOpen;
     }
     return CircuitState.open;
@@ -99,14 +110,15 @@ class ProviderCircuitBreaker {
     String provider,
     Object error, {
     DateTime? now,
-    int failureThreshold = defaultFailureThreshold,
+    int? failureThreshold,
     String context = '',
   }) {
+    final thr = failureThreshold ?? defaultFailureThreshold;
     final e = _entries.putIfAbsent(provider, _ProviderCircuitEntry.new);
     e.consecutiveFailures++;
     e.totalFailures++;
     e.lastError = error.toString();
-    if (e.consecutiveFailures >= failureThreshold) {
+    if (e.consecutiveFailures >= thr) {
       e.openedAt = now ?? DateTime.now();
     }
     ErrorTelemetryService.instance.recordNonFatal(
@@ -125,8 +137,8 @@ class ProviderCircuitBreaker {
     bool Function(T result)? treatAsSuccess,
     String context = '',
     DateTime? now,
-    int failureThreshold = defaultFailureThreshold,
-    Duration cooldown = defaultCooldown,
+    int? failureThreshold,
+    Duration? cooldown,
   }) async {
     if (!allowRequest(
       provider,
@@ -157,22 +169,23 @@ class ProviderCircuitBreaker {
 
   List<ProviderHealthSnapshot> snapshots({
     DateTime? now,
-    int failureThreshold = defaultFailureThreshold,
-    Duration cooldown = defaultCooldown,
+    int? failureThreshold,
+    Duration? cooldown,
   }) {
     final current = now ?? DateTime.now();
+    final cd = cooldown ?? defaultCooldown;
     return _entries.entries.map((entry) {
       final e = entry.value;
       final st = stateOf(
         entry.key,
         now: current,
         failureThreshold: failureThreshold,
-        cooldown: cooldown,
+        cooldown: cd,
       );
       var rem = Duration.zero;
       if (st == CircuitState.open && e.openedAt != null) {
         final elapsed = current.difference(e.openedAt!);
-        rem = elapsed < cooldown ? cooldown - elapsed : Duration.zero;
+        rem = elapsed < cd ? cd - elapsed : Duration.zero;
       }
       return ProviderHealthSnapshot(
         provider: entry.key,
@@ -196,6 +209,12 @@ class ProviderCircuitBreaker {
         .map((s) =>
             '${s.provider}=${s.state.name}(${s.consecutiveFailures}err)')
         .join(', ');
+  }
+
+  /// Limpia todos los circuitos abiertos (p. ej. al cambiar de Wi-Fi ↔ 4G/5G)
+  /// para evitar bloqueos fantasma de 5 minutos en la nueva interfaz de red.
+  void resetAll() {
+    _entries.clear();
   }
 
   @visibleForTesting

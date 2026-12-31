@@ -60,8 +60,9 @@ class AiMicrodramaService extends ChangeNotifier {
             g.contains('doblado');
       }
       if (c == 'doblado') return g.contains('doblaje') || g.contains('doblado');
-      if (c == 'subtitulado')
+      if (c == 'subtitulado') {
         return g.contains('subtitulado') || g.contains('sub');
+      }
       return g.contains(c);
     }).toList();
   }
@@ -202,8 +203,9 @@ class AiMicrodramaService extends ChangeNotifier {
       if (res.statusCode != 200) return;
 
       final parsed = parseCatalogJson(res.body);
-      if (parsed.length < 3)
+      if (parsed.length < 3) {
         return; // Guardrail: nunca reemplazar por catálogo vacío/roto
+      }
       _items = parsed;
       final newEtag = res.headers['etag'];
       if (newEtag != null && newEtag.isNotEmpty) {

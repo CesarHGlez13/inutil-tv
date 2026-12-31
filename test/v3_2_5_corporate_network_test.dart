@@ -117,7 +117,7 @@ void main() {
         millis: 6000,
         detail: 'bloqueado',
       );
-      final report = const NetworkReport([ok, slow, dead], false, true);
+      const report = NetworkReport([ok, slow, dead], false, true);
       expect(report.allOk, isFalse);
       expect(report.failures, 1);
       expect(report.viaSecureDns, isTrue);

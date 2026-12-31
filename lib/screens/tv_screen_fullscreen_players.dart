@@ -3,203 +3,344 @@ part of 'tv_screen.dart';
 extension _TvScreenFullscreenPlayers on _TvScreenState {
   Widget _buildFullscreenLandscapePlayer() {
     final ch = _currentChannel;
-    return GestureDetector(
-      onTap: () {
-        if (_showLandscapeControls) {
-          _applyState(() => _showLandscapeControls = false);
-        } else {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_mobileFsLocked) {
           _resetLandscapeHideTimer();
+          return;
         }
+        _exitMobileFullscreen();
       },
-      onDoubleTap: () {
-        _cycleLandscapeAspect();
-        _resetLandscapeHideTimer();
-      },
-      behavior: HitTestBehavior.opaque,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Container(color: Colors.black),
-          Center(child: _buildVideo(fit: _fit, tag: 'landscape')),
-          if (_playerLoading && !_hasVideo)
-            const Center(
-              child: CircularProgressIndicator(
-                color: Colors.white,
-                strokeWidth: 2.5,
+      child: GestureDetector(
+        onTap: () {
+          if (_showLandscapeControls) {
+            _applyState(() => _showLandscapeControls = false);
+          } else {
+            _resetLandscapeHideTimer();
+          }
+        },
+        onDoubleTap: _mobileFsLocked
+            ? null
+            : () {
+                _cycleLandscapeAspect();
+                _resetLandscapeHideTimer();
+              },
+        behavior: HitTestBehavior.opaque,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Container(color: Colors.black),
+            Center(child: _buildVideo(fit: _fit, tag: 'landscape')),
+            if (_playerLoading && !_hasVideo)
+              const Center(
+                child: CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 2.5,
+                ),
               ),
-            ),
-          AnimatedOpacity(
-            opacity: _showLandscapeControls ? 1.0 : 0.0,
-            duration: const Duration(milliseconds: 220),
-            child: IgnorePointer(
-              ignoring: !_showLandscapeControls,
-              child: Stack(
-                children: [
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 12,
+            if (_tvFsToast != null)
+              Positioned(
+                bottom: 28,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
                       ),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black.withValues(alpha: 0.85),
-                            Colors.transparent,
-                          ],
-                        ),
+                    ),
+                    child: Text(
+                      _tvFsToast!,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
                       ),
-                      child: SafeArea(
-                        bottom: false,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                    ),
+                  ),
+                ),
+              ),
+            if (_mobileFsLocked)
+              AnimatedOpacity(
+                opacity: _showLandscapeControls ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 200),
+                child: IgnorePointer(
+                  ignoring: !_showLandscapeControls,
+                  child: SafeArea(
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Material(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(20),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () {
+                              _applyState(() => _mobileFsLocked = false);
+                              _resetLandscapeHideTimer();
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    ch?.name ?? 'TV en Vivo',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15.5,
-                                      fontWeight: FontWeight.w800,
-                                    ),
+                                  Icon(
+                                    Icons.lock_rounded,
+                                    color: Colors.white,
+                                    size: 16,
                                   ),
+                                  SizedBox(width: 6),
                                   Text(
-                                    '${ch?.group ?? ""}${_detectedQuality.isNotEmpty ? " · $_detectedQuality" : ""}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w500,
+                                    'Desbloquear',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                            Material(
-                              color: AppColors.playbackPrimaryBackground,
-                              borderRadius: BorderRadius.circular(18),
-                              child: InkWell(
-                                onTap: _showLandscapeChannelDrawer,
-                                borderRadius: BorderRadius.circular(18),
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else
+              AnimatedOpacity(
+                opacity: _showLandscapeControls ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 220),
+                child: IgnorePointer(
+                  ignoring: !_showLandscapeControls,
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.black.withValues(alpha: 0.85),
+                                Colors.transparent,
+                              ],
+                            ),
+                          ),
+                          child: SafeArea(
+                            bottom: false,
+                            child: Row(
+                              children: [
+                                IconButton(
+                                  tooltip: 'Salir de pantalla completa',
+                                  icon: const Icon(
+                                    Icons.arrow_back_rounded,
+                                    color: Colors.white,
+                                    size: 24,
                                   ),
-                                  child: Row(
+                                  onPressed: _exitMobileFullscreen,
+                                ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
-                                        Icons.list_rounded,
-                                        color:
-                                            AppColors.playbackPrimaryForeground,
-                                        size: 16,
-                                      ),
-                                      SizedBox(width: 5),
                                       Text(
-                                        'Canales',
-                                        style: TextStyle(
-                                          color: AppColors
-                                              .playbackPrimaryForeground,
+                                        ch?.name ?? 'TV en Vivo',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 15.5,
                                           fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${ch?.group ?? ""}${_detectedQuality.isNotEmpty ? " · $_detectedQuality" : ""}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
                                           fontSize: 11.5,
+                                          fontWeight: FontWeight.w500,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ),
+                                Material(
+                                  color: AppColors.playbackPrimaryBackground,
+                                  borderRadius: BorderRadius.circular(18),
+                                  child: InkWell(
+                                    onTap: _showLandscapeChannelDrawer,
+                                    borderRadius: BorderRadius.circular(18),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 6,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.list_rounded,
+                                            color: AppColors
+                                                .playbackPrimaryForeground,
+                                            size: 16,
+                                          ),
+                                          SizedBox(width: 5),
+                                          Text(
+                                            'Canales',
+                                            style: TextStyle(
+                                              color: AppColors
+                                                  .playbackPrimaryForeground,
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (ch != null && ch.sources.length > 1)
+                                  IconButton(
+                                    tooltip: 'Cambiar señal de respaldo',
+                                    icon: const Icon(
+                                      Icons.dns_rounded,
+                                      color: Colors.white,
+                                      size: 20,
+                                    ),
+                                    onPressed: _cycleCurrentChannelSource,
+                                  ),
+                                IconButton(
+                                  tooltip: _mobileMuted
+                                      ? 'Activar sonido'
+                                      : 'Silenciar',
+                                  icon: Icon(
+                                    _mobileMuted
+                                        ? Icons.volume_off_rounded
+                                        : Icons.volume_up_rounded,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                                  onPressed: _toggleMobileMute,
+                                ),
+                                IconButton(
+                                  tooltip: 'Temporizador de sueño',
+                                  icon: const InutilIcon(
+                                    InutilGlyph.sleepTimer,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                                  onPressed: () {
+                                    InutilSleepTimerSheet.show(context);
+                                    _resetLandscapeHideTimer();
+                                  },
+                                ),
+                                IconButton(
+                                  tooltip: 'Ajuste de pantalla',
+                                  icon: const Icon(
+                                    Icons.aspect_ratio_rounded,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                                  onPressed: () {
+                                    _cycleLandscapeAspect();
+                                    _resetLandscapeHideTimer();
+                                  },
+                                ),
+                                IconButton(
+                                  tooltip: 'Bloquear pantalla',
+                                  icon: const Icon(
+                                    Icons.lock_open_rounded,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                                  onPressed: () {
+                                    _applyState(() => _mobileFsLocked = true);
+                                    _resetLandscapeHideTimer();
+                                  },
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.stay_current_portrait_rounded,
+                                    color: Colors.white,
+                                    size: 22,
+                                  ),
+                                  tooltip: 'Volver a Vertical',
+                                  onPressed: _exitMobileFullscreen,
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 8),
-                            IconButton(
-                              tooltip: 'Temporizador de sueño',
-                              icon: const InutilIcon(
-                                InutilGlyph.sleepTimer,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                              onPressed: () {
-                                InutilSleepTimerSheet.show(context);
-                                _resetLandscapeHideTimer();
-                              },
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.aspect_ratio_rounded,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                              onPressed: () {
-                                _cycleLandscapeAspect();
-                                _resetLandscapeHideTimer();
-                              },
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.stay_current_portrait_rounded,
-                                color: Colors.white,
-                                size: 22,
-                              ),
-                              tooltip: 'Volver a Vertical',
-                              onPressed: _returnToPortraitTemporarily,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          CircleAvatar(
-                            backgroundColor:
-                                Colors.black.withValues(alpha: 0.56),
-                            radius: 24,
-                            child: IconButton(
-                              icon: const Icon(
-                                Icons.skip_previous_rounded,
-                                color: Colors.white,
-                                size: 28,
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              CircleAvatar(
+                                backgroundColor:
+                                    Colors.black.withValues(alpha: 0.56),
+                                radius: 24,
+                                child: IconButton(
+                                  icon: const Icon(
+                                    Icons.skip_previous_rounded,
+                                    color: Colors.white,
+                                    size: 28,
+                                  ),
+                                  onPressed: _previousChannel,
+                                ),
                               ),
-                              onPressed: _previousChannel,
-                            ),
-                          ),
-                          CircleAvatar(
-                            backgroundColor:
-                                Colors.black.withValues(alpha: 0.56),
-                            radius: 24,
-                            child: IconButton(
-                              icon: const Icon(
-                                Icons.skip_next_rounded,
-                                color: Colors.white,
-                                size: 28,
+                              CircleAvatar(
+                                backgroundColor:
+                                    Colors.black.withValues(alpha: 0.56),
+                                radius: 24,
+                                child: IconButton(
+                                  icon: const Icon(
+                                    Icons.skip_next_rounded,
+                                    color: Colors.white,
+                                    size: 28,
+                                  ),
+                                  onPressed: _nextChannel,
+                                ),
                               ),
-                              onPressed: _nextChannel,
-                            ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -658,7 +799,8 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
     final isTv = TvModeService.of(context);
     final isLandscape =
         !isTv && MediaQuery.of(context).orientation == Orientation.landscape;
-    final wantImmersive = isLandscape || (isTv && _tvFullscreen);
+    final wantMobileFs = !isTv && (isLandscape || _mobileFullscreen);
+    final wantImmersive = wantMobileFs || (isTv && _tvFullscreen);
 
     if (AppSettingsService.instance.immersiveLandscape.value != wantImmersive) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -673,7 +815,7 @@ extension _TvScreenFullscreenPlayers on _TvScreenState {
       return _buildTvPureFullscreenPlayer();
     }
 
-    if (isLandscape) {
+    if (wantMobileFs) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       return _buildFullscreenLandscapePlayer();
     } else {

@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'audio_language_priority.dart';
 import 'error_telemetry_service.dart';
+import 'inutix_tv_catalog_cache_client.dart';
+import 'inutix_tv_resolver_telemetry_service.dart';
 import 'remote_providers_config.dart';
 import 'shared_http_pool.dart';
 import 'stream_validator.dart';
@@ -301,7 +303,10 @@ class CuevanaPoseidonService {
     // defecto -> Español -> Subtitulado). NUNCA mezclamos idiomas distintos en
     // el mismo lote para que un host en inglés JAMÁS le gane a Latino.
     final langOrder = poseidonLanguageOrder(desiredLang: desired);
-    final baseHosts = ['streamwish', 'vidara', 'vidhide', 'doodstream'];
+    final baseHosts = RemoteProvidersConfig.instance.embedOrderFor(
+      'poseidon',
+      defaults: const ['streamwish', 'vidara', 'vidhide', 'doodstream'],
+    );
     final hostOrder = List<String>.of(baseHosts)
       ..sort((a, b) {
         final pa = StreamHostHealth.instance.hostOrderPenalty(a);
@@ -363,8 +368,18 @@ class CuevanaPoseidonService {
         final probeScores = <String, double>{};
         final batchResults = await collectBatchWithFastWin(
           batch.map((cand) async {
+            final telKey = 'embed:${cand.cyberlocker}';
+            final sw = Stopwatch()..start();
             final embedUrl = await _resolvePlayerRedirect(cand.playerPhpUrl);
-            if (embedUrl == null) {
+            if (embedUrl == null ||
+                RemoteProvidersConfig.instance.isEmbedHostBlocked(embedUrl)) {
+              sw.stop();
+              InutixTvResolverTelemetryService.instance.recordOutcome(
+                profileKey: telKey,
+                ok: false,
+                latencyMs: sw.elapsedMilliseconds,
+                errorCode: embedUrl == null ? 'redirect_empty' : 'host_blocked',
+              );
               return (null as StreamSource?, StreamValidationStatus.invalid);
             }
 
@@ -395,6 +410,13 @@ class CuevanaPoseidonService {
             }
 
             if (extracted.isEmpty) {
+              sw.stop();
+              InutixTvResolverTelemetryService.instance.recordOutcome(
+                profileKey: telKey,
+                ok: false,
+                latencyMs: sw.elapsedMilliseconds,
+                errorCode: 'parse_empty',
+              );
               return (null as StreamSource?, StreamValidationStatus.invalid);
             }
             StreamSource? timedOutCandidate;
@@ -406,6 +428,21 @@ class CuevanaPoseidonService {
                 server: source.server,
               );
               if (probe.isValid) {
+                sw.stop();
+                InutixTvResolverTelemetryService.instance.recordOutcome(
+                  profileKey: telKey,
+                  ok: true,
+                  latencyMs: sw.elapsedMilliseconds,
+                );
+                InutixTvCatalogCacheClient.recordVerifiedEmbedInZone(
+                  TvCatalogEmbed(
+                    provider: 'poseidon',
+                    embedHost: cand.cyberlocker,
+                    embedUrl: embedUrl,
+                    lang: AudioLanguagePriority.normalizeLanguage(cand.language),
+                    qualityLabel: 'HD',
+                  ),
+                );
                 probeScores[source.url] = StreamHostHealth.instance.scoreFor(
                   url: source.url,
                   server: source.server,
@@ -419,6 +456,13 @@ class CuevanaPoseidonService {
                 timedOutCandidate = source;
               }
             }
+            sw.stop();
+            InutixTvResolverTelemetryService.instance.recordOutcome(
+              profileKey: telKey,
+              ok: false,
+              latencyMs: sw.elapsedMilliseconds,
+              errorCode: timedOutCandidate != null ? 'timeout' : 'probe_invalid',
+            );
             if (timedOutCandidate != null) {
               return (timedOutCandidate, StreamValidationStatus.timeout);
             }
@@ -664,7 +708,7 @@ class CuevanaPoseidonService {
                 Uri.parse(mirrorUrl),
                 headers: {
                   ..._headers,
-                  'Referer': 'https://player.poseidonhd2.co/',
+                  'Referer': RemoteProvidersConfig.instance.poseidonReferer,
                 },
               ).timeout(const Duration(seconds: 10));
               if (res.statusCode != 200) return null;
@@ -752,7 +796,7 @@ class CuevanaPoseidonService {
                 Uri.parse(mirrorUrl),
                 headers: {
                   ..._headers,
-                  'Referer': 'https://player.poseidonhd2.co/',
+                  'Referer': RemoteProvidersConfig.instance.poseidonReferer,
                 },
               ).timeout(const Duration(seconds: 10));
               if (res.statusCode != 200) return null;

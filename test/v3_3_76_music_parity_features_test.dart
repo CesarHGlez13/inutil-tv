@@ -192,7 +192,7 @@ void main() {
 
   group('#6 Audio Espacial Android (Spatializer / Dolby Atmos)', () {
     test('SpatialAudioStatus y buildMpvAudioFilter/Channels combinan Spatializer y Modo Noche', () {
-      final hw = SpatialAudioStatus.fromMap({
+      final hw = SpatialAudioStatus.fromMap(const {
         'spatialSupported': true,
         'spatialEnabled': true,
         'spatialAvailable': true,

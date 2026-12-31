@@ -185,8 +185,9 @@ class InutixLabService extends ChangeNotifier {
       if (res.statusCode != 200) return;
 
       final parsed = parseCatalogJson(res.body);
-      if (parsed.length < 3)
+      if (parsed.length < 3) {
         return; // Guardrail: nunca reemplazar por catálogo vacío/roto
+      }
       _items = parsed;
       final newEtag = res.headers['etag'];
       if (newEtag != null && newEtag.isNotEmpty) {

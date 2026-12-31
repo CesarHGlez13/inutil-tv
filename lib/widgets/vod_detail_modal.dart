@@ -507,7 +507,9 @@ class _VodDetailModalState extends State<VodDetailModal>
     // positivos (ej. mostrar el logo de otra película sobre Planet 9).
     if (_item.provider == 'inutix_lab' ||
         _item.provider == 'stardust' ||
-        _item.provider == 'huangguo') return;
+        _item.provider == 'huangguo') {
+      return;
+    }
     if (_item.titleLogo.isNotEmpty) {
       if (mounted && _titleLogoUrl != _item.titleLogo) {
         setState(() => _titleLogoUrl = _item.titleLogo);
@@ -538,7 +540,9 @@ class _VodDetailModalState extends State<VodDetailModal>
   Future<void> _hydrateMetadata(int token) async {
     if (_item.provider == 'inutix_lab' ||
         _item.provider == 'stardust' ||
-        _item.provider == 'huangguo') return;
+        _item.provider == 'huangguo') {
+      return;
+    }
     final enriched = await _catalog.enrichDetail(_item);
     TvTasteProfileService.instance.registerEnrichedItem(enriched);
     if (!mounted || token != _requestToken) return;
@@ -558,7 +562,9 @@ class _VodDetailModalState extends State<VodDetailModal>
     final target = _item;
     if (target.provider == 'inutix_lab' ||
         target.provider == 'stardust' ||
-        target.provider == 'huangguo') return;
+        target.provider == 'huangguo') {
+      return;
+    }
     try {
       final credits =
           await TmdbEnrichmentService.instance.fetchRichCredits(target);
@@ -1534,6 +1540,7 @@ class _VodDetailModalState extends State<VodDetailModal>
                                   Text(
                                     item.genre.replaceAll(
                                       RegExp(
+                                        // ignore: valid_regexps
                                         r'^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0E\uFE0F\u200D]+\s*',
                                         unicode: true,
                                       ),

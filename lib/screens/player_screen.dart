@@ -18,6 +18,7 @@ import '../services/license_guard.dart';
 import '../services/fullscreen_playback_coordinator.dart';
 import '../services/hls_stream_proxy.dart';
 import '../services/inutil_wrapped_service.dart';
+import '../services/inutix_tv_channel_health_service.dart';
 import '../services/next_episode_preloader.dart';
 import '../services/network_config_service.dart';
 import '../services/offline_vault_service.dart';

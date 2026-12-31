@@ -13,6 +13,7 @@ import '../services/epg_service.dart';
 import '../services/license_guard.dart';
 import '../services/fullscreen_playback_coordinator.dart';
 import '../services/inutil_cloud_backup_service.dart';
+import '../services/inutix_tv_channel_health_service.dart';
 import '../services/network_config_service.dart';
 import '../services/playback_quality_and_timing.dart';
 import '../services/profile_service.dart';
@@ -113,7 +114,9 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   String _detectedQuality = '';
   BoxFit _fit = BoxFit.contain;
   bool _showLandscapeControls = true;
-  bool _isInFullscreenRoute = false;
+  bool _mobileFullscreen = false;
+  bool _mobileFsLocked = false;
+  bool _mobileMuted = false;
   Timer? _landscapeHideTimer;
 
   // Modo pantalla completa instantánea (0 ms, sin iconos) para Smart TV / TV Box
@@ -259,7 +262,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     _videoEpoch++;
 
     _playerSubs.add(player.stream.error.listen((e) {
-      if (!mounted || _isInFullscreenRoute) return;
+      if (!mounted) return;
       if (PlayerScreen.isBenignPlaybackError(e)) return;
       _handleChannelStreamFailure();
     }));
@@ -407,7 +410,6 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
           _needsRetune &&
           _player != null &&
           widget.isTabActive &&
-          !_isInFullscreenRoute &&
           _currentChannel != null) {
         _switchChannel(_currentChannel!, sourceIndex: _sourceIndex);
       }
@@ -450,8 +452,17 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
           AppSettingsService.instance.immersiveLandscape.value = false;
           TvRemoteService.instance.registerActivePlayerHandler(null);
         }
+        if (_mobileFullscreen) {
+          _mobileFullscreen = false;
+          _mobileFsLocked = false;
+          AppSettingsService.instance.immersiveLandscape.value = false;
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+          if (!TvModeService.instance.isTv) {
+            SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+          }
+        }
         _pauseEmbeddedForBackground();
-      } else if (!_isInFullscreenRoute) {
+      } else {
         _resumeEmbeddedIfVisible();
       }
     }
@@ -465,9 +476,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
       // Cierre de sesión: es el momento de mandar al relay el acumulado del día.
       unawaited(TvDailyUsageService.instance.flush());
       _pauseEmbeddedForBackground();
-    } else if (state == AppLifecycleState.resumed &&
-        widget.isTabActive &&
-        !_isInFullscreenRoute) {
+    } else if (state == AppLifecycleState.resumed && widget.isTabActive) {
       _resumeEmbeddedIfVisible();
     }
   }
@@ -485,7 +494,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   }
 
   void _resumeEmbeddedIfVisible() {
-    if (!mounted || !widget.isTabActive || _isInFullscreenRoute) return;
+    if (!mounted || !widget.isTabActive) return;
     DeviceControlService.setKeepScreenOn(true);
     _maybeRecreatePlayer();
     if (_player == null) return;
@@ -718,9 +727,20 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   void _markCurrentChannelAlive() {
     final ch = _currentChannel;
     if (ch == null || ch.sources.isEmpty) return;
+    final alreadyReported = _hadVideoOnCurrentSource;
     _hadVideoOnCurrentSource = true;
     final idx = _sourceIndex.clamp(0, ch.sources.length - 1);
     DeadStreamRegistry.instance.recordAlive(ch.sources[idx].url);
+    if (!alreadyReported) {
+      InutixTvChannelHealthService.instance.recordOutcome(
+        channelId: ch.id,
+        channelName: ch.name,
+        sourceIndex: idx,
+        sourceUrl: ch.sources[idx].url,
+        ok: true,
+        startupMs: _channelSwitchSw.elapsedMilliseconds,
+      );
+    }
   }
 
   bool _isDynamicTokenLiveUrl(String url) {
@@ -732,7 +752,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
   }
 
   void _handleChannelStreamFailure() {
-    if (!mounted || _isInFullscreenRoute) return;
+    if (!mounted) return;
     _tuneWatchdogTimer?.cancel();
     final ch = _currentChannel;
     if (ch == null || ch.sources.isEmpty) return;
@@ -752,6 +772,14 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     }
 
     DeadStreamRegistry.instance.recordDead(failedUrl);
+    InutixTvChannelHealthService.instance.recordOutcome(
+      channelId: ch.id,
+      channelName: ch.name,
+      sourceIndex: failedIdx,
+      sourceUrl: failedUrl,
+      ok: false,
+      errorCode: 'stream_failed',
+    );
 
     if (_sourceIndex + 1 < ch.sources.length) {
       _showTvFsToast('Probando señal alterna...');
@@ -886,7 +914,7 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
         ? const Duration(seconds: 8)
         : const Duration(seconds: 12);
     _tuneWatchdogTimer = Timer(tuneTimeout, () {
-      if (!mounted || _hasVideo || _isInFullscreenRoute) return;
+      if (!mounted || _hasVideo) return;
       if (_currentChannel?.id == ch.id && _sourceIndex == idx) {
         _handleChannelStreamFailure();
       }
@@ -1095,69 +1123,62 @@ class _TvScreenState extends State<TvScreen> with WidgetsBindingObserver {
     });
   }
 
-  /// Abre PlayerScreen pausando y silenciando el reproductor embebido PRIMERO
-  /// para eliminar por completo la reproducción doble.
+  /// Expande TV en Vivo a pantalla completa horizontal **sin recargar la señal**
+  /// (`0 ms`): reutiliza exactamente el mismo `Player` y `VideoController` ya
+  /// conectados en lugar de abrir una segunda conexión que dispara recarga doble
+  /// o rechazo por límite de conexiones simultáneas en servidores IPTV.
   Future<void> _openFullScreen() async {
     if (_currentChannel == null || _currentChannel!.sources.isEmpty) return;
-    _isInFullscreenRoute = true;
-    try {
-      await _player?.pause();
-      await _player?.setVolume(0.0);
-    } catch (_) {}
-
-    final list = _shown.isNotEmpty ? _shown : _all;
-    final idx = list.indexWhere((c) => c.id == _currentChannel!.id);
-
-    if (!mounted) return;
-    final returnedChannel = await Navigator.of(context).push<Channel>(
-      MaterialPageRoute(
-        builder: (_) => PlayerScreen(
-          title: _currentChannel!.name,
-          subtitle: _currentChannel!.group,
-          playables: [
-            for (final s in _currentChannel!.sources)
-              Playable(
-                s.quality.isEmpty ? 'Señal En Vivo' : s.quality,
-                RemoteCatalogService.refreshFastSessionUrl(s.url),
-                headers: s.headers,
-              ),
-          ],
-          channelList: list,
-          initialChannelIndex: idx >= 0 ? idx : 0,
-        ),
-      ),
-    );
-
-    _isInFullscreenRoute = false;
-    if (!mounted) return;
-
-    // El reproductor de En Vivo se destruyó mientras PlayerScreen tenía el
-    // decodificador: hay que crearlo y volver a sintonizar el canal.
-    _maybeRecreatePlayer();
-
-    if (returnedChannel != null && returnedChannel.id != _currentChannel?.id) {
-      _switchChannel(returnedChannel);
-    } else if (_needsRetune) {
-      _needsRetune = false;
-      if (_currentChannel != null && _player != null) {
-        _switchChannel(_currentChannel!, sourceIndex: _sourceIndex);
-      }
-    } else {
-      try {
-        await _player?.setVolume(100.0);
-        await _player?.play();
-      } catch (_) {}
+    if (TvModeService.instance.isTv) {
+      _enterTvFullscreen();
+      return;
     }
+    setState(() {
+      _mobileFullscreen = true;
+      _mobileFsLocked = false;
+      _showLandscapeControls = true;
+    });
+    AppSettingsService.instance.immersiveLandscape.value = true;
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    _resetLandscapeHideTimer();
   }
 
-  void _returnToPortraitTemporarily() {
+  /// Sale de pantalla completa móvil sin cortar ni reconectar el stream en vivo.
+  void _exitMobileFullscreen() {
     if (TvModeService.instance.isTv) return;
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    _landscapeHideTimer?.cancel();
+    setState(() {
+      _mobileFullscreen = false;
+      _mobileFsLocked = false;
+    });
+    AppSettingsService.instance.immersiveLandscape.value = false;
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
     Future.delayed(const Duration(milliseconds: 1400), () {
-      if (mounted && !TvModeService.instance.isTv) {
+      if (mounted && !_mobileFullscreen && !TvModeService.instance.isTv) {
         SystemChrome.setPreferredOrientations(DeviceOrientation.values);
       }
     });
+  }
+
+  void _cycleCurrentChannelSource() {
+    final ch = _currentChannel;
+    if (ch == null || ch.sources.length <= 1) return;
+    final nextIdx = (_sourceIndex + 1) % ch.sources.length;
+    _switchChannel(ch, sourceIndex: nextIdx);
+    _showTvFsToast('Espejo ${nextIdx + 1}/${ch.sources.length}');
+    _resetLandscapeHideTimer();
+  }
+
+  void _toggleMobileMute() {
+    final next = !_mobileMuted;
+    setState(() => _mobileMuted = next);
+    _player?.setVolume(next ? 0.0 : 100.0);
+    _resetLandscapeHideTimer();
   }
 
   void _showLandscapeChannelDrawer() {

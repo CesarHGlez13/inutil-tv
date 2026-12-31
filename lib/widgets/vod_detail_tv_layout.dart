@@ -369,6 +369,7 @@ extension _VodDetailTvLayout on _VodDetailModalState {
                               Text(
                                 item.genre.replaceAll(
                                   RegExp(
+                                    // ignore: valid_regexps
                                     r'^[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0E\uFE0F\u200D]+\s*',
                                     unicode: true,
                                   ),

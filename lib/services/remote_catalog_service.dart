@@ -144,22 +144,29 @@ class RemoteCatalogService {
     return null;
   }
 
-  /// Combina headers remotos por dominio (`hostHeaderRules`) para reparar
+  /// Combina headers remotos por dominio (`hostHeaderRules`, tanto desde
+  /// `vod_health.json` como desde `GET /v1/tv/resolver-config`) para reparar
   /// errores 403 de CDNs de video sin necesidad de actualizar la app.
   Map<String, String> applyRemoteHostHeaders(
     String url,
     Map<String, String> existing,
   ) {
-    if (_hostHeaderRules.isEmpty) return existing;
+    final resolverRules = RemoteProvidersConfig.instance.embedHostHeaderRules;
+    if (_hostHeaderRules.isEmpty && resolverRules.isEmpty) return existing;
     final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
     if (host.isEmpty) return existing;
     Map<String, String>? merged;
-    _hostHeaderRules.forEach((pattern, hdrs) {
-      if (host == pattern || host.endsWith('.$pattern')) {
-        merged ??= Map<String, String>.from(existing);
-        merged!.addAll(hdrs);
-      }
-    });
+    void mergeFrom(Map<String, Map<String, String>> rules) {
+      rules.forEach((pattern, hdrs) {
+        if (host == pattern || host.endsWith('.$pattern')) {
+          merged ??= Map<String, String>.from(existing);
+          merged!.addAll(hdrs);
+        }
+      });
+    }
+
+    mergeFrom(_hostHeaderRules);
+    mergeFrom(resolverRules);
     return merged ?? existing;
   }
 
