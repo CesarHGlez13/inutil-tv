@@ -1,8 +1,7 @@
 # Changelog — Inutix TV
 
 ## 3.3.99 — 2026-12-30
-- **Prueba gratis de 3 días con aviso claro:** muestra los días restantes y fecha de vencimiento al entrar y en Ajustes con acceso directo a planes (sin avisos invasivos para cuentas ya activas).
-- **Suscripción única Inutix Music + Inutix TV vía Mercado Pago:** planes Semanal ($30 MXN), Mensual ($100 MXN) y Anual ($999 MXN — ahorras $201, 2 meses gratis) accesibles desde Ajustes y directamente en pantallas de licencia vencida o pendiente, con activación automática al regresar (y código QR escaneable en Smart TV).
+- **Mejoras generales:** optimizaciones de rendimiento, estabilidad y experiencia de uso.
 
 ## 3.3.98 — 2026-12-30
 - **Animaciones de temporada y cuenta regresiva de Año Nuevo en tu zona horaria real:** ventana exacta de 24 horas (31 dic 12:00 a 1 ene 12:00 en tu zona IANA local), saludo «¡Feliz Año Nuevo!» con fuegos artificiales tras la medianoche y montajes ligeros acotados a la cabecera, el tercio superior del reproductor y días exactos de celebración.
