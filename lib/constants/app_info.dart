@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.98';
+  static const String appVersion = '3.3.99';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,7 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Prueba gratis de 3 días y suscripción única Inutix Music + Inutix TV con Mercado Pago: activa o renueva directamente desde la app (semanal, mensual o anual con 2 meses gratis), con aviso claro de días restantes de prueba y activación automática al regresar',
     'Animaciones de temporada y cuenta regresiva de Año Nuevo en tu zona horaria real: ventana exacta de 24 horas (31 dic 12:00 a 1 ene 12:00 en tu reloj local), fuegos artificiales a medianoche y efectos ligeros acotados para máxima fluidez en móvil y Smart TV',
     'TV en Vivo en pantalla completa instantánea sin recargar el canal al expandir, con cambio automático de espejo si falla una señal',
     'Catálogo y búsqueda mucho más rápidos y confiables: prioriza películas, series y anime verificados, oculta títulos caídos al instante y se recupera de forma automática al cambiar entre Wi-Fi y datos móviles',

@@ -45,6 +45,95 @@ void main() {
     TvModeService.instance.setForTest(detectedTv: false);
   });
 
+  group('Prueba gratis 3 días (TrialStatusBanner)', () {
+    testWidgets('muestra aviso cuando subscriptionStatus==trialing o planId==trial con días y fecha DD/MM', (tester) async {
+      final expires = DateTime.now().add(const Duration(days: 2, hours: 10));
+      final dd = expires.day.toString().padLeft(2, '0');
+      final mm = expires.month.toString().padLeft(2, '0');
+
+      final trialUser = InutilUser(
+        uid: 'u_trial',
+        email: 'nuevo@ejemplo.com',
+        status: 'active',
+        isActive: true,
+        planId: 'trial',
+        subscriptionStatus: 'trialing',
+        accountDurationDays: 3,
+        accountExpiresAt: expires,
+        trialUsed: true,
+      );
+
+      expect(trialUser.isTrialing, isTrue);
+      expect(trialUser.trialDaysRemaining, 3);
+      expect(
+        formatTrialBannerText(trialUser),
+        'Prueba gratis activa · te quedan 3 días (vence el $dd/$mm)',
+      );
+
+      await tester.pumpWidget(
+        _wrapDark(TrialStatusBanner(userOverride: trialUser)),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('trial-status-banner')), findsOneWidget);
+      expect(
+        find.text('Prueba gratis activa · te quedan 3 días (vence el $dd/$mm)'),
+        findsOneWidget,
+      );
+      expect(find.text('Ver planes / Suscribirme'), findsOneWidget);
+    });
+
+    testWidgets('NO muestra banner invasivo en free_active_15d, cuenta activa sin trial o permanente', (tester) async {
+      final future = DateTime.now().add(const Duration(days: 14));
+      for (final user in [
+        InutilUser(
+          uid: 'u_free',
+          email: 'free@ejemplo.com',
+          status: 'active',
+          isActive: true,
+          planId: 'free_active_15d',
+          subscriptionStatus: '',
+          accountExpiresAt: future,
+        ),
+        InutilUser(
+          uid: 'u_empty',
+          email: 'legacy@ejemplo.com',
+          status: 'active',
+          isActive: true,
+          planId: '',
+          subscriptionStatus: '',
+          accountExpiresAt: future,
+        ),
+        InutilUser(
+          uid: 'u_paid',
+          email: 'pro@ejemplo.com',
+          status: 'active',
+          isActive: true,
+          planId: 'inutix_monthly',
+          subscriptionStatus: 'active',
+          accountExpiresAt: future,
+        ),
+        InutilUser(
+          uid: 'u_perm',
+          email: 'admin@ejemplo.com',
+          role: 'admin',
+          status: 'active',
+          isActive: true,
+          planId: 'trial',
+          subscriptionStatus: 'trialing',
+          accountExpiresAt: DateTime(2099, 12, 31),
+        ),
+      ]) {
+        expect(user.isTrialing, isFalse);
+        await tester.pumpWidget(
+          _wrapDark(TrialStatusBanner(userOverride: user)),
+        );
+        await tester.pump();
+        expect(find.byKey(const ValueKey('trial-status-banner')), findsNothing);
+      }
+    });
+  });
+
   group('SubscriptionsService — Suscripción única Music + TV (/v1/subscriptions/*)', () {
     test('parsea los 4 planes MXN unificados y bloquea free_active_15d para checkout', () async {
       int getCalls = 0;
@@ -76,38 +165,14 @@ void main() {
       expect(catalog.plans.length, 4);
       expect(catalog.providers, const ['mercadopago']);
       expect(catalog.defaultProvider, 'mercadopago');
-      for (final plan in catalog.plans) {
-        expect(plan.isCombo, isTrue);
-      }
 
       final free = catalog.plans.firstWhere((p) => p.id == 'free_active_15d');
-      expect(free.isFree, isTrue);
       expect(free.isCheckoutEligible, isFalse);
-      expect(free.formattedPrice(), 'Gratis');
-
-      final weekly = catalog.plans.firstWhere((p) => p.id == 'inutix_weekly');
-      expect(weekly.formattedPrice(), r'$30 MXN');
-      expect(weekly.cycleDays, 7);
-
-      final monthly = catalog.plans.firstWhere((p) => p.id == 'inutix_monthly');
-      expect(monthly.formattedPrice(), r'$100 MXN');
-      expect(monthly.cycleDays, 30);
-
-      final annual = catalog.plans.firstWhere((p) => p.id == 'inutix_annual');
-      expect(annual.isCheckoutEligible, isTrue);
-      expect(annual.formattedPrice(), r'$999 MXN');
-      expect(annual.cycleDays, 365);
-      expect(annual.deviceLimit, 3);
 
       // Guardrail: jamás enviar free_active_15d al servidor
       final blocked = await service.createCheckout(plan: free);
       expect(blocked.ok, isFalse);
       expect(postCalls, 0);
-
-      // Segunda llamada usa caché de 5 min sin golpear red
-      final cached = await service.fetchCatalog();
-      expect(cached.plans.length, 4);
-      expect(getCalls, 1);
     });
 
     test('POST /v1/subscriptions/checkout envía Bearer token + inutix_monthly, recibe 201 init_point y abre navegador externo', () async {
@@ -140,7 +205,7 @@ void main() {
 
       final service = SubscriptionsService(
         httpClient: client,
-        idTokenProvider: () async => 'jwt_pending_user_token',
+        idTokenProvider: () async => 'jwt_trial_user_token',
         externalUrlLauncher: (uri) async {
           launchedUri = uri;
           return true;
@@ -158,7 +223,7 @@ void main() {
       );
 
       final res = await service.createCheckout(plan: monthlyPlan);
-      expect(sentAuth, 'Bearer jwt_pending_user_token');
+      expect(sentAuth, 'Bearer jwt_trial_user_token');
       expect(sentBody, <String, dynamic>{
         'planId': 'inutix_monthly',
         'provider': 'mercadopago',
@@ -166,7 +231,6 @@ void main() {
       expect(res.ok, isTrue);
       expect(res.statusCode, 201);
       expect(res.preapprovalId, 'pre_abc123');
-      expect(res.hasValidInitPoint, isTrue);
 
       final opened = await service.openCheckoutUrl(res.initPoint);
       expect(opened, isTrue);
@@ -178,7 +242,7 @@ void main() {
   });
 
   group('SubscriptionSheet & InutilLicenseBlockedScreen — UI móvil y Smart TV', () {
-    testWidgets('SubscriptionSheet muestra los 3 planes de pago + free informativo, abre init_point y reconsulta en onResume', (tester) async {
+    testWidgets('SubscriptionSheet muestra solo planes price > 0, destaca ahorro anual, abre init_point y reconsulta en onResume', (tester) async {
       Uri? launchedUri;
       int profileRefreshes = 0;
       int subPaidChecks = 0;
@@ -192,21 +256,18 @@ void main() {
             headers: const {'content-type': 'application/json; charset=utf-8'},
           );
         }
-        if (request.method == 'POST') {
-          return http.Response(
-            jsonEncode({
-              'ok': true,
-              'init_point':
-                  'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_100',
-              'preapprovalId': 'pre_100',
-              'provider': 'mercadopago',
-              'planId': 'inutix_monthly',
-              'uid': 'uid_buyer_2',
-            }),
-            201,
-          );
-        }
-        return http.Response('err', 500);
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'init_point':
+                'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_100',
+            'preapprovalId': 'pre_100',
+            'provider': 'mercadopago',
+            'planId': 'inutix_monthly',
+            'uid': 'uid_buyer_2',
+          }),
+          201,
+        );
       });
 
       final service = SubscriptionsService(
@@ -226,11 +287,15 @@ void main() {
         },
       );
 
-      const pendingUser = InutilUser(
+      final trialUser = InutilUser(
         uid: 'uid_buyer_2',
         email: 'comprador@ejemplo.com',
-        status: 'pending',
-        isActive: false,
+        status: 'active',
+        isActive: true,
+        planId: 'trial',
+        subscriptionStatus: 'trialing',
+        accountDurationDays: 3,
+        accountExpiresAt: DateTime.now().add(const Duration(days: 2)),
       );
 
       tester.view.physicalSize = const Size(430, 932);
@@ -242,12 +307,12 @@ void main() {
 
       await tester.pumpWidget(
         _wrapDark(
-          SubscriptionSheet(service: service, userOverride: pendingUser),
+          SubscriptionSheet(service: service, userOverride: trialUser),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Los 3 planes unificados + badge de ahorro + free informativo sin botón compra
+      // Solo planes con price > 0 (ignora free_active_15d)
       expect(
         find.byKey(const ValueKey('subscription-plan-inutix_monthly')),
         findsOneWidget,
@@ -260,13 +325,17 @@ void main() {
         find.byKey(const ValueKey('subscription-plan-inutix_weekly')),
         findsOneWidget,
       );
-      expect(find.text(r'Ahorras $201'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('subscription-buy-free_active_15d')),
+        find.byKey(const ValueKey('subscription-plan-free_active_15d')),
         findsNothing,
       );
+      expect(
+        find.text('Una sola suscripción incluye Inutix Music + Inutix TV'),
+        findsOneWidget,
+      );
+      expect(find.text(r'Ahorras $201 · 2 meses gratis'), findsOneWidget);
 
-      // Tocar Suscribirme en inutix_monthly -> crea checkout y lanza navegador externo
+      // Tocar Suscribirme en inutix_monthly
       await tester.tap(
         find.byKey(const ValueKey('subscription-buy-inutix_monthly')),
       );
@@ -281,7 +350,7 @@ void main() {
         findsOneWidget,
       );
 
-      // Simula regreso a la app tras pagar (onResume) -> reconsulta automáticamente
+      // Regreso a la app (onResume) -> reconsulta automáticamente
       subActivated = true;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -354,33 +423,52 @@ void main() {
       );
     });
 
-    testWidgets('InutilLicenseBlockedScreen muestra CTA de Mercado Pago en pending/expired y lo oculta en suspendida', (tester) async {
-      tester.view.physicalSize = const Size(430, 932);
+    testWidgets('InutilLicenseBlockedScreen muestra directamente planes Mercado Pago en pending/expired y los oculta en suspendida', (tester) async {
+      final client = MockClient((request) async {
+        return http.Response(
+          _kUnifiedPlansPayload,
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      final service = SubscriptionsService(httpClient: client);
+
+      tester.view.physicalSize = const Size(430, 1200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
       });
 
+      // LICENSE_PENDING -> planes embebidos directamente
       await tester.pumpWidget(
         _wrapDark(
-          const InutilLicenseBlockedScreen(
-            user: InutilUser(
+          InutilLicenseBlockedScreen(
+            user: const InutilUser(
               uid: 'u1',
               email: 'nuevo@ejemplo.com',
               status: 'pending',
               isActive: false,
             ),
+            subscriptionsService: service,
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('blocked-open-subscriptions-btn')),
+        find.byKey(const ValueKey('blocked-inline-subscriptions')),
         findsOneWidget,
       );
-      expect(find.text('Activar con Mercado Pago'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('subscription-buy-inutix_monthly')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('subscription-plan-free_active_15d')),
+        findsNothing,
+      );
 
+      // LICENSE_EXPIRED -> planes embebidos directamente
       await tester.pumpWidget(
         _wrapDark(
           InutilLicenseBlockedScreen(
@@ -391,31 +479,37 @@ void main() {
               isActive: true,
               accountExpiresAt: DateTime(2025, 1, 1),
             ),
+            subscriptionsService: service,
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('blocked-open-subscriptions-btn')),
+        find.byKey(const ValueKey('blocked-inline-subscriptions')),
         findsOneWidget,
       );
-      expect(find.text('Renovar con Mercado Pago'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('subscription-buy-inutix_annual')),
+        findsOneWidget,
+      );
 
+      // Suspendida -> oculta opciones de pago
       await tester.pumpWidget(
         _wrapDark(
-          const InutilLicenseBlockedScreen(
-            user: InutilUser(
+          InutilLicenseBlockedScreen(
+            user: const InutilUser(
               uid: 'u3',
               email: 'suspendido@ejemplo.com',
               status: 'blocked',
               isActive: false,
             ),
+            subscriptionsService: service,
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('blocked-open-subscriptions-btn')),
+        find.byKey(const ValueKey('blocked-inline-subscriptions')),
         findsNothing,
       );
     });

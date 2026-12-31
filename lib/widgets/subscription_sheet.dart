@@ -218,14 +218,14 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
   }
 
   List<SubscriptionPlan> _orderedVisiblePlans() {
+    // Muestra estrictamente los planes pagados (price > 0), ignorando
+    // `free_active_15d` en botones de cobro.
     final tvAndCombo = <SubscriptionPlan>[];
     final musicOnly = <SubscriptionPlan>[];
-    SubscriptionPlan? freePlan;
 
     for (final p in _catalog.plans) {
-      if (p.isFree || p.id == 'free_active_15d') {
-        freePlan = p;
-      } else if (p.appliesToTv) {
+      if (!p.isCheckoutEligible || p.price <= 0) continue;
+      if (p.appliesToTv) {
         tvAndCombo.add(p);
       } else {
         musicOnly.add(p);
@@ -249,14 +249,17 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
     return <SubscriptionPlan>[
       ...tvAndCombo,
       if (_showMusicOnlyPlans) ...musicOnly,
-      if (freePlan != null) freePlan,
     ];
   }
 
   String _resolveCurrentPlanLabel(InutilUser? user) {
-    final pid = user?.planId.trim() ?? '';
+    if (user == null) return 'Sin cuenta';
+    if (user.isTrialing) {
+      final days = user.accountDurationDays > 0 ? user.accountDurationDays : 3;
+      return 'Prueba gratis ($days días)';
+    }
+    final pid = user.planId.trim();
     if (pid.isEmpty) {
-      if (user == null) return 'Sin cuenta';
       if (user.isAdmin || user.isPermanent) return 'Licencia Permanente';
       return user.licenseValid ? 'Cuenta activa' : 'Sin plan activo';
     }
@@ -323,11 +326,11 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                             ),
                           ),
                           Text(
-                            'Una suscripción para Inutix Music + TV · Mercado Pago',
+                            'Una sola suscripción incluye Inutix Music + Inutix TV',
                             style: TextStyle(
                               color: sub,
                               fontSize: 11.5,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ],
@@ -546,6 +549,10 @@ class _CurrentAccountSummaryCard extends StatelessWidget {
     } else if (isExpired) {
       badgeText = 'Vencida';
       badgeColor = Colors.redAccent;
+    } else if (user.isTrialing) {
+      final d = user.trialDaysRemaining;
+      badgeText = 'Prueba · ${d}d';
+      badgeColor = const Color(0xFFF59E0B);
     } else if (user.isAdmin || user.isPermanent) {
       badgeText = 'Permanente';
       badgeColor = accent;
@@ -896,7 +903,7 @@ class _PlanCard extends StatelessWidget {
         (plan.id == 'inutix_annual' || plan.id == 'inutix_monthly') &&
             plan.isCheckoutEligible;
     final String? promoBadge = switch (plan.id) {
-      'inutix_annual' => 'Ahorras \$201',
+      'inutix_annual' => 'Ahorras \$201 · 2 meses gratis',
       'inutix_monthly' => 'Popular',
       _ => (plan.isCombo && plan.isCheckoutEligible) ? 'Music + TV' : null,
     };
@@ -1143,6 +1150,396 @@ class _EmptyPlansCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Formatea el aviso exacto de prueba gratis de 3 días:
+/// `"Prueba gratis activa · te quedan X días (vence el DD/MM)"`.
+String formatTrialBannerText(InutilUser user) {
+  final days = user.trialDaysRemaining;
+  final daysPart = days == 1 ? 'te queda 1 día' : 'te quedan $days días';
+  final expiry = user.trialExpiryShortLabel;
+  if (expiry.isNotEmpty) {
+    return 'Prueba gratis activa · $daysPart (vence el $expiry)';
+  }
+  return 'Prueba gratis activa · $daysPart';
+}
+
+/// Banner no invasivo de prueba gratis (3 días) visible al entrar (Home) y en
+/// Perfil / Ajustes **únicamente** cuando `subscriptionStatus == "trialing"` o
+/// `planId == "trial"` en `users/{uid}`.
+///
+/// Para cuentas en `free_active_15d`, pagas o permanentes devuelve `SizedBox.shrink()`.
+class TrialStatusBanner extends StatelessWidget {
+  const TrialStatusBanner({
+    super.key,
+    this.horizontalPadding = 16,
+    this.compact = false,
+    this.userOverride,
+    this.service,
+  });
+
+  final double horizontalPadding;
+  final bool compact;
+  final InutilUser? userOverride;
+  final SubscriptionsService? service;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: InutilAuthService.instance,
+      builder: (context, _) {
+        final user = userOverride ?? InutilAuthService.instance.currentUser;
+        if (user == null || !user.isTrialing) {
+          return const SizedBox.shrink();
+        }
+        final accent = AppColors.accentFor(context);
+        final onAccent = AppColors.onAccentFor(context);
+        final heading = AppColors.contentHeadingFor(context);
+        final sub = AppColors.contentSubtitleFor(context);
+        const amber = Color(0xFFF59E0B);
+
+        return Padding(
+          key: const ValueKey('trial-status-banner'),
+          padding: EdgeInsets.fromLTRB(
+            horizontalPadding,
+            compact ? 0 : 2,
+            horizontalPadding,
+            compact ? 12 : 14,
+          ),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 12 : 14,
+              vertical: compact ? 10 : 12,
+            ),
+            decoration: BoxDecoration(
+              color: amber.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: amber.withValues(alpha: 0.42),
+                width: 1.0,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: amber,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        formatTrialBannerText(user),
+                        key: const ValueKey('trial-status-banner-text'),
+                        style: TextStyle(
+                          color: heading,
+                          fontSize: 12.8,
+                          fontWeight: FontWeight.w800,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Una sola suscripción incluye Inutix Music + Inutix TV.',
+                        style: TextStyle(color: sub, fontSize: 11.2),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TvFocusable(
+                      key: const ValueKey('trial-status-banner-cta'),
+                      onTap: () => showSubscriptionSheet(
+                        context,
+                        service: service,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Ver planes / Suscribirme',
+                          style: TextStyle(
+                            color: onAccent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Sección embebida de planes pagados de Mercado Pago para la pantalla de
+/// licencia vencida o pendiente (`LICENSE_EXPIRED` / `LICENSE_PENDING`),
+/// permitiendo pagar directamente sin pasos extra ni depender del administrador.
+class InlineSubscriptionCheckoutSection extends StatefulWidget {
+  const InlineSubscriptionCheckoutSection({
+    super.key,
+    this.service,
+    this.onActivated,
+  });
+
+  final SubscriptionsService? service;
+  final VoidCallback? onActivated;
+
+  @override
+  State<InlineSubscriptionCheckoutSection> createState() =>
+      _InlineSubscriptionCheckoutSectionState();
+}
+
+class _InlineSubscriptionCheckoutSectionState
+    extends State<InlineSubscriptionCheckoutSection>
+    with WidgetsBindingObserver {
+  SubscriptionsService get _service =>
+      widget.service ?? SubscriptionsService.instance;
+
+  SubscriptionCatalog _catalog = const SubscriptionCatalog();
+  bool _loading = true;
+  String? _busyPlanId;
+  bool _awaitingReturn = false;
+  bool _checking = false;
+  String? _pendingInitPoint;
+  String? _pendingPlanName;
+  String? _statusMessage;
+  bool _statusIsError = false;
+  bool _statusIsSuccess = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadPlans(forceRefresh: false));
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _awaitingReturn &&
+        !_checking &&
+        mounted) {
+      unawaited(_recheck(fromResume: true));
+    }
+  }
+
+  Future<void> _loadPlans({required bool forceRefresh}) async {
+    if (mounted) setState(() => _loading = true);
+    final cat = await _service.fetchCatalog(forceRefresh: forceRefresh);
+    if (!mounted) return;
+    setState(() {
+      _catalog = cat;
+      _loading = false;
+    });
+  }
+
+  List<SubscriptionPlan> _paidPlans() {
+    final paid = _catalog.plans
+        .where((p) => p.isCheckoutEligible && p.price > 0 && p.appliesToTv)
+        .toList();
+    paid.sort((a, b) {
+      int w(SubscriptionPlan p) => switch (p.id) {
+            'inutix_monthly' => 0,
+            'inutix_annual' => 1,
+            'inutix_weekly' => 2,
+            _ => 3,
+          };
+      return w(a).compareTo(w(b));
+    });
+    return paid;
+  }
+
+  Future<void> _checkout(SubscriptionPlan plan) async {
+    if (_busyPlanId != null || !plan.isCheckoutEligible) return;
+    final isTv = TvModeService.instance.isTv;
+    setState(() {
+      _busyPlanId = plan.id;
+      _statusMessage = null;
+      _statusIsError = false;
+      _statusIsSuccess = false;
+    });
+    final res = await _service.createCheckout(
+      plan: plan,
+      provider: _catalog.defaultProvider,
+    );
+    if (!mounted) return;
+    if (!res.ok || !res.hasValidInitPoint) {
+      setState(() {
+        _busyPlanId = null;
+        _statusMessage =
+            res.errorMessage ?? 'No pudimos abrir Mercado Pago. Reintenta.';
+        _statusIsError = true;
+      });
+      return;
+    }
+    bool launched = false;
+    if (!isTv) {
+      launched = await _service.openCheckoutUrl(res.initPoint);
+    }
+    if (!mounted) return;
+    setState(() {
+      _busyPlanId = null;
+      _awaitingReturn = true;
+      _pendingInitPoint = res.initPoint;
+      _pendingPlanName = plan.name;
+      _statusIsError = false;
+      _statusMessage = launched
+          ? 'Abrimos Mercado Pago en tu navegador. Al completar el pago, vuelve y activaremos tu cuenta automáticamente.'
+          : isTv
+              ? 'Escanea el QR con tu celular para pagar en Mercado Pago y pulsa «Comprobar estado».'
+              : 'Escanea el QR o abre el enlace de Mercado Pago para completar el pago.';
+    });
+  }
+
+  Future<void> _recheck({bool fromResume = false}) async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    final res = await _service.refreshSubscriptionStatus();
+    if (!mounted) return;
+    final active = res.licenseValid || res.subscriptionPaid;
+    setState(() {
+      _checking = false;
+      if (active) {
+        _awaitingReturn = false;
+        _pendingInitPoint = null;
+        _statusIsSuccess = true;
+        _statusIsError = false;
+        _statusMessage = '¡Pago confirmado! Tu suscripción ya está activa.';
+      } else if (!fromResume) {
+        _statusIsError = false;
+        _statusMessage =
+            'Aún no llega la confirmación de Mercado Pago. Reintenta en unos segundos.';
+      }
+    });
+    if (active) widget.onActivated?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppColors.accentFor(context);
+    final onAccent = AppColors.onAccentFor(context);
+    final heading = AppColors.contentHeadingFor(context);
+    final sub = AppColors.contentSubtitleFor(context);
+    final surface = AppColors.cardSurfaceFor(context);
+    final border = AppColors.cardBorderFor(context);
+    final isTv = TvModeService.of(context);
+    final plans = _paidPlans();
+
+    return Column(
+      key: const ValueKey('blocked-inline-subscriptions'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Una sola suscripción incluye Inutix Music + Inutix TV',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: heading,
+            fontSize: 12.8,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (_statusMessage != null) ...[
+          _StatusBanner(
+            message: _statusMessage!,
+            isError: _statusIsError,
+            isSuccess: _statusIsSuccess,
+            showCheckButton: _awaitingReturn,
+            checking: _checking,
+            accent: accent,
+            onAccent: onAccent,
+            heading: heading,
+            onCheckPressed: () => unawaited(_recheck(fromResume: false)),
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (_pendingInitPoint != null && (isTv || _awaitingReturn)) ...[
+          _CheckoutQrFallbackCard(
+            initPoint: _pendingInitPoint!,
+            planName: _pendingPlanName ?? 'Suscripción Inutix',
+            isTv: isTv,
+            accent: accent,
+            onAccent: onAccent,
+            heading: heading,
+            sub: sub,
+            surface: surface,
+            border: border,
+            onOpenBrowser: () =>
+                unawaited(_service.openCheckoutUrl(_pendingInitPoint!)),
+            onCopyLink: () {
+              Clipboard.setData(ClipboardData(text: _pendingInitPoint!));
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(
+                  content: Text('Enlace de Mercado Pago copiado'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (_loading)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18),
+            child: Center(
+              child: CircularProgressIndicator(color: accent, strokeWidth: 2.2),
+            ),
+          )
+        else if (plans.isEmpty)
+          _EmptyPlansCard(
+            accent: accent,
+            onAccent: onAccent,
+            heading: heading,
+            sub: sub,
+            onRetry: () => unawaited(_loadPlans(forceRefresh: true)),
+          )
+        else
+          for (var i = 0; i < plans.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            _PlanCard(
+              plan: plans[i],
+              isCurrent: false,
+              isBusy: _busyPlanId == plans[i].id,
+              anyBusy: _busyPlanId != null,
+              accent: accent,
+              onAccent: onAccent,
+              heading: heading,
+              sub: sub,
+              surface: surface,
+              border: border,
+              onSubscribe: () => unawaited(_checkout(plans[i])),
+            ),
+          ],
+      ],
     );
   }
 }

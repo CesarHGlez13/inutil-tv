@@ -828,7 +828,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   child: Text(
                                     isPermanent
                                         ? 'LICENCIA PERMANENTE'
-                                        : 'ACTIVA · $days días restantes',
+                                        : (user?.isTrialing == true)
+                                            ? 'PRUEBA GRATIS · ${user!.trialDaysRemaining} ${user.trialDaysRemaining == 1 ? 'día' : 'días'}'
+                                            : 'ACTIVA · $days días restantes',
                                     style: TextStyle(
                                       color: accent,
                                       fontSize: 10,
@@ -843,6 +845,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ],
                       ),
                       const SizedBox(height: 14),
+                      const TrialStatusBanner(
+                        horizontalPadding: 0,
+                        compact: true,
+                      ),
                       Divider(color: AppColors.dividerFor(context), height: 1),
                       const SizedBox(height: 12),
                       _metaRow(

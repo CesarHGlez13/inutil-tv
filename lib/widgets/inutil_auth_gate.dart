@@ -7,6 +7,7 @@ import '../services/app_settings_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/inutil_cloud_backup_service.dart';
 import '../services/network_config_service.dart';
+import '../services/subscriptions_service.dart';
 import '../services/tv_daily_usage_service.dart';
 import '../services/tv_mode_service.dart';
 import '../services/tv_qr_pairing_service.dart';
@@ -1344,10 +1345,12 @@ class InutilLicenseBlockedScreen extends StatefulWidget {
     super.key,
     required this.user,
     this.reason,
+    this.subscriptionsService,
   });
 
   final InutilUser user;
   final String? reason;
+  final SubscriptionsService? subscriptionsService;
 
   @override
   State<InutilLicenseBlockedScreen> createState() =>
@@ -1381,13 +1384,6 @@ class _InutilLicenseBlockedScreenState
     setState(() => _isChecking = true);
     await InutilAuthService.instance.refreshCurrentUserProfile();
     if (mounted) setState(() => _isChecking = false);
-  }
-
-  Future<void> _openSubscriptions() async {
-    await showSubscriptionSheet(context);
-    if (mounted) {
-      await _checkStatus();
-    }
   }
 
   String _formatDate(DateTime? dt) {
@@ -1432,7 +1428,7 @@ class _InutilLicenseBlockedScreenState
     } else if (isPending) {
       title = 'CUENTA PENDIENTE';
       message =
-          'Tu cuenta ya está registrada, pero el Administrador aún no te ha concedido vigencia. En cuanto César la active podrás entrar a Inutix TV e Inutix Music.';
+          'Tu cuenta está lista. Elige un plan de Inutix Music + TV con Mercado Pago para activarla al instante.';
       statusAccent = userAccent;
       icon = Icons.hourglass_top_rounded;
     } else if (isSuspended) {
@@ -1444,7 +1440,7 @@ class _InutilLicenseBlockedScreenState
     } else {
       title = 'LICENCIA VENCIDA';
       message =
-          'Tu periodo de vigencia en la familia Inutix ha caducado. Solicita al Administrador una renovación para seguir disfrutando de Inutix TV.';
+          'Tu periodo de vigencia o prueba gratis ha caducado. Suscríbete con Mercado Pago para activar Inutix Music + TV al instante.';
       statusAccent = Colors.redAccent;
       icon = Icons.lock_clock_rounded;
     }
@@ -1640,37 +1636,13 @@ class _InutilLicenseBlockedScreenState
                         ),
                       ),
                       const SizedBox(height: 22),
-                      if ((reason == null || reason.isEmpty) && !isSuspended) ...[
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: FilledButton.icon(
-                            key: const ValueKey(
-                              'blocked-open-subscriptions-btn',
-                            ),
-                            onPressed: _isChecking ? null : _openSubscriptions,
-                            icon: Icon(
-                              Icons.workspace_premium_rounded,
-                              size: 19,
-                              color: onUserAccent,
-                            ),
-                            label: Text(
-                              isPending
-                                  ? 'Activar con Mercado Pago'
-                                  : 'Renovar con Mercado Pago',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w800),
-                            ),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: userAccent,
-                              foregroundColor: onUserAccent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                            ),
-                          ),
+                      if ((reason == null || reason.isEmpty) &&
+                          !isSuspended) ...[
+                        InlineSubscriptionCheckoutSection(
+                          service: widget.subscriptionsService,
+                          onActivated: () => unawaited(_checkStatus()),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 16),
                       ],
                       SizedBox(
                         width: double.infinity,

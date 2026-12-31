@@ -44,6 +44,8 @@ class InutilUser {
     this.phoneSwitchCount = 0,
     this.phoneSwitchMonth = '',
     this.planId = '',
+    this.subscriptionStatus = '',
+    this.trialUsed = false,
   });
 
   final String uid;
@@ -78,9 +80,45 @@ class InutilUser {
   final int phoneSwitchCount;
   final String phoneSwitchMonth;
 
-  /// Identificador de plan de suscripción activo (ej. `tv_pro_monthly`,
-  /// `inutix_combo_annual`, `free_active_15d`), escrito por el webhook/admin.
+  /// Identificador de plan de suscripción activo (ej. `trial`, `inutix_monthly`,
+  /// `inutix_annual`, `free_active_15d`), escrito por el webhook/servidor.
   final String planId;
+
+  /// Estado de suscripción en `users/{uid}` (ej. `trialing`, `active`, `expired`).
+  final String subscriptionStatus;
+
+  /// Indica si la cuenta ya utilizó su prueba gratis de 3 días.
+  final bool trialUsed;
+
+  /// `true` estrictamente cuando la cuenta está en prueba gratis vigente
+  /// (`subscriptionStatus == 'trialing'` o `planId == 'trial'`).
+  /// Cuentas existentes en `free_active_15d` (o sin trial) devuelven `false`.
+  bool get isTrialing {
+    if (isAdmin || isPermanent) return false;
+    final sub = subscriptionStatus.trim().toLowerCase();
+    final pid = planId.trim().toLowerCase();
+    if (sub != 'trialing' && pid != 'trial') return false;
+    if (status != 'active' || !isActive || isExpired) return false;
+    return true;
+  }
+
+  /// Días restantes de la prueba gratis (redondeo hacia arriba, mínimo 1 mientras siga vigente).
+  int get trialDaysRemaining {
+    if (accountExpiresAt == null) return 0;
+    final diff = accountExpiresAt!.difference(DateTime.now());
+    if (diff.isNegative) return 0;
+    final days = (diff.inSeconds / 86400).ceil();
+    return days < 1 ? 1 : days;
+  }
+
+  /// Fecha corta `DD/MM` del vencimiento de la prueba gratis.
+  String get trialExpiryShortLabel {
+    final dt = accountExpiresAt?.toLocal();
+    if (dt == null) return '';
+    final dd = dt.day.toString().padLeft(2, '0');
+    final mm = dt.month.toString().padLeft(2, '0');
+    return '$dd/$mm';
+  }
 
   /// Administrador solo por rol (Firebase Auth/Firestore). Ya no se decide
   /// por UID ni por correo hardcodeados: conocer el correo no es un secreto.
@@ -135,6 +173,8 @@ class InutilUser {
         'phoneSwitchCount': phoneSwitchCount,
         'phoneSwitchMonth': phoneSwitchMonth,
         'planId': planId,
+        'subscriptionStatus': subscriptionStatus,
+        'trialUsed': trialUsed,
       };
 
   factory InutilUser.fromJson(Map<String, dynamic> json) {
@@ -163,6 +203,8 @@ class InutilUser {
       phoneSwitchCount: (json['phoneSwitchCount'] as num?)?.toInt() ?? 0,
       phoneSwitchMonth: json['phoneSwitchMonth'] as String? ?? '',
       planId: json['planId'] as String? ?? '',
+      subscriptionStatus: json['subscriptionStatus'] as String? ?? '',
+      trialUsed: json['trialUsed'] as bool? ?? false,
     );
   }
 
@@ -184,6 +226,8 @@ class InutilUser {
     int? phoneSwitchCount,
     String? phoneSwitchMonth,
     String? planId,
+    String? subscriptionStatus,
+    bool? trialUsed,
   }) {
     return InutilUser(
       uid: uid,
@@ -207,6 +251,8 @@ class InutilUser {
       phoneSwitchCount: phoneSwitchCount ?? this.phoneSwitchCount,
       phoneSwitchMonth: phoneSwitchMonth ?? this.phoneSwitchMonth,
       planId: planId ?? this.planId,
+      subscriptionStatus: subscriptionStatus ?? this.subscriptionStatus,
+      trialUsed: trialUsed ?? this.trialUsed,
     );
   }
 }
@@ -1087,8 +1133,17 @@ class InutilAuthService extends ChangeNotifier {
       status: status,
       isActive: isActive,
       accountExpiresAt: expiresAt,
-      accountDurationDays:
-          isAdminAccount ? 9999 : (status == 'active' ? 30 : 0),
+      accountDurationDays: (data['accountDurationDays'] as num?)?.toInt() ??
+          (isAdminAccount ? 9999 : (status == 'active' ? 30 : 0)),
+      planId: (data['planId'] as String?) ??
+          (data['fields']?['planId'] as String?) ??
+          '',
+      subscriptionStatus: (data['subscriptionStatus'] as String?) ??
+          (data['fields']?['subscriptionStatus'] as String?) ??
+          '',
+      trialUsed: (data['trialUsed'] as bool?) ??
+          (data['fields']?['trialUsed'] as bool?) ??
+          false,
       createdAt: DateTime.now(),
       lastLoginAt: DateTime.now(),
     );
@@ -1463,6 +1518,8 @@ class InutilAuthService extends ChangeNotifier {
           remote['currentTvDeviceId'] as String? ?? user.currentTvDeviceId,
       currentSmartTvDeviceId: remote['currentSmartTvDeviceId'] as String? ??
           user.currentSmartTvDeviceId,
+      accountDurationDays: (remote['accountDurationDays'] as num?)?.toInt() ??
+          user.accountDurationDays,
       phoneSwitchCount: (remote['phoneSwitchCount'] as num?)?.toInt() ??
           user.phoneSwitchCount,
       phoneSwitchMonth:
@@ -1470,6 +1527,9 @@ class InutilAuthService extends ChangeNotifier {
       planId: (remote['planId'] as String?) ??
           (remote['subscriptionPlanId'] as String?) ??
           user.planId,
+      subscriptionStatus:
+          (remote['subscriptionStatus'] as String?) ?? user.subscriptionStatus,
+      trialUsed: (remote['trialUsed'] as bool?) ?? user.trialUsed,
     );
     _lastValidatedAt = DateTime.now();
 

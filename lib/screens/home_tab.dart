@@ -36,6 +36,7 @@ import '../widgets/continue_watching_rail.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/hero_carousel.dart';
 import '../widgets/new_year_countdown_banner.dart';
+import '../widgets/subscription_sheet.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/vod_detail_modal.dart';
 import 'arcade_screen.dart';
@@ -588,6 +589,9 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                   const SizedBox(height: 12),
                   const NewYearCountdownBanner(
+                    horizontalPadding: appPagePaddingHorizontal,
+                  ),
+                  const TrialStatusBanner(
                     horizontalPadding: appPagePaddingHorizontal,
                   ),
 
