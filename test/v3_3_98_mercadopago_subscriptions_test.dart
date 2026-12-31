@@ -14,17 +14,14 @@ import 'package:tubotv/theme/app_theme.dart';
 import 'package:tubotv/widgets/inutil_auth_gate.dart';
 import 'package:tubotv/widgets/subscription_sheet.dart';
 
-const String _kLivePlansPayload = '''
+const String _kUnifiedPlansPayload = '''
 {
   "ok": true,
   "plans": [
-    {"id": "free_active_15d", "name": "Acceso Gratis (regla de 15 días)", "apps": ["music", "tv"], "price": 0, "currency": "MXN", "cycleDays": 15, "deviceLimit": 2, "lifetime": false},
-    {"id": "music_pro_monthly", "name": "Inutix Music Pro (mensual)", "apps": ["music"], "price": 99, "currency": "MXN", "cycleDays": 30, "deviceLimit": 2, "lifetime": false},
-    {"id": "music_pro_annual", "name": "Inutix Music Pro (anual)", "apps": ["music"], "price": 899, "currency": "MXN", "cycleDays": 365, "deviceLimit": 2, "lifetime": false},
-    {"id": "tv_pro_monthly", "name": "Inutix TV Pro (mensual)", "apps": ["tv"], "price": 99, "currency": "MXN", "cycleDays": 30, "deviceLimit": 2, "lifetime": false},
-    {"id": "tv_pro_annual", "name": "Inutix TV Pro (anual)", "apps": ["tv"], "price": 899, "currency": "MXN", "cycleDays": 365, "deviceLimit": 2, "lifetime": false},
-    {"id": "inutix_combo_monthly", "name": "Combo Familia Inutix (mensual)", "apps": ["music", "tv"], "price": 149, "currency": "MXN", "cycleDays": 30, "deviceLimit": 3, "lifetime": false},
-    {"id": "inutix_combo_annual", "name": "Combo Familia Inutix (anual)", "apps": ["music", "tv"], "price": 1299, "currency": "MXN", "cycleDays": 365, "deviceLimit": 3, "lifetime": false}
+    {"id": "free_active_15d", "name": "Acceso Gratis (15 días · Music + TV)", "apps": ["music", "tv"], "price": 0, "currency": "MXN", "cycleDays": 15, "deviceLimit": 2, "lifetime": false},
+    {"id": "inutix_weekly", "name": "Inutix Music + TV (Semanal)", "apps": ["music", "tv"], "price": 30, "currency": "MXN", "cycleDays": 7, "deviceLimit": 3, "lifetime": false},
+    {"id": "inutix_monthly", "name": "Inutix Music + TV (Mensual)", "apps": ["music", "tv"], "price": 100, "currency": "MXN", "cycleDays": 30, "deviceLimit": 3, "lifetime": false},
+    {"id": "inutix_annual", "name": "Inutix Music + TV (Anual)", "apps": ["music", "tv"], "price": 999, "currency": "MXN", "cycleDays": 365, "deviceLimit": 3, "lifetime": false}
   ],
   "providers": ["mercadopago"]
 }
@@ -48,8 +45,8 @@ void main() {
     TvModeService.instance.setForTest(detectedTv: false);
   });
 
-  group('SubscriptionsService — Mercado Pago Live (/v1/subscriptions/*)', () {
-    test('parsea los 7 planes MXN, proveedores y bloquea free_active_15d para checkout', () async {
+  group('SubscriptionsService — Suscripción única Music + TV (/v1/subscriptions/*)', () {
+    test('parsea los 4 planes MXN unificados y bloquea free_active_15d para checkout', () async {
       int getCalls = 0;
       int postCalls = 0;
       final client = MockClient((request) async {
@@ -58,7 +55,7 @@ void main() {
                 'https://api.inutix.com/v1/subscriptions/plans') {
           getCalls++;
           return http.Response(
-            _kLivePlansPayload,
+            _kUnifiedPlansPayload,
             200,
             headers: const {'content-type': 'application/json; charset=utf-8'},
           );
@@ -76,21 +73,31 @@ void main() {
 
       final catalog = await service.fetchCatalog();
       expect(getCalls, 1);
-      expect(catalog.plans.length, 7);
+      expect(catalog.plans.length, 4);
       expect(catalog.providers, const ['mercadopago']);
       expect(catalog.defaultProvider, 'mercadopago');
+      for (final plan in catalog.plans) {
+        expect(plan.isCombo, isTrue);
+      }
 
       final free = catalog.plans.firstWhere((p) => p.id == 'free_active_15d');
       expect(free.isFree, isTrue);
       expect(free.isCheckoutEligible, isFalse);
       expect(free.formattedPrice(), 'Gratis');
 
-      final comboAnnual =
-          catalog.plans.firstWhere((p) => p.id == 'inutix_combo_annual');
-      expect(comboAnnual.isCheckoutEligible, isTrue);
-      expect(comboAnnual.formattedPrice(), r'$1,299 MXN');
-      expect(comboAnnual.isCombo, isTrue);
-      expect(comboAnnual.deviceLimit, 3);
+      final weekly = catalog.plans.firstWhere((p) => p.id == 'inutix_weekly');
+      expect(weekly.formattedPrice(), r'$30 MXN');
+      expect(weekly.cycleDays, 7);
+
+      final monthly = catalog.plans.firstWhere((p) => p.id == 'inutix_monthly');
+      expect(monthly.formattedPrice(), r'$100 MXN');
+      expect(monthly.cycleDays, 30);
+
+      final annual = catalog.plans.firstWhere((p) => p.id == 'inutix_annual');
+      expect(annual.isCheckoutEligible, isTrue);
+      expect(annual.formattedPrice(), r'$999 MXN');
+      expect(annual.cycleDays, 365);
+      expect(annual.deviceLimit, 3);
 
       // Guardrail: jamás enviar free_active_15d al servidor
       final blocked = await service.createCheckout(plan: free);
@@ -99,11 +106,11 @@ void main() {
 
       // Segunda llamada usa caché de 5 min sin golpear red
       final cached = await service.fetchCatalog();
-      expect(cached.plans.length, 7);
+      expect(cached.plans.length, 4);
       expect(getCalls, 1);
     });
 
-    test('POST /v1/subscriptions/checkout envía Bearer token, recibe 201 init_point y abre navegador externo', () async {
+    test('POST /v1/subscriptions/checkout envía Bearer token + inutix_monthly, recibe 201 init_point y abre navegador externo', () async {
       String? sentAuth;
       Map<String, dynamic>? sentBody;
       Uri? launchedUri;
@@ -121,7 +128,7 @@ void main() {
                   'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_abc123',
               'preapprovalId': 'pre_abc123',
               'provider': 'mercadopago',
-              'planId': 'tv_pro_monthly',
+              'planId': 'inutix_monthly',
               'uid': 'uid_buyer_1',
             }),
             201,
@@ -140,20 +147,20 @@ void main() {
         },
       );
 
-      const tvPlan = SubscriptionPlan(
-        id: 'tv_pro_monthly',
-        name: 'Inutix TV Pro (mensual)',
-        apps: ['tv'],
-        price: 99,
+      const monthlyPlan = SubscriptionPlan(
+        id: 'inutix_monthly',
+        name: 'Inutix Music + TV (Mensual)',
+        apps: ['music', 'tv'],
+        price: 100,
         currency: 'MXN',
         cycleDays: 30,
-        deviceLimit: 2,
+        deviceLimit: 3,
       );
 
-      final res = await service.createCheckout(plan: tvPlan);
+      final res = await service.createCheckout(plan: monthlyPlan);
       expect(sentAuth, 'Bearer jwt_pending_user_token');
       expect(sentBody, <String, dynamic>{
-        'planId': 'tv_pro_monthly',
+        'planId': 'inutix_monthly',
         'provider': 'mercadopago',
       });
       expect(res.ok, isTrue);
@@ -171,7 +178,7 @@ void main() {
   });
 
   group('SubscriptionSheet & InutilLicenseBlockedScreen — UI móvil y Smart TV', () {
-    testWidgets('SubscriptionSheet muestra planes TV/Combo, deja free_active_15d informativo, abre init_point y reconsulta en onResume', (tester) async {
+    testWidgets('SubscriptionSheet muestra los 3 planes de pago + free informativo, abre init_point y reconsulta en onResume', (tester) async {
       Uri? launchedUri;
       int profileRefreshes = 0;
       int subPaidChecks = 0;
@@ -180,7 +187,7 @@ void main() {
       final client = MockClient((request) async {
         if (request.method == 'GET') {
           return http.Response(
-            _kLivePlansPayload,
+            _kUnifiedPlansPayload,
             200,
             headers: const {'content-type': 'application/json; charset=utf-8'},
           );
@@ -190,10 +197,10 @@ void main() {
             jsonEncode({
               'ok': true,
               'init_point':
-                  'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_tv_99',
-              'preapprovalId': 'pre_tv_99',
+                  'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_100',
+              'preapprovalId': 'pre_100',
               'provider': 'mercadopago',
-              'planId': 'tv_pro_monthly',
+              'planId': 'inutix_monthly',
               'uid': 'uid_buyer_2',
             }),
             201,
@@ -240,33 +247,34 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Planes visibles para TV + Combo + free informativo (sin botón de compra)
+      // Los 3 planes unificados + badge de ahorro + free informativo sin botón compra
       expect(
-        find.byKey(const ValueKey('subscription-plan-inutix_combo_monthly')),
+        find.byKey(const ValueKey('subscription-plan-inutix_monthly')),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('subscription-plan-tv_pro_monthly')),
+        find.byKey(const ValueKey('subscription-plan-inutix_annual')),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('subscription-buy-tv_pro_monthly')),
+        find.byKey(const ValueKey('subscription-plan-inutix_weekly')),
         findsOneWidget,
       );
+      expect(find.text(r'Ahorras $201'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('subscription-buy-free_active_15d')),
         findsNothing,
       );
 
-      // Tocar Suscribirme en tv_pro_monthly -> crea checkout y lanza navegador externo
+      // Tocar Suscribirme en inutix_monthly -> crea checkout y lanza navegador externo
       await tester.tap(
-        find.byKey(const ValueKey('subscription-buy-tv_pro_monthly')),
+        find.byKey(const ValueKey('subscription-buy-inutix_monthly')),
       );
       await tester.pumpAndSettle();
 
       expect(
         launchedUri.toString(),
-        'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_tv_99',
+        'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_100',
       );
       expect(
         find.byKey(const ValueKey('subscription-check-status-btn')),
@@ -294,7 +302,7 @@ void main() {
       final client = MockClient((request) async {
         if (request.method == 'GET') {
           return http.Response(
-            _kLivePlansPayload,
+            _kUnifiedPlansPayload,
             200,
             headers: const {'content-type': 'application/json; charset=utf-8'},
           );
@@ -306,7 +314,7 @@ void main() {
                 'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=pre_tv_qr',
             'preapprovalId': 'pre_tv_qr',
             'provider': 'mercadopago',
-            'planId': 'inutix_combo_monthly',
+            'planId': 'inutix_annual',
             'uid': 'uid_tv_1',
           }),
           201,
@@ -335,7 +343,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(
-        find.byKey(const ValueKey('subscription-buy-inutix_combo_monthly')),
+        find.byKey(const ValueKey('subscription-buy-inutix_annual')),
       );
       await tester.pumpAndSettle();
 
@@ -354,7 +362,6 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      // Cuenta pending -> botón "Activar con Mercado Pago"
       await tester.pumpWidget(
         _wrapDark(
           const InutilLicenseBlockedScreen(
@@ -374,7 +381,6 @@ void main() {
       );
       expect(find.text('Activar con Mercado Pago'), findsOneWidget);
 
-      // Cuenta expirada -> botón "Renovar con Mercado Pago"
       await tester.pumpWidget(
         _wrapDark(
           InutilLicenseBlockedScreen(
@@ -395,7 +401,6 @@ void main() {
       );
       expect(find.text('Renovar con Mercado Pago'), findsOneWidget);
 
-      // Cuenta suspendida -> sin botón de compra
       await tester.pumpWidget(
         _wrapDark(
           const InutilLicenseBlockedScreen(

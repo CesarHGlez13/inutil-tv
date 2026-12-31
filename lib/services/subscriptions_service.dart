@@ -47,9 +47,9 @@ class SubscriptionsService extends ChangeNotifier {
   static const String plansPath = '/v1/subscriptions/plans';
   static const String checkoutPath = '/v1/subscriptions/checkout';
 
-  static const String _cacheJsonKey = 'inutix.tv.subscriptions.catalog.v1.json';
+  static const String _cacheJsonKey = 'inutix.tv.subscriptions.catalog.v2.json';
   static const String _cacheTimestampKey =
-      'inutix.tv.subscriptions.catalog.v1.fetchedAtMs';
+      'inutix.tv.subscriptions.catalog.v2.fetchedAtMs';
 
   static const Duration cacheTtl = Duration(minutes: 5);
   static const Duration plansTimeout = Duration(seconds: 6);

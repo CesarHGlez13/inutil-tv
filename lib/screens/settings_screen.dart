@@ -900,7 +900,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       ),
                                     ),
                                     Text(
-                                      'TV Pro y Combo Familia · Mercado Pago',
+                                      'Inutix Music + TV · Desde \$30 MXN · Mercado Pago',
                                       style: TextStyle(
                                         color: subColor,
                                         fontSize: 11.2,

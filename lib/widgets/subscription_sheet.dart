@@ -232,14 +232,15 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
       }
     }
 
-    // Prioriza planes de Inutix TV y Combo Familia (mensual/anual).
+    // Prioriza los planes unificados Inutix Music + TV: Mensual, Anual (ahorro $201), Semanal.
     tvAndCombo.sort((a, b) {
       int weight(SubscriptionPlan p) {
-        if (p.id == 'inutix_combo_monthly') return 0;
-        if (p.id == 'tv_pro_monthly') return 1;
-        if (p.id == 'inutix_combo_annual') return 2;
-        if (p.id == 'tv_pro_annual') return 3;
-        return 4;
+        if (p.id == 'inutix_monthly') return 0;
+        if (p.id == 'inutix_annual') return 1;
+        if (p.id == 'inutix_weekly') return 2;
+        if (p.id == 'inutix_combo_monthly') return 3;
+        if (p.id == 'inutix_combo_annual') return 4;
+        return 5;
       }
 
       return weight(a).compareTo(weight(b));
@@ -322,7 +323,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                             ),
                           ),
                           Text(
-                            'Pago seguro en Mercado Pago · Activación automática',
+                            'Una suscripción para Inutix Music + TV · Mercado Pago',
                             style: TextStyle(
                               color: sub,
                               fontSize: 11.5,
@@ -464,8 +465,8 @@ class _SubscriptionSheetState extends State<SubscriptionSheet>
                                       Padding(
                                         padding: const EdgeInsets.only(top: 2),
                                         child: Text(
-                                          'Precios en MXN procesados por Mercado Pago. '
-                                          'Al autorizar el pago, tu cuenta se activa automáticamente al regresar.',
+                                          'Suscripción única para Inutix Music e Inutix TV en MXN vía Mercado Pago. '
+                                          'Al autorizar el pago, ambas apps se activan automáticamente al regresar.',
                                           textAlign: TextAlign.center,
                                           style: TextStyle(
                                             color: sub,
@@ -891,17 +892,33 @@ class _PlanCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final highlighted = plan.isCombo && plan.isCheckoutEligible;
+    final highlighted =
+        (plan.id == 'inutix_annual' || plan.id == 'inutix_monthly') &&
+            plan.isCheckoutEligible;
+    final String? promoBadge = switch (plan.id) {
+      'inutix_annual' => 'Ahorras \$201',
+      'inutix_monthly' => 'Popular',
+      _ => (plan.isCombo && plan.isCheckoutEligible) ? 'Music + TV' : null,
+    };
     final meta = <String>[
       if (plan.cycleDays > 0)
         plan.cycleDays >= 360
             ? '${plan.cycleDays} días (Anual)'
-            : '${plan.cycleDays} días',
+            : plan.cycleDays == 7
+                ? '7 días (Semanal)'
+                : plan.cycleDays == 30
+                    ? '30 días (Mensual)'
+                    : '${plan.cycleDays} días',
       if (plan.deviceLimit > 0)
         plan.deviceLimit == 1
             ? '1 dispositivo'
             : '${plan.deviceLimit} dispositivos',
-      if (plan.isCombo) 'TV + Music' else if (plan.appliesToTv) 'Solo TV' else 'Solo Music',
+      if (plan.isCombo)
+        'Music + TV'
+      else if (plan.appliesToTv)
+        'Solo TV'
+      else
+        'Solo Music',
     ];
 
     return Container(
@@ -937,20 +954,24 @@ class _PlanCard extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    if (highlighted)
+                    if (promoBadge != null)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 7,
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.16),
+                          color: plan.id == 'inutix_annual'
+                              ? const Color(0xFF10B981).withValues(alpha: 0.18)
+                              : accent.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          'TV + Music',
+                          promoBadge,
                           style: TextStyle(
-                            color: accent,
+                            color: plan.id == 'inutix_annual'
+                                ? const Color(0xFF10B981)
+                                : accent,
                             fontSize: 9.8,
                             fontWeight: FontWeight.w800,
                           ),
