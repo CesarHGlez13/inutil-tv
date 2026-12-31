@@ -4,7 +4,7 @@ class AppInfo {
   const AppInfo._();
 
   static const String appName = 'Inutix TV';
-  static const String appVersion = '3.3.97';
+  static const String appVersion = '3.3.98';
   static const String creatorName = 'César';
   static const String supportEmail = 'cesarmaster133@gmail.com';
 
@@ -21,6 +21,10 @@ class AppInfo {
       'Ecosistema inutix.com · Inutix TV & Inutix Music';
 
   static const List<String> whatsNewHighlights = [
+    'Animaciones de temporada y cuenta regresiva de Año Nuevo en tu zona horaria real: ventana exacta de 24 horas (31 dic 12:00 a 1 ene 12:00 en tu reloj local), fuegos artificiales a medianoche y efectos ligeros acotados para máxima fluidez en móvil y Smart TV',
+    'TV en Vivo en pantalla completa instantánea sin recargar el canal al expandir, con cambio automático de espejo si falla una señal',
+    'Catálogo y búsqueda mucho más rápidos y confiables: prioriza películas, series y anime verificados, oculta títulos caídos al instante y se recupera de forma automática al cambiar entre Wi-Fi y datos móviles',
+    'Mejor contraste en Modo Claro (incluyendo Blanco Puro) y estados claros con botón Reintentar en móvil y control remoto TV',
     'Multijugador Arcade en línea 100% sincronizado en todas las consolas y PlayStation 1 (PS1): elimina desincronizaciones donde cada jugador veía una partida distinta, mejora drásticamente la fluidez y arranque en juegos de PS1, añade recuperación automática ante cortes de red y soporte completo para joystick táctil y mandos Bluetooth/USB en línea',
     'Multijugador Arcade real para 3 y 4 jugadores (En Línea y Wi-Fi Local): ahora el 3.º y 4.º jugador responden al instante y en perfecta sincronía junto con J1 y J2, con soporte automático de Multitap en PlayStation 1 y Super Nintendo (como Crash Team Racing, Crash Bash y Bomberman) y mandos Bluetooth/USB asignados correctamente a cada jugador',
     'Inutix Arcade con nuevo diseño nativo y catálogo profesional: tarjetas con arte real por consola y por saga, filtros combinables (Multijugador, Español, Favoritos y Género), Hub dedicado por sistema, gráficos 2× HD en PlayStation 1 y PSP, y 5 ranuras de guardado con miniatura real de tu partida',

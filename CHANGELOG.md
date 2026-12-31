@@ -1,5 +1,17 @@
 # Changelog — Inutix TV
 
+## 3.3.98 — 2026-12-30
+- **Animaciones de temporada y cuenta regresiva de Año Nuevo en tu zona horaria real:** ventana exacta de 24 horas (31 dic 12:00 a 1 ene 12:00 en tu zona IANA local), saludo «¡Feliz Año Nuevo!» con fuegos artificiales tras la medianoche y montajes ligeros acotados a la cabecera, el tercio superior del reproductor y días exactos de celebración.
+- **TV en Vivo sin recargas al expandir a pantalla completa:** transición instantánea al rotar o ampliar el canal y respaldo automático de espejos en vivo.
+- **Catálogo verificado y búsqueda más rápida:** prioriza películas, series y anime validados, oculta enlaces caídos al instante sin requerir nueva versión y recupera la conexión limpiamente al cambiar entre Wi-Fi y 4G/5G.
+- **Contraste pulido en Modo Claro y mensajes claros con Reintentar:** legibilidad cuidada con Blanco Puro y navegación D-Pad limpia en Smart TV.
+
+## 3.3.97 — 2026-12-27
+- **Registro de dispositivos TV y estabilidad general:** mejora la sincronización de dispositivos vinculados en tu cuenta.
+
+## 3.3.96 — 2026-12-24
+- **Control remoto de secciones por cuenta:** soporte para ajustes de contenido desde configuración de cuenta.
+
 ## 3.3.95 — 2026-12-23
 - **Sincronización definitiva en Multijugador Arcade (todas las consolas):** corrige los desfases donde cada jugador veía estados distintos de la partida (como vidas o posiciones diferentes), con detección y recuperación automática instantánea ante picos o cortes de red.
 - **PlayStation 1 (PS1) fluido en multijugador en línea:** arranque sincronizado desde el primer segundo, cargas mucho más rápidas y estables en datos móviles y Wi-Fi, y compatibilidad total sin tirones ni reinicios inesperados.
