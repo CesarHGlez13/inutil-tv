@@ -1,5 +1,8 @@
 # Changelog — Inutix TV
 
+## 3.3.100 — 2026-12-30
+- **Mejoras generales:** optimizaciones de rendimiento, estabilidad y experiencia de uso.
+
 ## 3.3.99 — 2026-12-30
 - **Mejoras generales:** optimizaciones de rendimiento, estabilidad y experiencia de uso.
 
