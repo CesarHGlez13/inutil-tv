@@ -4,6 +4,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../services/app_remote_config_service.dart';
+
 /// Synthetic [NewYearCitySpec.id] used for the device's resolved IANA zone.
 const String kUserTimeZoneSpecId = 'user_zone';
 
@@ -353,25 +355,50 @@ class NewYearCityCountdown {
   int get minutes => remaining.inMinutes.remainder(60);
   int get seconds => remaining.inSeconds.remainder(60);
 
-  bool get _isInPostMidnightTail {
-    if (remaining > -celebrationTailAfterMidnight &&
-        remaining <= Duration.zero) {
+  bool _isInPostMidnightWindow(Duration tail) {
+    if (tail <= Duration.zero) return false;
+    if (remaining > -tail && remaining <= Duration.zero) {
       return true;
     }
     return localNow.month == DateTime.january &&
         localNow.day == 1 &&
-        localNow.hour < celebrationTailAfterMidnight.inHours;
+        localNow.hour < tail.inHours;
   }
 
-  /// True from Dec 31 12:00 local (`remaining <= 12h`) until Jan 1 12:00 local.
-  bool get isCountdownVisible =>
-      _isInPostMidnightTail ||
-      (remaining > Duration.zero && remaining <= countdownLeadBeforeMidnight);
+  /// Evaluates countdown banner visibility against [cfg] (`countdownLeadHours`
+  /// before local midnight through `countdownTailHours` after midnight).
+  bool isCountdownVisibleFor(SeasonalRemoteConfig cfg) {
+    if (!cfg.enabled) return false;
+    final lead = cfg.countdownLeadDuration;
+    final tail = cfg.countdownTailDuration;
+    return _isInPostMidnightWindow(tail) ||
+        (lead > Duration.zero &&
+            remaining > Duration.zero &&
+            remaining <= lead);
+  }
 
-  /// True from Dec 31 12:00 local (`remaining <= 12h`) until Jan 1 12:00 local.
+  /// Evaluates fireworks activation against [cfg] (`fireworksLeadHours` before
+  /// local midnight through `fireworksTailHours` after midnight).
+  bool isFireworksActiveFor(SeasonalRemoteConfig cfg) {
+    if (!cfg.enabled) return false;
+    final lead = cfg.fireworksLeadDuration;
+    final tail = cfg.fireworksTailDuration;
+    return _isInPostMidnightWindow(tail) ||
+        (lead > Duration.zero &&
+            remaining > Duration.zero &&
+            remaining <= lead);
+  }
+
+  /// True while inside the configured countdown window (default: Dec 31 12:00
+  /// local → Jan 1 12:00 local).
+  bool get isCountdownVisible =>
+      isCountdownVisibleFor(AppRemoteConfigService.instance.seasonal);
+
+  /// True while inside the configured fireworks window (default:
+  /// `fireworksLeadHours = 0`, `fireworksTailHours = 12` → Jan 1 00:00–12:00
+  /// local, editable in real time via `/v1/app/config`).
   bool get isFireworksActive =>
-      _isInPostMidnightTail ||
-      (remaining > Duration.zero && remaining <= celebrationLeadBeforeMidnight);
+      isFireworksActiveFor(AppRemoteConfigService.instance.seasonal);
 
   /// True once local wall-clock time in this city has already entered [year].
   bool hasPassedIntoYear(int year) => localNow.year >= year;

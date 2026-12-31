@@ -533,7 +533,9 @@ extension _VodDetailTvLayout on _VodDetailModalState {
                               ),
                             ),
                             // Botón Terciario TV: Sala de Cine (Watch Party)
-                            TvFocusable(
+                            if (AppRemoteConfigService
+                                .instance.featureFlags.liveRoomsEnabled)
+                              TvFocusable(
                               ensureVisible: false,
                               onTap: () => WatchPartySheet.show(
                                 context,

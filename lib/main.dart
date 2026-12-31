@@ -19,6 +19,7 @@ import 'screens/settings_screen.dart';
 import 'screens/tv_screen.dart';
 import 'services/adult_content_filter.dart';
 import 'services/app_integrity_service.dart';
+import 'services/app_remote_config_service.dart';
 import 'services/app_settings_service.dart';
 import 'services/artwork_cache_service.dart';
 import 'services/cloud_profile_avatar_service.dart';
@@ -98,6 +99,7 @@ Future<void> main() async {
       ),
     );
     unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
+    unawaited(AppRemoteConfigService.instance.loadAndRefresh());
     unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
     unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
     // BD de anime adulto (JKAnime hentai/ecchi/yaoi/yuri): carga el caché en
@@ -159,7 +161,9 @@ class _InutilTvAppState extends State<InutilTvApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
+    if (state == AppLifecycleState.resumed) {
+      unawaited(AppRemoteConfigService.instance.refresh());
+    } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       PaintingBinding.instance.imageCache.clearLiveImages();
       ArtworkCacheService.instance.trimMemory(
@@ -1117,12 +1121,19 @@ class _MainScaffoldState extends State<MainScaffold> {
                     },
                   ),
 
-                // Salas de Cine (Watch Party — solo si está permitido en el perfil)
+                // Salas de Cine (Watch Party — solo si está permitido en el perfil y flag remoto)
                 if (ProfileService.instance
                     .isSectionAllowed(AppSection.watchParty))
                   ListenableBuilder(
-                    listenable: WatchPartyService.instance,
+                    listenable: Listenable.merge([
+                      WatchPartyService.instance,
+                      AppRemoteConfigService.instance,
+                    ]),
                     builder: (context, _) {
+                      if (!AppRemoteConfigService
+                          .instance.featureFlags.liveRoomsEnabled) {
+                        return const SizedBox.shrink();
+                      }
                       final party = WatchPartyService.instance;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 4),
@@ -1446,43 +1457,52 @@ class _MainScaffoldState extends State<MainScaffold> {
               ],
               if (ProfileService.instance
                   .isSectionAllowed(AppSection.watchParty)) ...[
-                const SizedBox(width: 5),
                 ListenableBuilder(
-                  listenable: WatchPartyService.instance,
+                  listenable: Listenable.merge([
+                    WatchPartyService.instance,
+                    AppRemoteConfigService.instance,
+                  ]),
                   builder: (context, _) {
+                    if (!AppRemoteConfigService
+                        .instance.featureFlags.liveRoomsEnabled) {
+                      return const SizedBox.shrink();
+                    }
                     final party = WatchPartyService.instance;
                     final active = party.isInRoom;
-                    return Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        _headerActionButton(
-                          context,
-                          tooltip: active
-                              ? 'Sala ${party.room!.code} (${party.memberCount})'
-                              : 'Salas de Cine',
-                          onTap: () => WatchPartySheet.show(context),
-                          child: Icon(
-                            Icons.groups_rounded,
-                            size: 19,
-                            color: active
-                                ? AppColors.accentFor(context)
-                                : headingColor,
-                          ),
-                        ),
-                        if (active)
-                          Positioned(
-                            top: -1,
-                            right: -1,
-                            child: Container(
-                              width: 8,
-                              height: 8,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFF18C75A),
-                                shape: BoxShape.circle,
-                              ),
+                    return Padding(
+                      padding: const EdgeInsets.only(left: 5),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          _headerActionButton(
+                            context,
+                            tooltip: active
+                                ? 'Sala ${party.room!.code} (${party.memberCount})'
+                                : 'Salas de Cine',
+                            onTap: () => WatchPartySheet.show(context),
+                            child: Icon(
+                              Icons.groups_rounded,
+                              size: 19,
+                              color: active
+                                  ? AppColors.accentFor(context)
+                                  : headingColor,
                             ),
                           ),
-                      ],
+                          if (active)
+                            Positioned(
+                              top: -1,
+                              right: -1,
+                              child: Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF18C75A),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     );
                   },
                 ),

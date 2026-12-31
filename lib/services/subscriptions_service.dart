@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/subscription_plan.dart';
+import 'app_remote_config_service.dart';
 import 'firebase_auth_service.dart';
 import 'firebase_firestore_service.dart';
 
@@ -29,6 +30,7 @@ class SubscriptionsService extends ChangeNotifier {
     Future<bool> Function(Uri uri)? externalUrlLauncher,
     Future<bool?> Function(Uri uri)? androidChromeCustomTabLauncher,
     Future<bool> Function(Uri uri, LaunchMode mode)? urlModeLauncher,
+    AndroidCheckoutBrowserMode Function()? androidBrowserModeProvider,
     Future<void> Function()? profileRefresher,
     Future<bool> Function(String uid)? subscriptionPaidChecker,
     String Function()? uidProvider,
@@ -44,6 +46,10 @@ class SubscriptionsService extends ChangeNotifier {
                   androidChromeLauncher: androidChromeCustomTabLauncher ??
                       _defaultAndroidChromeCustomTabLauncher,
                   launcher: urlModeLauncher ?? _platformModeLauncher,
+                  androidBrowserMode: androidBrowserModeProvider != null
+                      ? androidBrowserModeProvider()
+                      : AppRemoteConfigService
+                          .instance.checkout.androidBrowserMode,
                 )),
         _profileRefresher = profileRefresher ??
             (() => InutilAuthService.instance.refreshCurrentUserProfile()),
@@ -133,18 +139,35 @@ class SubscriptionsService extends ChangeNotifier {
     Uri uri, {
     Future<bool?> Function(Uri uri)? androidChromeLauncher,
     Future<bool> Function(Uri uri, LaunchMode mode)? launcher,
+    AndroidCheckoutBrowserMode? androidBrowserMode,
   }) async {
-    final nativeChrome =
-        androidChromeLauncher ?? _defaultAndroidChromeCustomTabLauncher;
-    bool? nativeResult;
-    try {
-      nativeResult = await nativeChrome(uri);
-    } catch (_) {
-      nativeResult = false;
-    }
-    if (nativeResult == true) return true;
-
+    final mode = androidBrowserMode ??
+        AppRemoteConfigService.instance.checkout.androidBrowserMode;
     final run = launcher ?? _platformModeLauncher;
+
+    // Modo remoto `external_browser`: abre directo en navegador externo sin Custom Tabs.
+    if (mode == AndroidCheckoutBrowserMode.externalBrowser) {
+      try {
+        return await run(uri, LaunchMode.externalApplication);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // Modo remoto `chrome_custom_tabs` (default): en Android fuerza `com.android.chrome`
+    // vía MethodChannel nativo para evitar navegadores OEM rotos.
+    bool? nativeResult;
+    if (mode == AndroidCheckoutBrowserMode.chromeCustomTabs) {
+      final nativeChrome =
+          androidChromeLauncher ?? _defaultAndroidChromeCustomTabLauncher;
+      try {
+        nativeResult = await nativeChrome(uri);
+      } catch (_) {
+        nativeResult = false;
+      }
+      if (nativeResult == true) return true;
+    }
+
     if (nativeResult == null) {
       try {
         final openedInCustomTab = await run(uri, LaunchMode.inAppBrowserView);

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../constants/app_info.dart';
 import '../models/models.dart';
 import '../services/adult_content_filter.dart';
+import '../services/app_remote_config_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/firebase_auth_service.dart';
@@ -270,6 +271,7 @@ class _HomeTabState extends State<HomeTab> {
         TvTasteProfileService.instance,
         AppSettingsService.instance,
         DeviceTimeZoneResolver.instance,
+        AppRemoteConfigService.instance,
       ]),
       builder: (context, _) {
         final profileSvc = ProfileService.instance;

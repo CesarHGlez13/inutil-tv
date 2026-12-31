@@ -12,6 +12,7 @@ import '../services/artwork_cache_service.dart';
 import '../services/audio_language_priority.dart';
 import '../services/device_control_service.dart';
 import '../services/epg_service.dart';
+import '../services/app_remote_config_service.dart';
 import '../services/error_telemetry_service.dart';
 import '../services/external_subtitle_service.dart';
 import '../services/license_guard.dart';
@@ -1459,8 +1460,17 @@ class _PlayerScreenState extends State<PlayerScreen>
                         listenable: Listenable.merge([
                           AppSettingsService.instance,
                           DeviceTimeZoneResolver.instance,
+                          AppRemoteConfigService.instance,
                         ]),
                         builder: (_, __) {
+                          if (!AppRemoteConfigService
+                                  .instance
+                                  .featureFlags
+                                  .playerSeasonalOverlayEnabled ||
+                              !AppRemoteConfigService
+                                  .instance.seasonal.enabled) {
+                            return const SizedBox.shrink();
+                          }
                           final userZoneSpec = DeviceTimeZoneResolver.instance
                               .currentOrFallback(
                                 countryCode: detectDeviceCountryCode(),

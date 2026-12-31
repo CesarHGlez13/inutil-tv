@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/app_remote_config_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/inutix_seasonal_theme.dart';
@@ -84,13 +85,15 @@ class _NewYearCountdownBannerState extends State<NewYearCountdownBanner> {
   late DateTime _nowUtc;
   String _selectedCityId = kDefaultNewYearShowcaseCityId;
   bool _hasManualSelectionInSession = false;
+  bool _hasRestoredSavedCity = false;
   bool _fxActive = false;
 
   @override
   void initState() {
     super.initState();
     _nowUtc = (widget.nowOverride ?? DateTime.now()).toUtc();
-    _selectedCityId = kDefaultNewYearShowcaseCityId;
+    _selectedCityId =
+        AppRemoteConfigService.instance.seasonal.defaultShowcaseCity;
     unawaited(_restoreSelectedCity());
     _configureClockTimer();
   }
@@ -113,6 +116,7 @@ class _NewYearCountdownBannerState extends State<NewYearCountdownBanner> {
           : saved;
       if (nextCityId == _selectedCityId) return;
       setState(() {
+        _hasRestoredSavedCity = true;
         _selectedCityId = nextCityId;
       });
     } catch (_) {
@@ -261,8 +265,14 @@ class _NewYearCountdownBannerState extends State<NewYearCountdownBanner> {
       listenable: Listenable.merge([
         AppSettingsService.instance,
         DeviceTimeZoneResolver.instance,
+        AppRemoteConfigService.instance,
       ]),
       builder: (context, _) {
+        final remoteSeasonal = AppRemoteConfigService.instance.seasonal;
+        if (!remoteSeasonal.enabled) {
+          _setFxDesired(false);
+          return const SizedBox.shrink();
+        }
         final rawMode = AppSettingsService.instance.seasonalEffectMode;
         final effectiveMode = kShowSeasonalQaPreviewStudio
             ? rawMode
@@ -324,10 +334,14 @@ class _NewYearCountdownBannerState extends State<NewYearCountdownBanner> {
           DeviceTimeZoneSource.utcFallback => 'UTC',
         };
 
-        // Showcase city: defaults to Ciudad de México (`mexico_city`),
+        // Showcase city: defaults to remote `defaultShowcaseCity` (CDMX),
         // auto-advancing to `board.featuredCity` once that city crosses midnight.
+        final effectiveSelectedCityId =
+            (_hasManualSelectionInSession || _hasRestoredSavedCity)
+                ? _selectedCityId
+                : remoteSeasonal.defaultShowcaseCity;
         NewYearCityCountdown displayed = board.featuredCity;
-        final candidate = board.byId(_selectedCityId);
+        final candidate = board.byId(effectiveSelectedCityId);
         if (candidate != null &&
             candidate.spec.id != kUserTimeZoneSpecId &&
             !candidate.hasPassedIntoYear(board.referenceNewYear)) {

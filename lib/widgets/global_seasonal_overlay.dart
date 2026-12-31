@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/app_remote_config_service.dart';
 import '../services/app_settings_service.dart';
 import '../theme/inutix_seasonal_theme.dart';
 import '../theme/new_year_countdown.dart';
@@ -128,8 +129,12 @@ class _InutixGlobalSeasonalOverlayState
       listenable: Listenable.merge([
         AppSettingsService.instance,
         DeviceTimeZoneResolver.instance,
+        AppRemoteConfigService.instance,
       ]),
       builder: (context, _) {
+        if (!AppRemoteConfigService.instance.seasonal.enabled) {
+          return const SizedBox.shrink();
+        }
         final rawMode = AppSettingsService.instance.seasonalEffectMode;
         final effectiveMode = kShowSeasonalQaPreviewStudio
             ? rawMode

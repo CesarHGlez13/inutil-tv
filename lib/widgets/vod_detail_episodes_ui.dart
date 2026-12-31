@@ -254,16 +254,17 @@ extension _VodDetailEpisodesUi on _VodDetailModalState {
             color: _loadingTrailer ? brandAccent : fg,
             onTap: () => _playTrailerInApp(context, item),
           ),
-          _crunchyrollActionItem(
-            icon: Icons.groups_rounded,
-            label: 'Sala',
-            color: fg,
-            onTap: () => WatchPartySheet.show(
-              context,
-              initialItem: item,
-              initialEpisode: _episodes.isNotEmpty ? _episodes.first : null,
+          if (AppRemoteConfigService.instance.featureFlags.liveRoomsEnabled)
+            _crunchyrollActionItem(
+              icon: Icons.groups_rounded,
+              label: 'Sala',
+              color: fg,
+              onTap: () => WatchPartySheet.show(
+                context,
+                initialItem: item,
+                initialEpisode: _episodes.isNotEmpty ? _episodes.first : null,
+              ),
             ),
-          ),
         ],
       ),
     );

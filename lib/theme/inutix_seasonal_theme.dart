@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../services/app_remote_config_service.dart';
 import '../services/tv_mode_service.dart';
 import '../widgets/frame_rate_ticker_provider.dart';
 import 'new_year_countdown.dart';
@@ -444,10 +445,14 @@ bool isSeasonalCelebrationDay(
   DateTime? now,
   NewYearCitySpec? userZoneSpec,
   String? countryCode,
+  SeasonalRemoteConfig? remoteConfig,
 }) {
-  if (theme == ActiveSeasonalTheme.none ||
+  final cfg = remoteConfig ?? AppRemoteConfigService.instance.seasonal;
+  if (!cfg.enabled ||
+      theme == ActiveSeasonalTheme.none ||
       theme == ActiveSeasonalTheme.christmasLight ||
-      theme == ActiveSeasonalTheme.winter) {
+      theme == ActiveSeasonalTheme.winter ||
+      cfg.isThemeDisabledName(theme.name)) {
     return false;
   }
   final reference = now ?? DateTime.now();
@@ -473,10 +478,11 @@ bool isSeasonalCelebrationDay(
     ActiveSeasonalTheme.christmasLight ||
     ActiveSeasonalTheme.winter =>
       false,
-    ActiveSeasonalTheme.christmas =>
-      m == DateTime.december && (d == 24 || d == 25),
-    ActiveSeasonalTheme.newYear =>
-      m == DateTime.january && d == 1 && local.hour < 12,
+    ActiveSeasonalTheme.christmas => cfg.christmasRange.contains(local),
+    ActiveSeasonalTheme.newYear => m == DateTime.january &&
+        d == 1 &&
+        local.hour >= cfg.globalAmbientNewYearStartHour &&
+        local.hour < cfg.globalAmbientNewYearEndHour,
     ActiveSeasonalTheme.threeKings => m == DateTime.january &&
         (d == 5 || d == 6) &&
         _hispanicThreeKingsCountries.contains(cc),
@@ -515,25 +521,75 @@ bool isSeasonalCelebrationDay(
   };
 }
 
-/// Returns `true` when [now] falls inside the user's own New Year
-/// noon-to-noon window: Dec 31 12:00 → Jan 1 12:00 in [userZoneSpec].
-///
-/// When [userZoneSpec] is `null`, falls back strictly to Dec 31 12:00 →
-/// Jan 1 12:00 on [now]'s calendar clock (never triggered by showcase cities).
+ActiveSeasonalTheme? _parseRemoteSeasonalTheme(String raw) {
+  final target = SeasonalRemoteConfig.normalizeThemeKey(raw);
+  if (target.isEmpty) return null;
+  for (final theme in ActiveSeasonalTheme.values) {
+    if (SeasonalRemoteConfig.normalizeThemeKey(theme.name) == target) {
+      return theme;
+    }
+  }
+  return switch (target) {
+    'halloween' => ActiveSeasonalTheme.halloweenMist,
+    'diademuertos' || 'halloweenmuertos' =>
+      ActiveSeasonalTheme.halloweenDiaMuertos,
+    _ => null,
+  };
+}
+
+/// Returns `true` when [now] falls inside the user's configured New Year
+/// countdown window (default: Dec 31 12:00 → Jan 1 12:00 in [userZoneSpec]).
 bool isNewYearWindowForUserZone({
   required DateTime now,
   NewYearCitySpec? userZoneSpec,
+  SeasonalRemoteConfig? remoteConfig,
 }) {
+  final cfg = remoteConfig ?? AppRemoteConfigService.instance.seasonal;
+  if (!cfg.enabled) return false;
   if (userZoneSpec == null) {
-    return (now.month == DateTime.december &&
-            now.day == 31 &&
-            now.hour >= 12) ||
-        (now.month == DateTime.january && now.day == 1 && now.hour < 12);
+    final startDec31Hour = (24 - cfg.countdownLeadHours).clamp(0, 24);
+    final inLead = cfg.countdownLeadHours > 0 &&
+        now.month == DateTime.december &&
+        now.day == 31 &&
+        now.hour >= startDec31Hour;
+    final inTail = cfg.countdownTailHours > 0 &&
+        now.month == DateTime.january &&
+        now.day == 1 &&
+        now.hour < cfg.countdownTailHours;
+    return inLead || inTail;
   }
   return resolveCityCountdown(
     spec: userZoneSpec,
     nowUtc: now.toUtc(),
-  ).isCountdownVisible;
+  ).isCountdownVisibleFor(cfg);
+}
+
+/// Returns `true` when [now] falls inside the user's configured New Year
+/// fireworks window (`fireworksLeadHours` before midnight → `fireworksTailHours`
+/// after midnight; default `0h` lead / `12h` tail → Jan 1 00:00–12:00 local).
+bool isNewYearFireworksWindowForUserZone({
+  required DateTime now,
+  NewYearCitySpec? userZoneSpec,
+  SeasonalRemoteConfig? remoteConfig,
+}) {
+  final cfg = remoteConfig ?? AppRemoteConfigService.instance.seasonal;
+  if (!cfg.enabled) return false;
+  if (userZoneSpec == null) {
+    final startDec31Hour = (24 - cfg.fireworksLeadHours).clamp(0, 24);
+    final inLead = cfg.fireworksLeadHours > 0 &&
+        now.month == DateTime.december &&
+        now.day == 31 &&
+        now.hour >= startDec31Hour;
+    final inTail = cfg.fireworksTailHours > 0 &&
+        now.month == DateTime.january &&
+        now.day == 1 &&
+        now.hour < cfg.fireworksTailHours;
+    return inLead || inTail;
+  }
+  return resolveCityCountdown(
+    spec: userZoneSpec,
+    nowUtc: now.toUtc(),
+  ).isFireworksActiveFor(cfg);
 }
 
 /// Returns `true` when local wall-clock time in [userZoneSpec] is between
@@ -563,44 +619,54 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
   String? languageCode,
   String? userTimeZoneId,
   NewYearCitySpec? userZoneSpec,
+  SeasonalRemoteConfig? remoteConfig,
 }) {
+  final cfg = remoteConfig ?? AppRemoteConfigService.instance.seasonal;
+  if (!cfg.enabled) return ActiveSeasonalTheme.none;
+
+  ActiveSeasonalTheme allow(ActiveSeasonalTheme theme) {
+    if (theme == ActiveSeasonalTheme.none) return ActiveSeasonalTheme.none;
+    if (cfg.isThemeDisabledName(theme.name)) return ActiveSeasonalTheme.none;
+    return theme;
+  }
+
   switch (mode) {
     case SeasonalEffectMode.off:
       return ActiveSeasonalTheme.none;
     case SeasonalEffectMode.christmas:
-      return ActiveSeasonalTheme.christmas;
+      return allow(ActiveSeasonalTheme.christmas);
     case SeasonalEffectMode.newYear:
-      return ActiveSeasonalTheme.newYear;
+      return allow(ActiveSeasonalTheme.newYear);
     case SeasonalEffectMode.threeKings:
-      return ActiveSeasonalTheme.threeKings;
+      return allow(ActiveSeasonalTheme.threeKings);
     case SeasonalEffectMode.carnival:
-      return ActiveSeasonalTheme.carnival;
+      return allow(ActiveSeasonalTheme.carnival);
     case SeasonalEffectMode.valentine:
-      return ActiveSeasonalTheme.valentine;
+      return allow(ActiveSeasonalTheme.valentine);
     case SeasonalEffectMode.stPatricks:
-      return ActiveSeasonalTheme.stPatricks;
+      return allow(ActiveSeasonalTheme.stPatricks);
     case SeasonalEffectMode.spring:
-      return ActiveSeasonalTheme.spring;
+      return allow(ActiveSeasonalTheme.spring);
     case SeasonalEffectMode.mothersDay:
-      return ActiveSeasonalTheme.mothersDay;
+      return allow(ActiveSeasonalTheme.mothersDay);
     case SeasonalEffectMode.patriotic:
-      return ActiveSeasonalTheme.patriotic;
+      return allow(ActiveSeasonalTheme.patriotic);
     case SeasonalEffectMode.halloweenDiaMuertos:
-      return ActiveSeasonalTheme.halloweenDiaMuertos;
+      return allow(ActiveSeasonalTheme.halloweenDiaMuertos);
     case SeasonalEffectMode.halloween:
-      return ActiveSeasonalTheme.halloweenMist;
+      return allow(ActiveSeasonalTheme.halloweenMist);
     case SeasonalEffectMode.autumn:
-      return ActiveSeasonalTheme.autumn;
+      return allow(ActiveSeasonalTheme.autumn);
     case SeasonalEffectMode.velitas:
-      return ActiveSeasonalTheme.velitas;
+      return allow(ActiveSeasonalTheme.velitas);
     case SeasonalEffectMode.usIndependence:
-      return ActiveSeasonalTheme.usIndependence;
+      return allow(ActiveSeasonalTheme.usIndependence);
     case SeasonalEffectMode.usMemorial:
-      return ActiveSeasonalTheme.usMemorial;
+      return allow(ActiveSeasonalTheme.usMemorial);
     case SeasonalEffectMode.juneteenth:
-      return ActiveSeasonalTheme.juneteenth;
+      return allow(ActiveSeasonalTheme.juneteenth);
     case SeasonalEffectMode.easter:
-      return ActiveSeasonalTheme.easter;
+      return allow(ActiveSeasonalTheme.easter);
     case SeasonalEffectMode.auto:
       final date = now ?? DateTime.now();
       final cc = (countryCode ?? detectDeviceCountryCode()).toUpperCase();
@@ -621,57 +687,67 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
       final m = localDate.month;
       final d = localDate.day;
 
-      // 1. New Year window: Dec 31 12:00 → Jan 1 12:00 strictly in user's
-      //    IANA zone (12h countdown + 12h celebration). Never triggered by
-      //    showcase cities (e.g. Sydney will not activate New Year early in MX).
-      if (isNewYearWindowForUserZone(
+      // 0. Custom events configured remotely via `/v1/app/config`.
+      for (final evt in cfg.customEvents) {
+        if (!evt.matches(localDate, cc)) continue;
+        final mapped = _parseRemoteSeasonalTheme(evt.theme);
+        if (mapped != null) {
+          final allowed = allow(mapped);
+          if (allowed != ActiveSeasonalTheme.none) return allowed;
+        }
+      }
+
+      // 1. New Year fireworks window: controlled by `fireworksLeadHours` /
+      //    `fireworksTailHours` in the user's IANA zone (default: 0h lead,
+      //    12h tail -> Jan 1 00:00–12:00 local, so Dec 31 stays calm winter
+      //    snow while NewYearCountdownBanner displays the live countdown).
+      if (isNewYearFireworksWindowForUserZone(
         now: date,
         userZoneSpec: effectiveUserZoneSpec,
+        remoteConfig: cfg,
       )) {
-        return ActiveSeasonalTheme.newYear;
+        final ny = allow(ActiveSeasonalTheme.newYear);
+        if (ny != ActiveSeasonalTheme.none) return ny;
       }
       // 2. Día de Reyes (Jan 5 – Jan 6) — Mexico & Hispanic LATAM only
       if (m == 1 &&
           (d == 5 || d == 6) &&
           _hispanicThreeKingsCountries.contains(cc)) {
-        return ActiveSeasonalTheme.threeKings;
+        return allow(ActiveSeasonalTheme.threeKings);
       }
       // 3. Colombia Día de las Velitas (Dec 7 – Dec 8) — CO only
       if (cc == 'CO' && m == 12 && (d == 7 || d == 8)) {
-        return ActiveSeasonalTheme.velitas;
+        return allow(ActiveSeasonalTheme.velitas);
       }
       // 4. Mother's Day (exact official date per country — includes PA Dec 8)
       if (_isMothersDay(cc, localDate)) {
-        return ActiveSeasonalTheme.mothersDay;
+        return allow(ActiveSeasonalTheme.mothersDay);
       }
-      // 5. Split Christmas & Winter season (global):
-      //    - Dec 1–23: christmasLight (pre-season light snowfall)
-      //    - Dec 24–25: christmas (full Christmas snowfall & top frost rim)
-      //    - Dec 26–30 & Jan (outside New Year / Three Kings): winter
-      if (m == 12 && d <= 23) {
-        return ActiveSeasonalTheme.christmasLight;
+      // 5. Split Christmas & Winter season (global, ranges editable via Remote Config):
+      if (cfg.christmasLightRange.contains(localDate)) {
+        return allow(ActiveSeasonalTheme.christmasLight);
       }
-      if (m == 12 && (d == 24 || d == 25)) {
-        return ActiveSeasonalTheme.christmas;
+      if (cfg.christmasRange.contains(localDate)) {
+        return allow(ActiveSeasonalTheme.christmas);
       }
-      if ((m == 12 && d >= 26) || (m == 1 && d <= 6)) {
-        return ActiveSeasonalTheme.winter;
+      if (cfg.isInWinterRange(localDate)) {
+        return allow(ActiveSeasonalTheme.winter);
       }
       // 6. United States bespoke federal & cultural holidays (US only)
       if (cc == 'US') {
         // 4th of July (Jul 3–4): Statue of Liberty + patriotic fireworks
         if (m == 7 && (d == 3 || d == 4)) {
-          return ActiveSeasonalTheme.usIndependence;
+          return allow(ActiveSeasonalTheme.usIndependence);
         }
         // Juneteenth (Jun 19)
         if (m == 6 && d == 19) {
-          return ActiveSeasonalTheme.juneteenth;
+          return allow(ActiveSeasonalTheme.juneteenth);
         }
         // Memorial Day (last Monday of May) & Veterans Day (Nov 11)
         if ((m == 5 &&
                 d == lastWeekdayOfMonth(localDate.year, 5, DateTime.monday)) ||
             (m == 11 && d == 11)) {
-          return ActiveSeasonalTheme.usMemorial;
+          return allow(ActiveSeasonalTheme.usMemorial);
         }
       }
       // 7. Easter (Gregorian Easter Sunday in MX/LATAM; Sat–Sun in US)
@@ -680,43 +756,43 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
       if (cc == 'US') {
         if (!dayOnly.isBefore(easter.subtract(const Duration(days: 1))) &&
             !dayOnly.isAfter(easter)) {
-          return ActiveSeasonalTheme.easter;
+          return allow(ActiveSeasonalTheme.easter);
         }
       } else if (dayOnly == easter) {
-        return ActiveSeasonalTheme.easter;
+        return allow(ActiveSeasonalTheme.easter);
       }
       // 8. Regional Independence / Civic Patriotic Dates (MX, LATAM, US Cinco de Mayo)
       if (_isRegionalPatrioticDay(cc, m, d)) {
-        return ActiveSeasonalTheme.patriotic;
+        return allow(ActiveSeasonalTheme.patriotic);
       }
       // 9. Movable LATAM / Brazil Carnival (Sat–Tue before Ash Wednesday)
       if (_isCarnivalWindow(cc, localDate)) {
-        return ActiveSeasonalTheme.carnival;
+        return allow(ActiveSeasonalTheme.carnival);
       }
       // 10. US St. Patrick's Day (Mar 17) — US only
       if (cc == 'US' && m == 3 && d == 17) {
-        return ActiveSeasonalTheme.stPatricks;
+        return allow(ActiveSeasonalTheme.stPatricks);
       }
       // 11. US Thanksgiving window (Wed–Fri around 4th Thursday of Nov) — US only
       if (cc == 'US' && m == 11) {
         final tg = usThanksgivingDay(localDate.year);
         if (d >= tg - 1 && d <= tg + 1) {
-          return ActiveSeasonalTheme.autumn;
+          return allow(ActiveSeasonalTheme.autumn);
         }
       }
       // 12. Halloween & Día de Muertos (Oct 24 – Nov 3)
       if (_englishHalloweenCountries.contains(cc) && lang == 'en') {
-        if (m == 10 && d >= 24) return ActiveSeasonalTheme.halloweenMist;
+        if (m == 10 && d >= 24) return allow(ActiveSeasonalTheme.halloweenMist);
       } else if ((m == 10 && d >= 24) || (m == 11 && d <= 3)) {
-        return ActiveSeasonalTheme.halloweenDiaMuertos;
+        return allow(ActiveSeasonalTheme.halloweenDiaMuertos);
       }
       // 13. Valentine's / Dia dos Namorados (BR Jun 12) / Amor y Amistad (CO)
       if (_isValentineOrLoveDay(cc, localDate)) {
-        return ActiveSeasonalTheme.valentine;
+        return allow(ActiveSeasonalTheme.valentine);
       }
       // 14. Spring Equinox (Northern Hemisphere Mar 20–22; Southern Sep 21–23)
       if (_isSpringEquinoxWindow(cc, m, d)) {
-        return ActiveSeasonalTheme.spring;
+        return allow(ActiveSeasonalTheme.spring);
       }
       return ActiveSeasonalTheme.none;
   }
@@ -730,7 +806,10 @@ String? resolveSeasonalGreeting({
   required String? countryCode,
   required bool spanish,
   String? firstName,
+  SeasonalRemoteConfig? remoteConfig,
 }) {
+  final cfg = remoteConfig ?? AppRemoteConfigService.instance.seasonal;
+  if (!cfg.enabled) return null;
   final m = now.month;
   final d = now.day;
   final cc = (countryCode ?? detectDeviceCountryCode()).toUpperCase();
@@ -749,11 +828,21 @@ String? resolveSeasonalGreeting({
     return name.isNotEmpty ? '$label · $name' : label;
   }
 
-  // Global peak holiday days
-  if (m == 12 && (d == 24 || d == 25)) {
+  for (final evt in cfg.customEvents) {
+    if (!evt.matches(now, cc)) continue;
+    final rawGreeting = spanish
+        ? (evt.greetingEs.isNotEmpty ? evt.greetingEs : evt.greetingEn)
+        : (evt.greetingEn.isNotEmpty ? evt.greetingEn : evt.greetingEs);
+    if (rawGreeting.isNotEmpty) {
+      return name.isNotEmpty ? '$rawGreeting, $name' : rawGreeting;
+    }
+  }
+
+  // Global peak holiday days (editable via Remote Config)
+  if (cfg.christmasRange.contains(now)) {
     return withName('¡Feliz Navidad', 'Merry Christmas', 'Feliz Natal');
   }
-  if (m == 1 && d == 1) {
+  if (cfg.isNewYearGreetingDate(now)) {
     return withName('¡Feliz Año Nuevo', 'Happy New Year', 'Feliz Ano Novo');
   }
   // Día de Reyes (Jan 6) — MX & Hispanic LATAM

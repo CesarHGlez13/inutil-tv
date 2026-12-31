@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tubotv/services/app_remote_config_service.dart';
 import 'package:tubotv/services/app_settings_service.dart';
 import 'package:tubotv/services/tv_mode_service.dart';
 import 'package:tubotv/theme/inutix_seasonal_theme.dart';
@@ -16,6 +17,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     DeviceTimeZoneResolver.instance.resetForTesting();
+    AppRemoteConfigService.instance.resetForTesting();
     await AppSettingsService.instance.load(force: true);
     await AppSettingsService.instance.setSeasonalDecorationsEnabled(true);
     TvModeService.instance.setForTest(detectedTv: false);
@@ -23,6 +25,7 @@ void main() {
 
   tearDown(() {
     DeviceTimeZoneResolver.instance.resetForTesting();
+    AppRemoteConfigService.instance.resetForTesting();
   });
 
   group('DeviceTimeZoneResolver + default showcase CDMX', () {
@@ -194,7 +197,9 @@ void main() {
         isFalse,
       );
 
-      // 31 dic 2026 12:00 CDMX = 31 dic 18:00 UTC -> abre ventana newYear
+      // 31 dic 2026 12:00 CDMX = 31 dic 18:00 UTC -> abre ventana de cuenta regresiva
+      // (con fireworksLeadHours=0 por defecto, el tema permanece en winter y los
+      // fuegos artificiales arrancan exactamente a medianoche del 1 ene).
       final dec31_1200Cdmx = DateTime.utc(2026, 12, 31, 18, 0);
       expect(
         resolveActiveSeasonalTheme(
@@ -203,11 +208,18 @@ void main() {
           countryCode: 'MX',
           userZoneSpec: cdmxZone,
         ),
-        ActiveSeasonalTheme.newYear,
+        ActiveSeasonalTheme.winter,
       );
       expect(
         isNewYearWindowForUserZone(now: dec31_1200Cdmx, userZoneSpec: cdmxZone),
         isTrue,
+      );
+      expect(
+        isNewYearFireworksWindowForUserZone(
+          now: dec31_1200Cdmx,
+          userZoneSpec: cdmxZone,
+        ),
+        isFalse,
       );
 
       // 1 ene 2027 00:00 CDMX = 1 ene 06:00 UTC -> sigue newYear + finaleBoost
@@ -510,7 +522,7 @@ void main() {
       }
     });
 
-    testWidgets('visible en 31 dic 12:00 CDMX con dígitos, tu zona IANA y CDMX por defecto', (tester) async {
+    testWidgets('visible en 31 dic 12:00 CDMX con dígitos, tu zona IANA y CDMX por defecto (sin fuegos previos con fireworksLeadHours=0)', (tester) async {
       await tester.pumpWidget(buildBanner(DateTime.utc(2026, 12, 31, 18, 0)));
       await tester.pump();
 
@@ -532,9 +544,10 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Ciudad de México'), findsOneWidget);
+      // Con fireworksLeadHours=0 (producción actual), sin fuegos antes de medianoche.
       expect(
         find.byKey(const ValueKey('home-new-year-fireworks-layer')),
-        findsOneWidget,
+        findsNothing,
       );
     });
 

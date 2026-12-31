@@ -7,6 +7,7 @@ import '../screens/downloads_screen.dart';
 import '../screens/player_screen.dart';
 import '../screens/search_screen.dart';
 import '../services/adult_content_filter.dart';
+import '../services/app_remote_config_service.dart';
 import '../services/artwork_cache_service.dart';
 import '../services/franchise_continuity_service.dart';
 import '../services/media_vault/media_vault_bridge.dart';

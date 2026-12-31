@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/app_info.dart';
+import '../services/app_remote_config_service.dart';
 import '../services/error_telemetry_service.dart';
 import '../services/firebase_auth_service.dart';
 import '../services/inutil_update_service.dart';
@@ -380,31 +381,45 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 10),
 
-          _entryCard(
-            context,
-            key: const ValueKey('about-wrapped'),
-            glyph: InutilGlyph.sparkles,
-            iconColorOverride: const Color(0xFF34D399),
-            title: 'Tu Resumen del Año (Inutix TV Wrapped)',
-            subtitle:
-                'Revive tus horas vistas, tu título #1 y tu personalidad de pantalla',
-            onTap: () async {
-              final summary =
-                  await InutilTvWrappedService.instance.buildSummary();
-              final user = InutilAuthService.instance.currentUser;
-              final name = user?.displayName.isNotEmpty == true
-                  ? user!.displayName
-                  : (user?.email.split('@').first ?? 'Cinéfilo');
-              if (!context.mounted) return;
-              await InutilTvWrappedDialog.show(
-                context,
-                summary: summary,
-                userName: name,
-                myListCount: MyListService.instance.items.length,
+          ListenableBuilder(
+            listenable: AppRemoteConfigService.instance,
+            builder: (context, _) {
+              if (!AppRemoteConfigService
+                  .instance.featureFlags.wrappedEnabled) {
+                return const SizedBox.shrink();
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _entryCard(
+                    context,
+                    key: const ValueKey('about-wrapped'),
+                    glyph: InutilGlyph.sparkles,
+                    iconColorOverride: const Color(0xFF34D399),
+                    title: 'Tu Resumen del Año (Inutix TV Wrapped)',
+                    subtitle:
+                        'Revive tus horas vistas, tu título #1 y tu personalidad de pantalla',
+                    onTap: () async {
+                      final summary =
+                          await InutilTvWrappedService.instance.buildSummary();
+                      final user = InutilAuthService.instance.currentUser;
+                      final name = user?.displayName.isNotEmpty == true
+                          ? user!.displayName
+                          : (user?.email.split('@').first ?? 'Cinéfilo');
+                      if (!context.mounted) return;
+                      await InutilTvWrappedDialog.show(
+                        context,
+                        summary: summary,
+                        userName: name,
+                        myListCount: MyListService.instance.items.length,
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ],
               );
             },
           ),
-          const SizedBox(height: 10),
 
           _entryCard(
             context,
