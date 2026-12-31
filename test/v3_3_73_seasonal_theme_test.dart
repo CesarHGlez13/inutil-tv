@@ -33,13 +33,13 @@ void main() {
     TvModeService.instance.setForTest(detectedTv: false);
   });
 
-  group('Motor estacional vectorial Inutix TV (17 temas + calendario regional)', () {
-    test('modo producción activo (kShowSeasonalQaPreviewStudio == false) y exactamente 17 temas activos', () {
+  group('Motor estacional vectorial Inutix TV (19 temas + calendario regional)', () {
+    test('modo producción activo (kShowSeasonalQaPreviewStudio == false) y exactamente 19 temas activos', () {
       expect(kShowSeasonalQaPreviewStudio, isFalse);
       final activeThemes = ActiveSeasonalTheme.values
           .where((t) => t != ActiveSeasonalTheme.none)
           .toList();
-      expect(activeThemes.length, 17);
+      expect(activeThemes.length, 19);
     });
 
     test('calendario regional sin GPS: Global, México/LATAM y Estados Unidos', () {
@@ -238,11 +238,11 @@ void main() {
       expect(settings.seasonalDecorationsEnabled, isTrue);
     });
 
-    test('paintSeasonalParticles renderiza física multifase y siluetas de los 17 temas sin excepciones', () {
+    test('paintSeasonalParticles renderiza física multifase y siluetas de los 19 temas sin excepciones', () {
       final activeThemes = ActiveSeasonalTheme.values
           .where((t) => t != ActiveSeasonalTheme.none)
           .toList();
-      expect(activeThemes.length, 17);
+      expect(activeThemes.length, 19);
       for (final theme in activeThemes) {
         for (final compact in [false, true]) {
           final size = compact ? const Size(360, 56) : const Size(390, 175);
@@ -267,7 +267,7 @@ void main() {
       }
     });
 
-    testWidgets('InutixSeasonalOverlay pinta los 17 temas en todas las variantes con IgnorePointer', (tester) async {
+    testWidgets('InutixSeasonalOverlay pinta los 19 temas en todas las variantes con IgnorePointer', (tester) async {
       final activeThemes = ActiveSeasonalTheme.values
           .where((t) => t != ActiveSeasonalTheme.none)
           .toList();
@@ -357,10 +357,13 @@ void main() {
       },
     );
 
-    test('reproductor de video y TV en vivo no montan InutixSeasonalOverlay (0 overhead GPU)', () {
+    test('reproductor de video acota InutixSeasonalOverlay a playerTop (tercio superior) y TV en vivo mantiene 0 overhead', () {
       final playerSrc = File('lib/screens/player_screen.dart').readAsStringSync();
       final tvPlayerSrc = File('lib/screens/tv_screen_fullscreen_players.dart').readAsStringSync();
-      expect(playerSrc.contains('InutixSeasonalOverlay'), isFalse);
+      expect(playerSrc.contains('SeasonalSurfaceVariant.playerTop'), isTrue);
+      expect(playerSrc.contains('SeasonalSurfaceVariant.globalAmbient'), isFalse);
+      expect(playerSrc.contains('SeasonalSurfaceVariant.authScreen'), isFalse);
+      expect(playerSrc.contains('/ 3'), isTrue);
       expect(tvPlayerSrc.contains('InutixSeasonalOverlay'), isFalse);
     });
   });

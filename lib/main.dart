@@ -46,6 +46,9 @@ import 'services/xuper_service.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_ui.dart';
 import 'theme/inutil_icons.dart';
+import 'theme/inutix_seasonal_theme.dart';
+import 'theme/new_year_countdown.dart';
+import 'widgets/global_seasonal_overlay.dart';
 import 'widgets/inutil_auth_gate.dart';
 import 'widgets/liquid_glass_nav_bar.dart';
 import 'widgets/inutil_onboarding_tour.dart';
@@ -89,6 +92,11 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
   ArtworkCacheService.instance.initialize();
   WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(
+      DeviceTimeZoneResolver.instance.initialize(
+        countryCodeOverride: detectDeviceCountryCode(),
+      ),
+    );
     unawaited(FirebaseConfig.probeRelayReachabilityAndCache());
     unawaited(RemoteProvidersConfig.instance.loadAndRefresh());
     unawaited(RemoteCatalogService.instance.loadAndRefreshVodHealth());
@@ -204,6 +212,14 @@ class _InutilTvAppState extends State<InutilTvApp> with WidgetsBindingObserver {
             surfaceBackgroundMode: surface,
             visualTheme: _settings.visualTheme,
             shapeStyle: _settings.shapeStyle,
+          ),
+          builder: (context, child) => Stack(
+            children: [
+              if (child != null) child,
+              const Positioned.fill(
+                child: InutixGlobalSeasonalOverlay(),
+              ),
+            ],
           ),
           home: const InutilUpdateGate(
             child: InutilAuthGate(child: MainScaffold()),

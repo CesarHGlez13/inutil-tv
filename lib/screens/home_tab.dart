@@ -29,11 +29,13 @@ import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
 import '../theme/inutix_seasonal_theme.dart';
+import '../theme/new_year_countdown.dart';
 import '../widgets/catalog_empty_state.dart';
 import '../widgets/content_rail.dart';
 import '../widgets/continue_watching_rail.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/hero_carousel.dart';
+import '../widgets/new_year_countdown_banner.dart';
 import '../widgets/tv_focusable.dart';
 import '../widgets/vod_detail_modal.dart';
 import 'arcade_screen.dart';
@@ -266,6 +268,7 @@ class _HomeTabState extends State<HomeTab> {
         AdultContentFilter.instance,
         TvTasteProfileService.instance,
         AppSettingsService.instance,
+        DeviceTimeZoneResolver.instance,
       ]),
       builder: (context, _) {
         final profileSvc = ProfileService.instance;
@@ -435,8 +438,12 @@ class _HomeTabState extends State<HomeTab> {
           }
         }
 
+        final userZoneSpec = DeviceTimeZoneResolver.instance
+            .currentOrFallback(countryCode: detectDeviceCountryCode())
+            .spec;
         final activeSeasonalTheme = resolveActiveSeasonalTheme(
           AppSettingsService.instance.seasonalEffectMode,
+          userZoneSpec: userZoneSpec,
         );
 
         return Stack(
@@ -580,6 +587,9 @@ class _HomeTabState extends State<HomeTab> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  const NewYearCountdownBanner(
+                    horizontalPadding: appPagePaddingHorizontal,
+                  ),
 
                   if (featured.isEmpty &&
                       liveMovies.isEmpty &&
@@ -850,6 +860,7 @@ class _HomeTabState extends State<HomeTab> {
                     key: const ValueKey('home-seasonal-header-overlay'),
                     theme: activeSeasonalTheme,
                     variant: SeasonalSurfaceVariant.homeHeader,
+                    userZoneSpec: userZoneSpec,
                     enabled: widget.isTabActive && _heroInView,
                   ),
                 ),

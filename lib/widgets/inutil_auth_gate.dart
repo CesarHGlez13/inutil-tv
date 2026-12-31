@@ -13,6 +13,7 @@ import '../services/tv_qr_pairing_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/inutil_icons.dart';
 import '../theme/inutix_seasonal_theme.dart';
+import '../theme/new_year_countdown.dart';
 import 'inutil_inactivity_paused_screen.dart';
 import 'inutil_tv_keyboard.dart';
 import 'tv_focusable.dart';
@@ -572,10 +573,17 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
           Positioned.fill(
             child: IgnorePointer(
               child: ListenableBuilder(
-                listenable: AppSettingsService.instance,
+                listenable: Listenable.merge([
+                  AppSettingsService.instance,
+                  DeviceTimeZoneResolver.instance,
+                ]),
                 builder: (_, __) {
+                  final userZoneSpec = DeviceTimeZoneResolver.instance
+                      .currentOrFallback(countryCode: detectDeviceCountryCode())
+                      .spec;
                   final seasonalTheme = resolveActiveSeasonalTheme(
                     AppSettingsService.instance.seasonalEffectMode,
+                    userZoneSpec: userZoneSpec,
                   );
                   if (seasonalTheme == ActiveSeasonalTheme.none) {
                     return const SizedBox.shrink();
@@ -584,6 +592,7 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
                     key: const ValueKey('auth-seasonal-overlay'),
                     theme: seasonalTheme,
                     variant: SeasonalSurfaceVariant.authScreen,
+                    userZoneSpec: userZoneSpec,
                   );
                 },
               ),
@@ -1441,10 +1450,17 @@ class _InutilLicenseBlockedScreenState
           Positioned.fill(
             child: IgnorePointer(
               child: ListenableBuilder(
-                listenable: AppSettingsService.instance,
+                listenable: Listenable.merge([
+                  AppSettingsService.instance,
+                  DeviceTimeZoneResolver.instance,
+                ]),
                 builder: (_, __) {
+                  final userZoneSpec = DeviceTimeZoneResolver.instance
+                      .currentOrFallback(countryCode: detectDeviceCountryCode())
+                      .spec;
                   final seasonalTheme = resolveActiveSeasonalTheme(
                     AppSettingsService.instance.seasonalEffectMode,
+                    userZoneSpec: userZoneSpec,
                   );
                   if (seasonalTheme == ActiveSeasonalTheme.none) {
                     return const SizedBox.shrink();
@@ -1453,6 +1469,7 @@ class _InutilLicenseBlockedScreenState
                     key: const ValueKey('auth-status-seasonal-overlay'),
                     theme: seasonalTheme,
                     variant: SeasonalSurfaceVariant.authScreen,
+                    userZoneSpec: userZoneSpec,
                   );
                 },
               ),

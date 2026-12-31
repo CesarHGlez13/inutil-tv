@@ -39,6 +39,8 @@ import '../services/watch_party_service.dart';
 import '../services/youtube_direct_resolver.dart';
 import '../theme/app_colors.dart';
 import '../theme/inutil_icons.dart';
+import '../theme/inutix_seasonal_theme.dart';
+import '../theme/new_year_countdown.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/inutil_sleep_timer_sheet.dart';
 import '../widgets/marquee_text.dart';
@@ -1446,6 +1448,42 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
 
                 if (!inPip) ...[
+                  // 1b. Capa estacional acotada al tercio superior del reproductor
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: MediaQuery.sizeOf(context).height / 3,
+                    child: IgnorePointer(
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          AppSettingsService.instance,
+                          DeviceTimeZoneResolver.instance,
+                        ]),
+                        builder: (_, __) {
+                          final userZoneSpec = DeviceTimeZoneResolver.instance
+                              .currentOrFallback(
+                                countryCode: detectDeviceCountryCode(),
+                              )
+                              .spec;
+                          final seasonalTheme = resolveActiveSeasonalTheme(
+                            AppSettingsService.instance.seasonalEffectMode,
+                            userZoneSpec: userZoneSpec,
+                          );
+                          if (seasonalTheme == ActiveSeasonalTheme.none) {
+                            return const SizedBox.shrink();
+                          }
+                          return InutixSeasonalOverlay(
+                            key: const ValueKey('player-top-seasonal-overlay'),
+                            theme: seasonalTheme,
+                            variant: SeasonalSurfaceVariant.playerTop,
+                            userZoneSpec: userZoneSpec,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+
                   // 2. Capa táctil de gestos (tap / doble tap ±10s / brillo & volumen)
                   if (_error == null) _buildGestureLayer(),
 

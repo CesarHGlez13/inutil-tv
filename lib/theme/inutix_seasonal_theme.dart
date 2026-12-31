@@ -1,15 +1,20 @@
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../services/tv_mode_service.dart';
 import '../widgets/frame_rate_ticker_provider.dart';
+import 'new_year_countdown.dart';
 
 bool get _isFlutterTest =>
     !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+
+/// Hard ceiling on rendered seasonal particles per overlay painter to keep
+/// GPU/CPU budgets predictable on low-RAM Android TV boxes and mobile devices.
+const int kMaxSeasonalParticles = 36;
 
 /// Controls whether Estudio de Apariencia displays the full QA seasonal theme
 /// & country preview selector (`true` during validation) or collapses into a
@@ -121,7 +126,9 @@ enum SeasonalEffectMode {
 /// Resolved seasonal event currently active on screen.
 enum ActiveSeasonalTheme {
   none,
+  christmasLight,
   christmas,
+  winter,
   newYear,
   threeKings,
   carnival,
@@ -417,6 +424,133 @@ String resolvePatrioticPaletteCountryCode({
   return cc;
 }
 
+const Set<String> _englishHalloweenCountries = <String>{
+  'US',
+  'CA',
+  'GB',
+  'AU',
+  'IE',
+  'NZ',
+};
+
+/// Returns `true` strictly when [now] (converted to [userZoneSpec]'s DST-aware
+/// local calendar date, or device wall-clock when [userZoneSpec] is `null`)
+/// falls on the exact celebration date(s) for [theme].
+///
+/// Pre-season and season-only themes (`christmasLight`, `winter`, `none`)
+/// always return `false`.
+bool isSeasonalCelebrationDay(
+  ActiveSeasonalTheme theme, {
+  DateTime? now,
+  NewYearCitySpec? userZoneSpec,
+  String? countryCode,
+}) {
+  if (theme == ActiveSeasonalTheme.none ||
+      theme == ActiveSeasonalTheme.christmasLight ||
+      theme == ActiveSeasonalTheme.winter) {
+    return false;
+  }
+  final reference = now ?? DateTime.now();
+  final DateTime local;
+  if (userZoneSpec == null) {
+    local = reference;
+  } else {
+    final utc = reference.toUtc();
+    local = utc.add(userZoneSpec.resolveOffsetUtc(utc));
+  }
+  final y = local.year;
+  final m = local.month;
+  final d = local.day;
+  final cc = (countryCode?.trim().isNotEmpty == true
+          ? countryCode!
+          : (userZoneSpec?.countryCode.trim().isNotEmpty == true
+              ? userZoneSpec!.countryCode
+              : detectDeviceCountryCode()))
+      .toUpperCase();
+
+  return switch (theme) {
+    ActiveSeasonalTheme.none ||
+    ActiveSeasonalTheme.christmasLight ||
+    ActiveSeasonalTheme.winter =>
+      false,
+    ActiveSeasonalTheme.christmas =>
+      m == DateTime.december && (d == 24 || d == 25),
+    ActiveSeasonalTheme.newYear =>
+      isNewYearWindowForUserZone(now: reference, userZoneSpec: userZoneSpec),
+    ActiveSeasonalTheme.threeKings => m == DateTime.january &&
+        (d == 5 || d == 6) &&
+        _hispanicThreeKingsCountries.contains(cc),
+    ActiveSeasonalTheme.velitas =>
+      cc == 'CO' && m == DateTime.december && (d == 7 || d == 8),
+    ActiveSeasonalTheme.mothersDay => _isMothersDay(cc, local),
+    ActiveSeasonalTheme.carnival => _isCarnivalWindow(cc, local),
+    ActiveSeasonalTheme.valentine => switch (cc) {
+        'BR' => m == DateTime.june && d == 12,
+        'CO' => (m == DateTime.february && d == 14) ||
+            (m == DateTime.september &&
+                d == nthWeekdayOfMonth(y, 9, DateTime.saturday, 3)),
+        _ => m == DateTime.february && d == 14,
+      },
+    ActiveSeasonalTheme.stPatricks =>
+      cc == 'US' && m == DateTime.march && d == 17,
+    ActiveSeasonalTheme.easter => () {
+        final easter = easterSunday(y);
+        return m == easter.month && d == easter.day;
+      }(),
+    ActiveSeasonalTheme.spring => _isSpringEquinoxWindow(cc, m, d),
+    ActiveSeasonalTheme.patriotic => _isRegionalPatrioticDay(cc, m, d),
+    ActiveSeasonalTheme.halloweenDiaMuertos =>
+      m == DateTime.november && (d == 1 || d == 2),
+    ActiveSeasonalTheme.halloweenMist => m == DateTime.october && d == 31,
+    ActiveSeasonalTheme.usIndependence =>
+      cc == 'US' && m == DateTime.july && d == 4,
+    ActiveSeasonalTheme.usMemorial => cc == 'US' &&
+        ((m == DateTime.may &&
+                d == lastWeekdayOfMonth(y, 5, DateTime.monday)) ||
+            (m == DateTime.november && d == 11)),
+    ActiveSeasonalTheme.juneteenth =>
+      cc == 'US' && m == DateTime.june && d == 19,
+    ActiveSeasonalTheme.autumn =>
+      cc == 'US' && m == DateTime.november && d == usThanksgivingDay(y),
+  };
+}
+
+/// Returns `true` when [now] falls inside the user's own New Year
+/// noon-to-noon window: Dec 31 12:00 → Jan 1 12:00 in [userZoneSpec].
+///
+/// When [userZoneSpec] is `null`, falls back strictly to Dec 31 12:00 →
+/// Jan 1 12:00 on [now]'s calendar clock (never triggered by showcase cities).
+bool isNewYearWindowForUserZone({
+  required DateTime now,
+  NewYearCitySpec? userZoneSpec,
+}) {
+  if (userZoneSpec == null) {
+    return (now.month == DateTime.december &&
+            now.day == 31 &&
+            now.hour >= 12) ||
+        (now.month == DateTime.january && now.day == 1 && now.hour < 12);
+  }
+  return resolveCityCountdown(
+    spec: userZoneSpec,
+    nowUtc: now.toUtc(),
+  ).isCountdownVisible;
+}
+
+/// Returns `true` when local wall-clock time in [userZoneSpec] is between
+/// `00:00` (inclusive) and `02:00` (exclusive) on January 1.
+bool isNewYearFinaleWindow({
+  required DateTime now,
+  NewYearCitySpec? userZoneSpec,
+}) {
+  if (userZoneSpec == null) return false;
+  final utc = now.toUtc();
+  final local = utc.add(userZoneSpec.resolveOffsetUtc(utc));
+  return local.month == DateTime.january &&
+      local.day == 1 &&
+      local.hour >= 0 &&
+      local.hour < 2;
+}
+
 /// Resolves which seasonal atmospheric theme should be active for [mode],
 /// calendar date [now], and device region [countryCode].
 ///
@@ -427,6 +561,8 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
   DateTime? now,
   String? countryCode,
   String? languageCode,
+  String? userTimeZoneId,
+  NewYearCitySpec? userZoneSpec,
 }) {
   switch (mode) {
     case SeasonalEffectMode.off:
@@ -467,13 +603,31 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
       return ActiveSeasonalTheme.easter;
     case SeasonalEffectMode.auto:
       final date = now ?? DateTime.now();
-      final m = date.month;
-      final d = date.day;
       final cc = (countryCode ?? detectDeviceCountryCode()).toUpperCase();
       final lang = (languageCode ?? '').toLowerCase();
+      final effectiveUserZoneSpec = userZoneSpec ??
+          (userTimeZoneId != null
+              ? DeviceTimeZoneResolver.instance
+                  .resolveByIanaId(userTimeZoneId, countryCode: cc)
+                  .spec
+              : null);
+      final DateTime localDate;
+      if (effectiveUserZoneSpec == null) {
+        localDate = date;
+      } else {
+        final utc = date.toUtc();
+        localDate = utc.add(effectiveUserZoneSpec.resolveOffsetUtc(utc));
+      }
+      final m = localDate.month;
+      final d = localDate.day;
 
-      // 1. New Year Eve & New Year (Dec 31 – Jan 2) — global
-      if ((m == 12 && d >= 31) || (m == 1 && d <= 2)) {
+      // 1. New Year window: Dec 31 12:00 → Jan 1 12:00 strictly in user's
+      //    IANA zone (12h countdown + 12h celebration). Never triggered by
+      //    showcase cities (e.g. Sydney will not activate New Year early in MX).
+      if (isNewYearWindowForUserZone(
+        now: date,
+        userZoneSpec: effectiveUserZoneSpec,
+      )) {
         return ActiveSeasonalTheme.newYear;
       }
       // 2. Día de Reyes (Jan 5 – Jan 6) — Mexico & Hispanic LATAM only
@@ -487,12 +641,21 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
         return ActiveSeasonalTheme.velitas;
       }
       // 4. Mother's Day (exact official date per country — includes PA Dec 8)
-      if (_isMothersDay(cc, date)) {
+      if (_isMothersDay(cc, localDate)) {
         return ActiveSeasonalTheme.mothersDay;
       }
-      // 5. Christmas & Winter Season (Dec 1 – Jan 6) — global
-      if (m == 12 || (m == 1 && d <= 6)) {
+      // 5. Split Christmas & Winter season (global):
+      //    - Dec 1–23: christmasLight (pre-season light snowfall)
+      //    - Dec 24–25: christmas (full Christmas snowfall & top frost rim)
+      //    - Dec 26–30 & Jan (outside New Year / Three Kings): winter
+      if (m == 12 && d <= 23) {
+        return ActiveSeasonalTheme.christmasLight;
+      }
+      if (m == 12 && (d == 24 || d == 25)) {
         return ActiveSeasonalTheme.christmas;
+      }
+      if ((m == 12 && d >= 26) || (m == 1 && d <= 6)) {
+        return ActiveSeasonalTheme.winter;
       }
       // 6. United States bespoke federal & cultural holidays (US only)
       if (cc == 'US') {
@@ -506,14 +669,14 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
         }
         // Memorial Day (last Monday of May) & Veterans Day (Nov 11)
         if ((m == 5 &&
-                d == lastWeekdayOfMonth(date.year, 5, DateTime.monday)) ||
+                d == lastWeekdayOfMonth(localDate.year, 5, DateTime.monday)) ||
             (m == 11 && d == 11)) {
           return ActiveSeasonalTheme.usMemorial;
         }
       }
       // 7. Easter (Gregorian Easter Sunday in MX/LATAM; Sat–Sun in US)
-      final easter = easterSunday(date.year);
-      final dayOnly = DateTime(date.year, m, d);
+      final easter = easterSunday(localDate.year);
+      final dayOnly = DateTime(localDate.year, m, d);
       if (cc == 'US') {
         if (!dayOnly.isBefore(easter.subtract(const Duration(days: 1))) &&
             !dayOnly.isAfter(easter)) {
@@ -526,34 +689,32 @@ ActiveSeasonalTheme resolveActiveSeasonalTheme(
       if (_isRegionalPatrioticDay(cc, m, d)) {
         return ActiveSeasonalTheme.patriotic;
       }
-      // 7. Movable LATAM / Brazil Carnival (Sat–Tue before Ash Wednesday)
-      if (_isCarnivalWindow(cc, date)) {
+      // 9. Movable LATAM / Brazil Carnival (Sat–Tue before Ash Wednesday)
+      if (_isCarnivalWindow(cc, localDate)) {
         return ActiveSeasonalTheme.carnival;
       }
-      // 8. US St. Patrick's Day (Mar 17) — US only
+      // 10. US St. Patrick's Day (Mar 17) — US only
       if (cc == 'US' && m == 3 && d == 17) {
         return ActiveSeasonalTheme.stPatricks;
       }
-      // 9. US Thanksgiving window (Wed–Fri around 4th Thursday of Nov) — US only
+      // 11. US Thanksgiving window (Wed–Fri around 4th Thursday of Nov) — US only
       if (cc == 'US' && m == 11) {
-        final tg = usThanksgivingDay(date.year);
+        final tg = usThanksgivingDay(localDate.year);
         if (d >= tg - 1 && d <= tg + 1) {
           return ActiveSeasonalTheme.autumn;
         }
       }
-      // 10. Halloween & Día de Muertos (Oct 24 – Nov 3)
-      //     English-US gets bats + rolling mist Oct 24–31;
-      //     MX, LATAM & Spanish-US get Monarch butterflies + marigold + candles.
-      if (cc == 'US' && lang == 'en') {
+      // 12. Halloween & Día de Muertos (Oct 24 – Nov 3)
+      if (_englishHalloweenCountries.contains(cc) && lang == 'en') {
         if (m == 10 && d >= 24) return ActiveSeasonalTheme.halloweenMist;
       } else if ((m == 10 && d >= 24) || (m == 11 && d <= 3)) {
         return ActiveSeasonalTheme.halloweenDiaMuertos;
       }
-      // 11. Valentine's / Dia dos Namorados (BR Jun 12) / Amor y Amistad (CO)
-      if (_isValentineOrLoveDay(cc, date)) {
+      // 13. Valentine's / Dia dos Namorados (BR Jun 12) / Amor y Amistad (CO)
+      if (_isValentineOrLoveDay(cc, localDate)) {
         return ActiveSeasonalTheme.valentine;
       }
-      // 12. Spring Equinox (Northern Hemisphere Mar 20–22; Southern Sep 21–23)
+      // 14. Spring Equinox (Northern Hemisphere Mar 20–22; Southern Sep 21–23)
       if (_isSpringEquinoxWindow(cc, m, d)) {
         return ActiveSeasonalTheme.spring;
       }
@@ -711,17 +872,59 @@ enum SeasonalSurfaceVariant {
   /// Full-screen serene background behind Login / Register card.
   authScreen,
 
-  /// Ultra-subtle top-third atmosphere on Fullscreen Player (HD Cover only).
+  /// Ultra-subtle top-third atmosphere on Fullscreen Player.
   playerTop,
+
+  /// Single app-wide non-interactive overlay mounted from `MaterialApp.builder`
+  /// exclusively on the exact celebration day in the user's timezone.
+  globalAmbient,
 }
 
-/// Lightweight, 60fps continuous-phase vector seasonal overlay.
+/// Returns the capped particle budget for [variant], matching Inutix Music's
+/// calibrated budgets (`homeHeader` 14, `authScreen` 22, `playerTop` 18 in
+/// `newYear` / 8 otherwise, `globalAmbient` 18) and halving density under OS
+/// reduced motion while keeping seasonal visuals rendered.
+@visibleForTesting
+int effectiveSeasonalParticleCount(
+  SeasonalSurfaceVariant variant, {
+  required bool reducedMotion,
+  ActiveSeasonalTheme? theme,
+}) {
+  final base = switch (variant) {
+    SeasonalSurfaceVariant.homeHeader => 14,
+    SeasonalSurfaceVariant.authScreen => 22,
+    SeasonalSurfaceVariant.playerTop =>
+      theme == ActiveSeasonalTheme.newYear ? 18 : 8,
+    SeasonalSurfaceVariant.globalAmbient => 18,
+  };
+  if (!reducedMotion) return base.clamp(0, kMaxSeasonalParticles);
+  return math.max(4, (base / 2).round()).clamp(0, 10);
+}
+
+/// Returns the calibrated opacity scale for [variant] (matching Music):
+/// `homeHeader` 0.42, `authScreen` 0.62, `playerTop` 0.55 (`newYear`) / 0.28,
+/// `globalAmbient` 0.36 (0.24 under `reducedMotion`).
+@visibleForTesting
+double effectiveSeasonalOpacityScale(
+  SeasonalSurfaceVariant variant, {
+  required bool reducedMotion,
+  ActiveSeasonalTheme? theme,
+}) {
+  return switch (variant) {
+    SeasonalSurfaceVariant.homeHeader => 0.42,
+    SeasonalSurfaceVariant.authScreen => 0.62,
+    SeasonalSurfaceVariant.playerTop =>
+      theme == ActiveSeasonalTheme.newYear ? 0.55 : 0.28,
+    SeasonalSurfaceVariant.globalAmbient => reducedMotion ? 0.24 : 0.36,
+  };
+}
+
+/// Lightweight, continuous-phase vector seasonal overlay.
 ///
 /// Uses an unbounded [Ticker] phase clock (zero loop reset seams), zero
-/// `saveLayer` / `ShaderMask` FBO allocations, and automatically pauses when
-/// offscreen or in Flutter widget tests. Does not hide particles when Android
-/// OEMs (MIUI/HyperOS, etc.) report `animator_duration_scale = 0`, because
-/// users already control seasonal decorations via Settings.
+/// `saveLayer` / `ShaderMask` FBO allocations, caps Smart TV rendering to
+/// ~12 FPS (`_tvFrameAccumulator < 0.083`), and automatically pauses when
+/// offscreen or in Flutter widget tests.
 class InutixSeasonalOverlay extends StatefulWidget {
   const InutixSeasonalOverlay({
     super.key,
@@ -729,12 +932,16 @@ class InutixSeasonalOverlay extends StatefulWidget {
     required this.variant,
     this.countryCode,
     this.enabled = true,
+    this.userZoneSpec,
+    this.nowOverride,
   });
 
   final ActiveSeasonalTheme theme;
   final SeasonalSurfaceVariant variant;
   final String? countryCode;
   final bool enabled;
+  final NewYearCitySpec? userZoneSpec;
+  final DateTime? nowOverride;
 
   @override
   State<InutixSeasonalOverlay> createState() => _InutixSeasonalOverlayState();
@@ -828,6 +1035,8 @@ class _InutixSeasonalOverlayState extends State<InutixSeasonalOverlay> {
       return const SizedBox.shrink();
     }
 
+    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
     return IgnorePointer(
       child: RepaintBoundary(
         child: CustomPaint(
@@ -836,6 +1045,9 @@ class _InutixSeasonalOverlayState extends State<InutixSeasonalOverlay> {
             variant: widget.variant,
             countryCode: widget.countryCode ?? detectDeviceCountryCode(),
             elapsedSeconds: _elapsedSeconds,
+            reducedMotion: reducedMotion,
+            userZoneSpec: widget.userZoneSpec,
+            now: widget.nowOverride ?? DateTime.now(),
           ),
           child: const SizedBox.expand(),
         ),
@@ -850,22 +1062,43 @@ class _SeasonalOverlayPainter extends CustomPainter {
     required this.variant,
     required this.countryCode,
     required this.elapsedSeconds,
+    this.reducedMotion = false,
+    this.userZoneSpec,
+    this.now,
   });
 
   final ActiveSeasonalTheme theme;
   final SeasonalSurfaceVariant variant;
   final String countryCode;
   final double elapsedSeconds;
+  final bool reducedMotion;
+  final NewYearCitySpec? userZoneSpec;
+  final DateTime? now;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final (int count, double opacityScale, bool topFrostRim) =
-        switch (variant) {
-      SeasonalSurfaceVariant.homeHeader => (26, 0.86, true),
-      SeasonalSurfaceVariant.authScreen => (36, 0.92, true),
-      SeasonalSurfaceVariant.playerTop => (16, 0.62, false),
+    final count = effectiveSeasonalParticleCount(
+      variant,
+      reducedMotion: reducedMotion,
+      theme: theme,
+    );
+    final opacityScale = effectiveSeasonalOpacityScale(
+      variant,
+      reducedMotion: reducedMotion,
+      theme: theme,
+    );
+    final topFrostRim = switch (variant) {
+      SeasonalSurfaceVariant.homeHeader => true,
+      SeasonalSurfaceVariant.authScreen => true,
+      SeasonalSurfaceVariant.playerTop => false,
+      SeasonalSurfaceVariant.globalAmbient => true,
     };
+    final finaleBoost = theme == ActiveSeasonalTheme.newYear &&
+        isNewYearFinaleWindow(
+          now: now ?? DateTime.now(),
+          userZoneSpec: userZoneSpec,
+        );
     paintSeasonalParticles(
       canvas: canvas,
       size: size,
@@ -874,8 +1107,10 @@ class _SeasonalOverlayPainter extends CustomPainter {
       particleCount: count,
       countryCode: countryCode,
       opacityScale: opacityScale,
-      drawTopFrostRim: topFrostRim,
+      drawTopFrostRim: topFrostRim && !reducedMotion,
       compactStrip: false,
+      reducedMotion: reducedMotion,
+      finaleBoost: finaleBoost,
     );
   }
 
@@ -884,13 +1119,56 @@ class _SeasonalOverlayPainter extends CustomPainter {
       oldDelegate.elapsedSeconds != elapsedSeconds ||
       oldDelegate.theme != theme ||
       oldDelegate.variant != variant ||
-      oldDelegate.countryCode != countryCode;
+      oldDelegate.countryCode != countryCode ||
+      oldDelegate.reducedMotion != reducedMotion ||
+      oldDelegate.userZoneSpec?.id != userZoneSpec?.id ||
+      oldDelegate.now != now;
+}
+
+/// Distinguishable rendering parameters for full Christmas, light pre-season
+/// Christmas, and calm post-holiday winter snowfall.
+@visibleForTesting
+({
+  int particleCount,
+  double opacityFactor,
+  bool festiveGlow,
+  bool winterPalette,
+  bool drawTopFrostRim,
+}) snowRenderProfileForTheme(
+  ActiveSeasonalTheme theme, {
+  required int requestedCount,
+  required bool drawTopFrostRim,
+}) {
+  final capped = requestedCount.clamp(0, kMaxSeasonalParticles);
+  final half = capped == 0 ? 0 : math.max(2, (capped / 2).round());
+  return switch (theme) {
+    ActiveSeasonalTheme.christmasLight => (
+        particleCount: half,
+        opacityFactor: 0.58,
+        festiveGlow: false,
+        winterPalette: false,
+        drawTopFrostRim: false,
+      ),
+    ActiveSeasonalTheme.winter => (
+        particleCount: half,
+        opacityFactor: 0.50,
+        festiveGlow: false,
+        winterPalette: true,
+        drawTopFrostRim: false,
+      ),
+    _ => (
+        particleCount: capped,
+        opacityFactor: 1.0,
+        festiveGlow: true,
+        winterPalette: false,
+        drawTopFrostRim: drawTopFrostRim,
+      ),
+  };
 }
 
 /// Shared, zero-allocation-friendly continuous seasonal vector renderer used by
-/// both [InutixSeasonalOverlay] (Home header, Auth screen, Player HD header)
-/// and the Mini-Player background (`MiniPlayerEffectStyle.snowfall` + subtle
-/// auto-seasonal shimmer).
+/// [InutixSeasonalOverlay] (`homeHeader`, `authScreen`, `playerTop`, and
+/// celebration-day `globalAmbient`) and [NewYearCountdownBanner].
 void paintSeasonalParticles({
   required Canvas canvas,
   required Size size,
@@ -901,35 +1179,50 @@ void paintSeasonalParticles({
   double opacityScale = 1.0,
   bool drawTopFrostRim = true,
   bool compactStrip = false,
+  bool reducedMotion = false,
+  bool finaleBoost = false,
 }) {
   if (theme == ActiveSeasonalTheme.none || size.isEmpty) return;
+  final cappedCount = particleCount.clamp(0, kMaxSeasonalParticles);
 
   switch (theme) {
     case ActiveSeasonalTheme.christmas:
+    case ActiveSeasonalTheme.christmasLight:
+    case ActiveSeasonalTheme.winter:
+      final profile = snowRenderProfileForTheme(
+        theme,
+        requestedCount: cappedCount,
+        drawTopFrostRim: drawTopFrostRim,
+      );
       _paintChristmasSnow(
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
-        opacityScale,
-        drawTopFrostRim: drawTopFrostRim,
+        profile.particleCount,
+        opacityScale * profile.opacityFactor,
+        drawTopFrostRim: profile.drawTopFrostRim,
         compactStrip: compactStrip,
+        festiveGlow: profile.festiveGlow,
+        winterPalette: profile.winterPalette,
       );
     case ActiveSeasonalTheme.newYear:
       _paintNewYearFireworks(
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
+        drawTopFrostRim: drawTopFrostRim,
         compactStrip: compactStrip,
+        reducedMotion: reducedMotion,
+        finaleBoost: finaleBoost,
       );
     case ActiveSeasonalTheme.threeKings:
       _paintThreeKingsScene(
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -938,7 +1231,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -947,7 +1240,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -956,7 +1249,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -965,7 +1258,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -974,7 +1267,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -983,7 +1276,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -992,7 +1285,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1001,7 +1294,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1010,7 +1303,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1019,7 +1312,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1028,7 +1321,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1037,7 +1330,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1049,7 +1342,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         regionalPatrioticPalette(effectivePatrioticCc),
         countryCode: effectivePatrioticCc,
@@ -1060,7 +1353,7 @@ void paintSeasonalParticles({
         canvas,
         size,
         elapsedSeconds,
-        particleCount,
+        cappedCount,
         opacityScale,
         compactStrip: compactStrip,
       );
@@ -1070,7 +1363,7 @@ void paintSeasonalParticles({
 }
 
 // ============================================================================
-// 1. CHRISTMAS — Coherent wind gusts + 6-branch dendritic ice crystals
+// 1. CHRISTMAS & WINTER — Coherent wind gusts + 6-branch dendritic ice crystals
 // ============================================================================
 void _paintChristmasSnow(
   Canvas canvas,
@@ -1080,6 +1373,8 @@ void _paintChristmasSnow(
   double opacityScale, {
   required bool drawTopFrostRim,
   required bool compactStrip,
+  bool festiveGlow = true,
+  bool winterPalette = false,
 }) {
   if (drawTopFrostRim) {
     final rimHeight = compactStrip ? size.height * 0.34 : 44.0;
@@ -1102,10 +1397,16 @@ void _paintChristmasSnow(
     ..style = PaintingStyle.stroke
     ..strokeCap = StrokeCap.round;
 
+  final coreColor = winterPalette ? const Color(0xFFCFE2F5) : Colors.white;
+  final haloColor =
+      winterPalette ? const Color(0xFF9FBDD8) : const Color(0xFFE6F6FF);
+
   // Coherent winter wind gust that bends lighter flakes more than heavy crystals.
-  final globalWindOffset = math.sin(t * 0.23) * (compactStrip ? 14.0 : 28.0) +
-      math.sin(t * 0.61) * (compactStrip ? 5.0 : 10.0) +
-      t * (compactStrip ? 4.5 : 8.5);
+  final windScale = festiveGlow ? 1.0 : 0.72;
+  final globalWindOffset = (math.sin(t * 0.23) * (compactStrip ? 14.0 : 28.0) +
+          math.sin(t * 0.61) * (compactStrip ? 5.0 : 10.0) +
+          t * (compactStrip ? 4.5 : 8.5)) *
+      windScale;
 
   for (var i = 0; i < count; i++) {
     final depth =
@@ -1115,11 +1416,15 @@ void _paintChristmasSnow(
     final seedPhase = _hash(i * 71 + 7) * math.pi * 2.0;
 
     // Heavier foreground crystals fall faster; light dust drifts further in wind.
-    final speed = (compactStrip ? 0.145 : 0.058) * (0.48 + depth * 0.92);
+    final speedBase = festiveGlow
+        ? (compactStrip ? 0.145 : 0.058)
+        : (compactStrip ? 0.115 : 0.046);
+    final speed = speedBase * (0.48 + depth * 0.92);
     final yNorm = (seedY + t * speed) % 1.0;
     final windFactor = 1.25 - depth * 0.45;
     final turbulence = math.sin(t * (0.55 + depth * 0.35) + seedPhase) *
-        (compactStrip ? 7.0 : 13.0);
+        (compactStrip ? 7.0 : 13.0) *
+        windScale;
     final x = ((seedX * size.width) +
             globalWindOffset * windFactor +
             turbulence +
@@ -1135,36 +1440,47 @@ void _paintChristmasSnow(
     final edgeFade = topFade * bottomFade;
     if (edgeFade <= 0.01) continue;
 
-    final sparkle = 0.78 + 0.22 * math.sin(t * 1.6 + seedPhase * 1.7);
+    final sparkle = festiveGlow
+        ? (0.78 + 0.22 * math.sin(t * 1.6 + seedPhase * 1.7))
+        : (0.90 + 0.10 * math.sin(t * 1.1 + seedPhase * 1.3));
     final baseAlpha = (0.24 + depth * 0.50) * edgeFade * sparkle * opacityScale;
 
-    if (depth >= 0.9 && i % 2 == 0) {
+    final drawCrystal =
+        festiveGlow ? (depth >= 0.9 && i % 2 == 0) : (depth >= 0.9 && i % 4 == 0);
+
+    if (drawCrystal) {
       // Genuine 6-armed dendritic snowflake with angled V-branches.
-      final arm = (compactStrip ? 4.4 : 6.6) + _hash(i * 19 + 3) * 2.6;
+      final armBase = festiveGlow
+          ? ((compactStrip ? 4.4 : 6.6) + _hash(i * 19 + 3) * 2.6)
+          : ((compactStrip ? 3.8 : 5.4) + _hash(i * 19 + 3) * 1.8);
       final rot = t * (0.28 + _hash(i * 13 + 5) * 0.22) + seedPhase;
-      fillPaint.color = const Color(
-        0xFFE6F6FF,
-      ).withValues(alpha: (baseAlpha * 0.22).clamp(0.0, 1.0));
-      canvas.drawCircle(Offset(x, y), arm * 1.35, fillPaint);
+      if (festiveGlow) {
+        fillPaint.color = haloColor.withValues(
+          alpha: (baseAlpha * 0.22).clamp(0.0, 1.0),
+        );
+        canvas.drawCircle(Offset(x, y), armBase * 1.35, fillPaint);
+      }
 
       crystalPaint
-        ..color = Colors.white.withValues(
-          alpha: (baseAlpha * 0.94).clamp(0.0, 1.0),
+        ..color = coreColor.withValues(
+          alpha: (baseAlpha * (festiveGlow ? 0.94 : 0.80)).clamp(0.0, 1.0),
         )
-        ..strokeWidth = compactStrip ? 0.72 : 0.92;
+        ..strokeWidth = festiveGlow
+            ? (compactStrip ? 0.72 : 0.92)
+            : (compactStrip ? 0.60 : 0.75);
 
       for (var k = 0; k < 6; k++) {
         final angle = rot + k * (math.pi / 3.0);
         final ca = math.cos(angle);
         final sa = math.sin(angle);
-        final tipX = x + ca * arm;
-        final tipY = y + sa * arm;
+        final tipX = x + ca * armBase;
+        final tipY = y + sa * armBase;
         canvas.drawLine(Offset(x, y), Offset(tipX, tipY), crystalPaint);
 
         // Dendritic V-branch at 58% along each arm (±55°)
-        final bx = x + ca * (arm * 0.56);
-        final by = y + sa * (arm * 0.56);
-        final subLen = arm * 0.36;
+        final bx = x + ca * (armBase * 0.56);
+        final by = y + sa * (armBase * 0.56);
+        final subLen = armBase * 0.36;
         final a1 = angle + 0.96;
         final a2 = angle - 0.96;
         canvas.drawLine(
@@ -1179,98 +1495,239 @@ void _paintChristmasSnow(
         );
       }
       // Crisp icy core
-      fillPaint.color = Colors.white.withValues(
-        alpha: (baseAlpha * 0.95).clamp(0.0, 1.0),
+      fillPaint.color = coreColor.withValues(
+        alpha: (baseAlpha * (festiveGlow ? 0.95 : 0.78)).clamp(0.0, 1.0),
       );
-      canvas.drawCircle(Offset(x, y), compactStrip ? 0.9 : 1.25, fillPaint);
+      canvas.drawCircle(Offset(x, y), compactStrip ? 0.9 : 1.15, fillPaint);
     } else {
+      final radiusScale = festiveGlow ? 1.0 : 0.86;
       final radius =
-          (compactStrip ? 1.1 : 1.35) + depth * (compactStrip ? 1.55 : 2.2);
-      fillPaint.color = const Color(
-        0xFFE6F6FF,
-      ).withValues(alpha: (baseAlpha * 0.28).clamp(0.0, 1.0));
-      canvas.drawCircle(Offset(x, y), radius * 2.0, fillPaint);
-      fillPaint.color =
-          Colors.white.withValues(alpha: baseAlpha.clamp(0.0, 1.0));
+          ((compactStrip ? 1.1 : 1.35) + depth * (compactStrip ? 1.55 : 2.2)) *
+              radiusScale;
+      if (festiveGlow) {
+        fillPaint.color = haloColor.withValues(
+          alpha: (baseAlpha * 0.28).clamp(0.0, 1.0),
+        );
+        canvas.drawCircle(Offset(x, y), radius * 2.0, fillPaint);
+      }
+      fillPaint.color = coreColor.withValues(alpha: baseAlpha.clamp(0.0, 1.0));
       canvas.drawCircle(Offset(x, y), radius, fillPaint);
     }
   }
 }
 
 // ============================================================================
-// 2. NEW YEAR — Real ballistic fireworks (ascent → drag-slowed burst + gravity
-//    parabolic trails + crackle) + rising champagne effervescence bubbles
+// 2. NEW YEAR — Grand Finale: ambient champagne glow + twinkling 4-point star
+//    glints + 3D tumbling metallic confetti ribbons + multi-layer ballistic
+//    fireworks (ascent → flash halo → double-ring chrysanthemum / willow +
+//    secondary crackle sparks) + rising champagne effervescence bubbles.
 // ============================================================================
 void _paintNewYearFireworks(
   Canvas canvas,
   Size size,
   double t,
   int count,
-  double opacityScale, {
+  double rawOpacityScale, {
+  required bool drawTopFrostRim,
   required bool compactStrip,
+  required bool reducedMotion,
+  bool finaleBoost = false,
 }) {
+  final opacityScale = finaleBoost
+      ? (rawOpacityScale * 1.15).clamp(0.0, 1.0)
+      : rawOpacityScale;
   const burstPalettes = <List<Color>>[
-    [Color(0xFFFFF8DC), Color(0xFFFFD166), Color(0xFFFF9F1C)], // Champagne gold
-    [
-      Color(0xFFFFFFFF),
-      Color(0xFFE0C3FC),
-      Color(0xFFA855F7)
-    ], // Silver amethyst
-    [Color(0xFFFFF1E6), Color(0xFFFFB5A7), Color(0xFFF43F5E)], // Rose champagne
-    [Color(0xFFE0FBFC), Color(0xFF98C1D9), Color(0xFF38BDF8)], // Ice starlight
+    [Color(0xFFFFFBEA), Color(0xFFFFD166), Color(0xFFFF9F1C)], // Champagne gold
+    [Color(0xFFFFFFFF), Color(0xFFE0C3FC), Color(0xFFA78BFA)], // Silver amethyst
+    [Color(0xFFFFF1F2), Color(0xFFFDA4AF), Color(0xFFF43F5E)], // Rose champagne
+    [Color(0xFFE0FBFC), Color(0xFF7DD3FC), Color(0xFF38BDF8)], // Electric starlight
+    [Color(0xFFECFDF5), Color(0xFF6EE7B7), Color(0xFFFACC15)], // Emerald gold
+  ];
+  const confettiPalette = <Color>[
+    Color(0xFFFFD166), // Gold foil
+    Color(0xFFFFF3C4), // Champagne ivory
+    Color(0xFFFDA4AF), // Rose gold
+    Color(0xFFE2E8F0), // Platinum silver
+    Color(0xFFC4B5FD), // Soft amethyst
+    Color(0xFF7DD3FC), // Ice prism
   ];
 
   final strokePaint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeCap = StrokeCap.round;
   final fillPaint = Paint()..style = PaintingStyle.fill;
+  final starPath = Path();
 
-  // Fine champagne effervescence streams rising quickly from bottom edge
-  final bubbleCount = compactStrip ? 10 : math.max(12, count ~/ 2);
+  // 0) Soft luminous champagne twilight wash at top edge (zero FBO/blur cost)
+  if (!compactStrip && drawTopFrostRim) {
+    final rimHeight = math.min(96.0, size.height * 0.42);
+    final rimRect = Rect.fromLTWH(0, 0, size.width, rimHeight);
+    final rimPulse = 0.85 + 0.15 * math.sin(t * 1.15);
+    fillPaint.shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        const Color(0xFFFFD166).withValues(
+          alpha: (0.18 * rimPulse * opacityScale).clamp(0.0, 1.0),
+        ),
+        const Color(0xFFC4B5FD).withValues(
+          alpha: (0.07 * opacityScale).clamp(0.0, 1.0),
+        ),
+        Colors.transparent,
+      ],
+    ).createShader(rimRect);
+    canvas.drawRect(rimRect, fillPaint);
+    fillPaint.shader = null;
+  }
+
+  // 1) Twinkling 4-point diamond starlight glints
+  final starCount = reducedMotion
+      ? math.min(5, math.max(3, count ~/ 2))
+      : (compactStrip ? 6 : math.max(10, count ~/ 2));
+  for (var i = 0; i < starCount; i++) {
+    final sx = _hash(i * 47 + 19) * size.width;
+    final sy = _hash(i * 61 + 23) * size.height * (compactStrip ? 0.88 : 0.78);
+    final freq = 1.4 + _hash(i * 23 + 5) * 2.1;
+    final phase = _hash(i * 83 + 11) * math.pi * 2.0;
+    final twinkle = math
+        .pow((0.5 + 0.5 * math.sin(t * freq + phase)).clamp(0.0, 1.0), 2.6)
+        .toDouble();
+    if (twinkle <= 0.08) continue;
+
+    final arm = (compactStrip ? 3.2 : 5.4) * (0.55 + twinkle * 0.75);
+    final inner = arm * 0.24;
+    final starColor = i % 3 == 0
+        ? const Color(0xFFFFE596)
+        : (i % 3 == 1 ? const Color(0xFFFFFFFF) : const Color(0xFFE0C3FC));
+    final alpha = (0.78 * twinkle * opacityScale).clamp(0.0, 1.0);
+
+    fillPaint.color =
+        starColor.withValues(alpha: (alpha * 0.24).clamp(0.0, 1.0));
+    canvas.drawCircle(Offset(sx, sy), arm * 1.15, fillPaint);
+
+    starPath
+      ..reset()
+      ..moveTo(sx, sy - arm)
+      ..lineTo(sx + inner, sy - inner)
+      ..lineTo(sx + arm, sy)
+      ..lineTo(sx + inner, sy + inner)
+      ..lineTo(sx, sy + arm)
+      ..lineTo(sx - inner, sy + inner)
+      ..lineTo(sx - arm, sy)
+      ..lineTo(sx - inner, sy - inner)
+      ..close();
+    fillPaint.color = starColor.withValues(alpha: alpha);
+    canvas.drawPath(starPath, fillPaint);
+  }
+
+  // 2) Fine champagne effervescence bubbles rising smoothly
+  final bubbleCount = reducedMotion
+      ? math.min(6, math.max(3, count ~/ 2))
+      : (compactStrip ? 8 : math.max(12, count ~/ 2));
   for (var b = 0; b < bubbleCount; b++) {
     final streamX = _hash(b * 31 + 7);
     final speed =
-        (compactStrip ? 0.32 : 0.14) * (0.7 + _hash(b * 17 + 3) * 0.7);
+        (compactStrip ? 0.30 : 0.13) * (0.7 + _hash(b * 17 + 3) * 0.7);
     final yNorm = 1.0 - ((_hash(b * 43 + 11) + t * speed) % 1.0);
-    final wobble = math.sin(t * 2.8 + b * 1.9) * 3.0;
+    final wobble = math.sin(t * 2.6 + b * 1.9) * 3.2;
     final x = ((streamX * size.width) + wobble + size.width) % size.width;
     final y = yNorm * size.height;
     final fade =
-        (yNorm / 0.20).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.18).clamp(0.0, 1.0);
+        (yNorm / 0.18).clamp(0.0, 1.0) * ((1.0 - yNorm) / 0.16).clamp(0.0, 1.0);
     if (fade <= 0.02) continue;
-    final r = (compactStrip ? 0.85 : 1.15) + (1.0 - yNorm) * 1.1;
+    final r = (compactStrip ? 0.9 : 1.2) + (1.0 - yNorm) * 1.2;
+    final alpha = (0.38 * fade * opacityScale).clamp(0.0, 1.0);
     strokePaint
-      ..color = const Color(0xFFFFE8A3).withValues(
-        alpha: (0.34 * fade * opacityScale).clamp(0.0, 1.0),
-      )
-      ..strokeWidth = 0.7;
+      ..color = const Color(0xFFFFE8A3).withValues(alpha: alpha)
+      ..strokeWidth = 0.75;
     canvas.drawCircle(Offset(x, y), r, strokePaint);
+    fillPaint.color =
+        Colors.white.withValues(alpha: (alpha * 0.9).clamp(0.0, 1.0));
+    canvas.drawCircle(Offset(x - r * 0.3, y - r * 0.3), r * 0.28, fillPaint);
   }
 
-  // Ballistic fireworks shells
-  final shellCount = compactStrip ? 3 : (count >= 28 ? 5 : 4);
+  // 3) 3D tumbling metallic confetti ribbons
+  final confettiCount = reducedMotion
+      ? math.min(8, math.max(4, count))
+      : (compactStrip ? 10 : math.max(16, count));
+  for (var i = 0; i < confettiCount; i++) {
+    final depth = (i % 3) / 2.0;
+    final seedX = _hash(i * 41 + 13);
+    final seedY = _hash(i * 67 + 29);
+    final seedPhase = _hash(i * 89 + 7) * math.pi * 2.0;
+
+    final fallSpeed = (compactStrip ? 0.16 : 0.068) * (0.62 + depth * 0.68);
+    final yNorm = (seedY + t * fallSpeed) % 1.0;
+    final swingFreq = 1.2 + depth * 0.65;
+    final sway =
+        math.sin(t * swingFreq + seedPhase) * (compactStrip ? 9.0 : 18.0);
+    final x = ((seedX * size.width) + sway + size.width) % size.width;
+    final y = yNorm * size.height;
+
+    final topFade = (yNorm / 0.12).clamp(0.0, 1.0);
+    final bottomFade = ((1.0 - yNorm) / (compactStrip ? 0.20 : 0.24)).clamp(
+      0.0,
+      1.0,
+    );
+    final edgeFade = topFade * bottomFade;
+    if (edgeFade <= 0.01) continue;
+
+    final pitch = math.cos(t * (2.9 + depth * 1.6) + seedPhase);
+    final tilt = math.sin(t * swingFreq + seedPhase) * 0.65 + seedPhase * 0.2;
+    final specular = math.pow(pitch.abs(), 3.2).toDouble();
+    final baseColor = confettiPalette[i % confettiPalette.length];
+    final ribbonColor = Color.lerp(baseColor, Colors.white, specular * 0.58)!;
+    final alpha = ((0.38 + depth * 0.46) * edgeFade * opacityScale).clamp(
+      0.0,
+      1.0,
+    );
+
+    final w = (compactStrip ? 4.0 : 5.8) + depth * 3.0;
+    final h = ((compactStrip ? 1.9 : 2.8) + depth * 1.4) *
+        (0.16 + 0.84 * pitch.abs());
+
+    canvas.save();
+    canvas.translate(x, y);
+    canvas.rotate(tilt);
+    fillPaint.color = ribbonColor.withValues(alpha: alpha);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset.zero, width: w, height: h),
+        const Radius.circular(1.0),
+      ),
+      fillPaint,
+    );
+    canvas.restore();
+  }
+
+  // 4) Multi-layer ballistic fireworks shells (chrysanthemum + golden willow)
+  final maxShells = finaleBoost ? 24 : 12;
+  final shellCount = reducedMotion
+      ? math.min(maxShells, finaleBoost ? 4 : 2)
+      : (compactStrip
+          ? math.min(maxShells, finaleBoost ? 6 : 5)
+          : (finaleBoost ? 24 : math.min(maxShells, count >= 24 ? 6 : 5)));
   for (var s = 0; s < shellCount; s++) {
-    final cycleDur = 3.2 + _hash(s * 29 + 5) * 1.5;
+    final cycleDur = 2.8 + _hash(s * 29 + 5) * 1.3;
     final shifted = t + _hash(s * 53 + 13) * cycleDur;
     final cycleIndex = (shifted / cycleDur).floor();
-    final u = (shifted % cycleDur) / cycleDur; // 0..1 within this rocket cycle
+    final u = (shifted % cycleDur) / cycleDur;
 
-    // Deterministic unique launch/detonation coordinates per rocket burst
     final hSeed = s * 97 + cycleIndex * 31;
-    final targetX = (0.12 + _hash(hSeed + 1) * 0.76) * size.width;
+    final targetX = (0.10 + _hash(hSeed + 1) * 0.80) * size.width;
     final targetY = (compactStrip
-            ? (0.24 + _hash(hSeed + 2) * 0.34)
-            : (0.16 + _hash(hSeed + 2) * 0.36)) *
+            ? (0.22 + _hash(hSeed + 2) * 0.36)
+            : (0.14 + _hash(hSeed + 2) * 0.38)) *
         size.height;
     final launchX =
-        targetX + (_hash(hSeed + 3) - 0.5) * (compactStrip ? 16.0 : 34.0);
+        targetX + (_hash(hSeed + 3) - 0.5) * (compactStrip ? 16.0 : 38.0);
     final colors = burstPalettes[(s + cycleIndex) % burstPalettes.length];
+    final isWillow = (s + cycleIndex) % 3 == 0;
 
-    if (u < 0.22) {
-      // Phase 1: Rocket launch streak ascending with gravity deceleration
-      final p = u / 0.22;
+    if (u < 0.20) {
+      final p = u / 0.20;
       final eased = 1.0 - math.pow(1.0 - p, 2.2).toDouble();
-      final prevP = (p - 0.14).clamp(0.0, 1.0);
+      final prevP = (p - 0.16).clamp(0.0, 1.0);
       final prevEased = 1.0 - math.pow(1.0 - prevP, 2.2).toDouble();
 
       final curX = launchX + (targetX - launchX) * eased;
@@ -1280,50 +1737,61 @@ void _paintNewYearFireworks(
 
       strokePaint
         ..color = colors[1].withValues(
-          alpha: (0.68 * (1.0 - p * 0.25) * opacityScale).clamp(0.0, 1.0),
+          alpha: (0.76 * (1.0 - p * 0.2) * opacityScale).clamp(0.0, 1.0),
         )
-        ..strokeWidth = compactStrip ? 1.15 : 1.5;
+        ..strokeWidth = compactStrip ? 1.4 : 1.75;
       canvas.drawLine(Offset(tailX, tailY), Offset(curX, curY), strokePaint);
 
       fillPaint.color = colors[0].withValues(
-        alpha: (0.92 * opacityScale).clamp(0.0, 1.0),
+        alpha: (0.96 * opacityScale).clamp(0.0, 1.0),
       );
       canvas.drawCircle(
-          Offset(curX, curY), compactStrip ? 1.3 : 1.8, fillPaint);
+          Offset(curX, curY), compactStrip ? 1.7 : 2.1, fillPaint);
     } else {
-      // Phase 2: Aerial detonation — drag-damped radial expansion + gravity drop
-      final dt = (u - 0.22) / 0.78; // 0..1 explosion lifetime
+      final dt = (u - 0.20) / 0.80;
       final maxRadius = (compactStrip
-              ? size.height * 0.52
-              : math.min(size.width * 0.16, size.height * 0.34)) *
-          (0.75 + _hash(hSeed + 4) * 0.45);
-      final gravity = maxRadius * (compactStrip ? 0.55 : 0.72);
+              ? size.height * 0.70
+              : math.min(size.width * 0.21, size.height * 0.36)) *
+          (0.76 + _hash(hSeed + 4) * 0.44);
+      final gravity =
+          maxRadius * (isWillow ? 1.05 : (compactStrip ? 0.55 : 0.72));
 
-      // Initial bright flash at detonation core
-      if (dt < 0.16) {
-        final flashAlpha =
-            ((1.0 - dt / 0.16) * 0.58 * opacityScale).clamp(0.0, 1.0);
-        fillPaint.color = colors[0].withValues(alpha: flashAlpha);
+      if (dt < 0.45) {
+        final haloFade = math.pow(1.0 - dt / 0.45, 1.8).toDouble();
+        fillPaint.color = colors[1].withValues(
+          alpha: (0.20 * haloFade * opacityScale).clamp(0.0, 1.0),
+        );
         canvas.drawCircle(
           Offset(targetX, targetY),
-          maxRadius * (0.14 + dt * 0.8),
+          maxRadius * (0.35 + dt * 0.85),
           fillPaint,
         );
+        if (dt < 0.16) {
+          final flashAlpha =
+              ((1.0 - dt / 0.16) * 0.72 * opacityScale).clamp(0.0, 1.0);
+          fillPaint.color = colors[0].withValues(alpha: flashAlpha);
+          canvas.drawCircle(
+            Offset(targetX, targetY),
+            maxRadius * (0.14 + dt * 0.9),
+            fillPaint,
+          );
+        }
       }
 
-      final rayCount = compactStrip ? 12 : 16;
+      final rayCount = reducedMotion ? 10 : (compactStrip ? 14 : 20);
       for (var r = 0; r < rayCount; r++) {
         final baseAngle = (r / rayCount) * math.pi * 2.0;
-        final jitterAngle = (_hash(hSeed + r * 7) - 0.5) * 0.22;
+        final jitterAngle = (_hash(hSeed + r * 7) - 0.5) * 0.20;
         final angle = baseAngle + jitterAngle;
-        final speedScale = 0.72 + _hash(hSeed + r * 11) * 0.44;
-        final ringScale =
-            (r % 3 == 0) ? 0.62 : 1.0; // inner + outer chrysanthemum shell
+        final speedScale = 0.74 + _hash(hSeed + r * 11) * 0.42;
+        final ringScale = (r % 3 == 0)
+            ? 0.58
+            : ((r % 3 == 1 && !compactStrip) ? 0.82 : 1.0);
 
-        // Exponential air drag: r(t) = R * (1 - e^(-3.1*dt))
-        final dragNow = 1.0 - math.exp(-3.1 * dt);
-        final dtPrev = (dt - 0.085).clamp(0.0, 1.0);
-        final dragPrev = 1.0 - math.exp(-3.1 * dtPrev);
+        final dragK = isWillow ? 2.5 : 3.1;
+        final dragNow = 1.0 - math.exp(-dragK * dt);
+        final dtPrev = (dt - (isWillow ? 0.14 : 0.095)).clamp(0.0, 1.0);
+        final dragPrev = 1.0 - math.exp(-dragK * dtPrev);
 
         final distNow = maxRadius * speedScale * ringScale * dragNow;
         final distPrev = maxRadius * speedScale * ringScale * dragPrev;
@@ -1335,30 +1803,45 @@ void _paintNewYearFireworks(
         final xPrev = targetX + ca * distPrev;
         final yPrev = targetY + sa * distPrev + 0.5 * gravity * dtPrev * dtPrev;
 
-        // Crackle flicker as embers cool
-        final crackle = dt > 0.55
-            ? (0.35 +
-                0.65 * (0.5 + 0.5 * math.sin(t * 24.0 + r * 3.7 + s * 5.1)))
+        final crackle = dt > 0.48
+            ? (0.30 +
+                0.70 * (0.5 + 0.5 * math.sin(t * 28.0 + r * 3.7 + s * 5.1)))
             : 1.0;
-        final fade = math.pow(1.0 - dt, 1.35).toDouble();
-        final alpha = (0.86 * fade * crackle * opacityScale).clamp(0.0, 1.0);
+        final fade = math.pow(1.0 - dt, isWillow ? 1.15 : 1.32).toDouble();
+        final alpha = (0.94 * fade * crackle * opacityScale).clamp(0.0, 1.0);
         if (alpha <= 0.015) continue;
 
         final emberColor =
-            dt < 0.25 ? colors[0] : (dt < 0.62 ? colors[1] : colors[2]);
+            dt < 0.24 ? colors[0] : (dt < 0.62 ? colors[1] : colors[2]);
 
         strokePaint
-          ..color = emberColor.withValues(alpha: alpha * 0.85)
-          ..strokeWidth = (compactStrip ? 0.95 : 1.25) * (1.0 - dt * 0.45);
+          ..color = emberColor.withValues(alpha: (alpha * 0.88).clamp(0.0, 1.0))
+          ..strokeWidth = (compactStrip ? 1.05 : 1.45) * (1.0 - dt * 0.42);
         canvas.drawLine(Offset(xPrev, yPrev), Offset(xNow, yNow), strokePaint);
 
-        fillPaint.color =
-            colors[0].withValues(alpha: (alpha * 0.95).clamp(0.0, 1.0));
+        fillPaint.color = colors[0].withValues(
+          alpha: (alpha * 0.96).clamp(0.0, 1.0),
+        );
         canvas.drawCircle(
           Offset(xNow, yNow),
-          (compactStrip ? 0.95 : 1.35) * (1.0 - dt * 0.35),
+          (compactStrip ? 1.05 : 1.5) * (1.0 - dt * 0.30),
           fillPaint,
         );
+
+        if (!compactStrip &&
+            !reducedMotion &&
+            r % 2 == 0 &&
+            dt > 0.42 &&
+            dt < 0.86) {
+          final sparkSpread = (dt - 0.42) * maxRadius * 0.16;
+          final sAngle = angle + 0.85 * ((r % 4 == 0) ? 1 : -1);
+          final sx = xNow + math.cos(sAngle) * sparkSpread;
+          final sy = yNow + math.sin(sAngle) * sparkSpread + sparkSpread * 0.35;
+          fillPaint.color = colors[1].withValues(
+            alpha: (alpha * 0.72).clamp(0.0, 1.0),
+          );
+          canvas.drawCircle(Offset(sx, sy), 1.05, fillPaint);
+        }
       }
     }
   }
