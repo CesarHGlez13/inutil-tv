@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -808,6 +809,99 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
     }
 }
 
+void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfTier, bool markDirty) {
+    std::string lower = corePath;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    const bool isPerf = (perfTier == "performance" || perfTier == "ultra_low");
+    std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+
+    if (lower.find("dolphin") != std::string::npos) {
+        gEngine.coreVars["dolphin_renderer"] = "Hardware";
+        gEngine.coreVars["dolphin_cpu_core"] = "JITARM64";
+        gEngine.coreVars["dolphin_efb_scale"] = "1x (640x528)";
+        gEngine.coreVars["dolphin_dsp_hle"] = "enabled";
+        gEngine.coreVars["dolphin_dsp_jit"] = "enabled";
+        gEngine.coreVars["dolphin_fastmem"] = "enabled";
+        gEngine.coreVars["dolphin_widescreen"] = "enabled";
+        gEngine.coreVars["dolphin_progressive_scan"] = "enabled";
+        gEngine.coreVars["dolphin_shader_compilation_mode"] = "Synchronous";
+        gEngine.coreVars["dolphin_skip_dupe_frames"] = "enabled";
+        gEngine.coreVars["dolphin_language"] = "Spanish";
+    } else if (lower.find("xemu") != std::string::npos) {
+        // Claves y valores verificados en libretro_xemu.so (retro_core_option_v2_definition).
+        // `opengl` mantiene compatibilidad con el presenter GLES 3.0 del motor cuando API >= 29.
+        gEngine.coreVars["xemu_renderer"] = "opengl";
+        gEngine.coreVars["xemu_cpu_boost"] = "enabled";
+        gEngine.coreVars["xemu_hard_fpu"] = "enabled";
+        gEngine.coreVars["xemu_memory"] = "64";
+        gEngine.coreVars["xemu_vp_workers"] = isPerf ? "1" : "2";
+        gEngine.coreVars["xemu_audio_thread"] = "enabled";
+        gEngine.coreVars["xemu_use_dsp"] = isPerf ? "disabled" : "enabled";
+        gEngine.coreVars["xemu_hrtf"] = "disabled";
+        gEngine.coreVars["xemu_async_pipelines"] = "enabled";
+        gEngine.coreVars["xemu_skip_boot_anim"] = "enabled";
+        gEngine.coreVars["xemu_display_sync"] = "disabled";
+        gEngine.coreVars["xemu_surface_scale"] = "1";
+        gEngine.coreVars["xemu_anisotropic_filtering"] = isPerf ? "1" : "2";
+        gEngine.coreVars["xemu_texture_upscaling"] = isPerf ? "nearest" : "auto";
+        gEngine.coreVars["xemu_aspect_ratio"] = "16:9";
+        gEngine.coreVars["xemu_language"] = "spanish";
+        gEngine.coreVars["xemu_vk_fast_paths"] = "auto";
+        gEngine.coreVars["xemu_fog_carry"] = "auto";
+        gEngine.coreVars["xemu_half_pixel_offset"] = "disabled";
+        gEngine.coreVars["xemu_overscan_crop"] = "auto";
+    } else if (lower.find("xenia") != std::string::npos) {
+        // Claves y valores verificados en libretro_xenia_edge.so (solo Vulkan, 0 refs GLES).
+        gEngine.coreVars["xenia_graphics_api"] = "vulkan";
+        gEngine.coreVars["xenia_draw_resolution_scale"] = "1";
+        gEngine.coreVars["xenia_draw_resolution_scale_threshold"] = "0";
+        gEngine.coreVars["xenia_async_shader_compilation"] = "enabled";
+        gEngine.coreVars["xenia_store_shaders"] = "enabled";
+        gEngine.coreVars["xenia_anisotropic_filtering"] = isPerf ? "0" : "1";
+        gEngine.coreVars["xenia_occlusion_query"] = isPerf ? "fake" : "fast";
+        gEngine.coreVars["xenia_render_target_path"] = "performance";
+        gEngine.coreVars["xenia_readback_resolve"] = "enabled";
+        gEngine.coreVars["xenia_dedicated_xma_thread"] = isPerf ? "disabled" : "enabled";
+        gEngine.coreVars["xenia_xma_decoder"] = "new";
+        gEngine.coreVars["xenia_audio_enabled"] = "enabled";
+        gEngine.coreVars["xenia_audio_channels"] = "stereo";
+        gEngine.coreVars["xenia_widescreen"] = "enabled";
+        gEngine.coreVars["xenia_unlock_framerate"] = "disabled";
+        gEngine.coreVars["xenia_wait_for_frame"] = "disabled";
+        gEngine.coreVars["xenia_protect_zero"] = "enabled";
+        gEngine.coreVars["xenia_apply_patches"] = "enabled";
+        gEngine.coreVars["xenia_user_language"] = "Spanish";
+        gEngine.coreVars["xenia_user_country"] = "Mexico";
+        gEngine.coreVars["xenia_gpu_allow_invalid_fetch_constants"] = "enabled";
+    } else if (lower.find("cemu") != std::string::npos) {
+        // Claves y valores verificados en libretro_cemu.so (API 28, Vulkan/GLES).
+        gEngine.coreVars["cemu_cpu_mode"] = "multicore_recompiler";
+        gEngine.coreVars["cemu_thread_quantum"] = isPerf ? "45000" : "60000";
+        gEngine.coreVars["cemu_internal_resolution"] = isPerf ? "0.5x" : "native";
+        gEngine.coreVars["cemu_accurate_shader_mul"] = isPerf ? "disabled" : "auto";
+        gEngine.coreVars["cemu_async_shader_compile"] = "enabled";
+        gEngine.coreVars["cemu_precompiled_shaders"] = "enabled";
+        gEngine.coreVars["cemu_gx2drawdone_sync"] = "disabled";
+        gEngine.coreVars["cemu_render_ahead"] = "disabled";
+        gEngine.coreVars["cemu_bc1_16bit"] = isPerf ? "enabled" : "disabled";
+        gEngine.coreVars["cemu_vk_accurate_barriers"] = "disabled";
+        gEngine.coreVars["cemu_audio_thread"] = "enabled";
+        gEngine.coreVars["cemu_audio_channels"] = "stereo";
+        gEngine.coreVars["cemu_console_language"] = "Spanish";
+        gEngine.coreVars["cemu_gamepad_motion"] = "disabled";
+        gEngine.coreVars["cemu_number_of_screen_layouts"] = "2";
+        gEngine.coreVars["cemu_screen_layout1"] = "Default Screen";
+    } else {
+        return;
+    }
+
+    if (markDirty) {
+        gEngine.coreVarsDirty.store(true, std::memory_order_release);
+    }
+}
+
 void emulationLoop() {
     using namespace std::chrono;
 
@@ -1346,6 +1440,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     if (gEngine.isPs2Core) {
         applyPs2CoreOptions(perfMode, false);
     }
+    // Wii (Dolphin), Xbox (xemu), Xbox 360 (xenia_edge) y Wii U (Cemu) — opciones verificadas en ELF
+    applyHeavyCoreOptions(corePath, perfMode, false);
 
     void* handle = dlopen(corePath.c_str(), RTLD_LAZY);
     if (!handle) {
@@ -1820,6 +1916,17 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
             gEngine.coreVars["ppsspp_frameskip"] = "disabled";
         }
         gEngine.coreVarsDirty.store(true, std::memory_order_release);
+        gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
+        gEngine.pendingHwFboResize.store(true, std::memory_order_release);
+    } else if (gEngine.coreName.find("Xemu") != std::string::npos ||
+               gEngine.coreName.find("xemu") != std::string::npos ||
+               gEngine.coreName.find("Xenia") != std::string::npos ||
+               gEngine.coreName.find("xenia") != std::string::npos ||
+               gEngine.coreName.find("Cemu") != std::string::npos ||
+               gEngine.coreName.find("cemu") != std::string::npos ||
+               gEngine.coreName.find("Dolphin") != std::string::npos ||
+               gEngine.coreName.find("dolphin") != std::string::npos) {
+        applyHeavyCoreOptions(gEngine.coreName, tier, true);
         gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
         gEngine.pendingHwFboResize.store(true, std::memory_order_release);
     }

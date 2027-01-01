@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -135,9 +136,10 @@ void main() {
       expect(ids, contains('wii_mario_kart'));
     });
 
-    test('fetch_libretro_cores.sh gatea cores pesados tras FETCH_HEAVY_CORES=1 y NO están en jniLibs default', () {
+    test('fetch_libretro_cores.sh descarga xemu/xenia_edge/cemu y cada clave coreOptions existe en su ELF arm64', () {
       final script = File('tool/fetch_libretro_cores.sh').readAsStringSync();
       expect(script, contains('FETCH_HEAVY_CORES'));
+      expect(script, contains('FETCH_HEAVY_ONLY'));
       expect(script, contains('xemu'));
       expect(script, contains('xenia_edge'));
       expect(script, contains('cemu'));
@@ -146,17 +148,58 @@ void main() {
       expect(readme, contains('FETCH_HEAVY_CORES=1'));
       expect(readme, contains('Core no instalado'));
 
-      for (final heavySo in [
-        'libretro_xemu.so',
-        'libretro_xenia_edge.so',
-        'libretro_cemu.so',
-      ]) {
-        expect(
-          File('android/app/src/main/jniLibs/arm64-v8a/$heavySo').existsSync(),
-          isFalse,
-          reason: '$heavySo NO debe incluirse en el APK por defecto',
-        );
+      for (final cid in ['xbox', 'xbox360', 'wiiu']) {
+        final profile = ArcadeConsoleProfiles.unsupported[cid]!;
+        final soFile = File('android/app/src/main/jniLibs/arm64-v8a/${profile.coreFile}');
+        expect(soFile.existsSync(), isTrue, reason: 'Falta ${soFile.path}');
+        final bytes = soFile.readAsBytesSync();
+        expect(bytes.length, greaterThan(10000000));
+        // ELF64 AArch64 (0x7f ELF, class=2, e_machine=183)
+        expect(bytes.sublist(0, 5), equals([0x7f, 0x45, 0x4c, 0x46, 2]));
+        expect(bytes[18] | (bytes[19] << 8), equals(183));
+        final raw = latin1.decode(bytes);
+        final allKeys = <String>{
+          ...profile.coreOptions.keys,
+          for (final m in profile.coreOptionsByTier.values) ...m.keys,
+        };
+        expect(allKeys, isNotEmpty, reason: '$cid requiere coreOptions ELF-verificadas');
+        for (final key in allKeys) {
+          expect(
+            raw.contains('\x00$key\x00'),
+            isTrue,
+            reason: 'Clave "$key" no encontrada en ${profile.coreFile}',
+          );
+        }
+        // Verifica tiers low/mid/high y batería <20% sin quality.
+        const low = ArcadeDeviceTier(tier: 'low', batteryPct: 80);
+        const mid = ArcadeDeviceTier(tier: 'mid', batteryPct: 80);
+        const high = ArcadeDeviceTier(tier: 'high', batteryPct: 80);
+        const lowBat = ArcadeDeviceTier(tier: 'high', batteryPct: 12);
+        expect(profile.perfTierForDevice(low), 'performance');
+        expect(profile.perfTierForDevice(mid), 'performance');
+        expect(profile.perfTierForDevice(high), 'auto');
+        expect(profile.perfTierForDevice(lowBat), 'performance');
+        expect(profile.coreOptionsForDevice(lowBat), isNotEmpty);
       }
+
+      // Catálogo >= 5 ROMs verificadas en xbox/xbox360/wiiu/wii.
+      for (final cid in ['xbox', 'xbox360', 'wiiu']) {
+        final verified = ArcadeCatalogService.heavyClassics
+            .where((g) => g.consoleId == cid && !g.isPendingRom)
+            .toList();
+        expect(verified.length, greaterThanOrEqualTo(5), reason: 'Faltan ROMs para $cid');
+      }
+      final wiiVerified = ArcadeCatalogService.featuredClassics
+          .where((g) => g.consoleId == 'wii' && !g.isPendingRom)
+          .toList();
+      expect(wiiVerified.length, greaterThanOrEqualTo(5), reason: 'Faltan ROMs para wii');
+
+      // Índice de boxarts incluye xbox, xbox360 y wiiu reales.
+      final idxBytes = File('assets/arcade_boxarts_index.bin').readAsBytesSync();
+      final idxMap = jsonDecode(utf8.decode(gzip.decode(idxBytes))) as Map<String, dynamic>;
+      expect((idxMap['xbox'] as List).length, greaterThan(1000));
+      expect((idxMap['xbox360'] as List).length, greaterThanOrEqualTo(12));
+      expect((idxMap['wiiu'] as List).length, greaterThan(500));
     });
 
     test('Kotlin plugin expone getDeviceKind, getCoreExists y mapea Wii + cores pesados opcionales', () {

@@ -515,7 +515,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       ejsCore: 'xemu',
       archiveId: '',
       libretroRepo: 'Microsoft_-_Xbox',
-      extensions: ['.iso', '.xiso'],
+      extensions: ['.xiso', '.iso', '.7z', '.zip'],
       accentHex: 0xFF107C10,
       yearRange: '2001–2009',
       isRetroOnly: false,
@@ -526,7 +526,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       statusBadge: 'Requiere Vulkan',
       coreFile: 'libretro_xemu.so',
       capacityNote:
-          'xemu libretro arm64 (bajo demanda) · 8 GB RAM recomendados · API 29 + Vulkan + BIOS/HDD',
+          'xemu libretro arm64 (22 MB, opengl/vulkan) · 8 GB RAM · API 29 + BIOS/HDD',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -536,7 +536,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       ejsCore: 'xenia_edge',
       archiveId: '',
       libretroRepo: 'Microsoft_-_Xbox_360',
-      extensions: ['.iso', '.xex'],
+      extensions: ['.iso', '.xex', '.7z', '.zip'],
       accentHex: 0xFF22C55E,
       yearRange: '2005–2016',
       isRetroOnly: false,
@@ -547,7 +547,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       statusBadge: 'Requiere Vulkan',
       coreFile: 'libretro_xenia_edge.so',
       capacityNote:
-          'xenia_edge libretro arm64 (bajo demanda) · 8 GB RAM recomendados · API 28 + solo Vulkan',
+          'xenia_edge libretro arm64 (33 MB) · 8 GB RAM · API 28 + solo Vulkan',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -578,7 +578,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       ejsCore: 'cemu',
       archiveId: '',
       libretroRepo: 'Nintendo_-_Wii_U',
-      extensions: ['.wua', '.wud', '.wux'],
+      extensions: ['.wua', '.wud', '.wux', '.zip', '.7z'],
       accentHex: 0xFF0EA5E9,
       yearRange: '2012–2017',
       isRetroOnly: false,
@@ -589,7 +589,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       statusBadge: 'Requiere Vulkan',
       coreFile: 'libretro_cemu.so',
       capacityNote:
-          'cemu libretro arm64 (bajo demanda) · 8 GB RAM recomendados · API 28 + Vulkan + keys.txt',
+          'cemu libretro arm64 (23 MB) · 8 GB RAM · API 28 + Vulkan + keys.txt',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -637,7 +637,7 @@ class ArcadeCatalogService extends ChangeNotifier {
   static String buildLibretroBoxartUrl(String libretroRepo, String rawName) {
     var base = rawName.replaceAll(
       RegExp(
-          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|rvz|wbfs|ciso|gcm)$',
+          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|xiso|xex|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
           caseSensitive: false),
       '',
     );
@@ -663,7 +663,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         rawFileName.contains('/') ? rawFileName.split('/').last : rawFileName;
     var s = baseName.replaceAll(
       RegExp(
-          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|iso|cso|pbp|cue|img|rvz|wbfs|ciso|gcm)$',
+          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|iso|xiso|xex|cso|pbp|cue|img|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
           caseSensitive: false),
       '',
     );
@@ -723,6 +723,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       ].where((g) => kind.isConsoleVisible(g.consoleId)).toList();
 
   static List<ArcadeGame> _buildHeavyClassics() => const [
+        // ── Xbox clásico (xemu libretro arm64 · 7 ROMs HEAD 200 + 7 boxarts 200) ──
         ArcadeGame(
           id: 'xbox_halo2',
           title: 'Halo 2',
@@ -736,35 +737,145 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2004',
           region: 'Español',
           description:
-              'Shooter icónico de Xbox clásico. Requiere 8 GB RAM, Vulkan, API 29 y core xemu bajo demanda.',
+              'Shooter icónico de Xbox clásico. Requiere 8 GB RAM, API 29, BIOS/HDD propios y core xemu.',
           boxartUrl:
               'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Halo%202%20(Spain%2C%20Mexico)%20(En%2CJa%2CFr%2CDe%2CEs%2CIt%2CZh%2CKo).png',
           isFeatured: true,
           badge: 'Requiere Vulkan · 8 GB RAM',
           rating: 4.9,
           maxPlayers: 4,
-          multiplayerNote: 'Solo teléfono · Core xemu opcional',
+          multiplayerNote: 'Solo teléfono · Core xemu (API 29)',
         ),
         ArcadeGame(
-          id: 'xbox_fable',
-          title: 'Fable: The Lost Chapters',
+          id: 'xbox_halo_ce',
+          title: 'Halo: Combat Evolved',
           consoleId: 'xbox',
-          archiveId: '',
-          fileName: '',
-          sourceUrl: '',
-          sizeBytes: 0,
-          genre: 'Aventura / RPG',
+          archiveId: 'halo-combat-evolved-usa-rev-2.xiso',
+          fileName: 'Halo - Combat Evolved (USA) (Rev 1).xiso.iso',
+          sourceUrl:
+              'https://archive.org/download/halo-combat-evolved-usa-rev-2.xiso/Halo%20-%20Combat%20Evolved%20%28USA%29%20%28Rev%201%29.xiso.iso',
+          sizeBytes: 3546677248,
+          genre: 'Acción',
+          year: '2001',
+          region: 'USA',
+          description:
+              'El debut de Master Chief en formato XISO nativo listo para xemu (8 GB RAM, API 29).',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Halo%20-%20Combat%20Evolved%20(USA).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · XISO listo para xemu',
+        ),
+        ArcadeGame(
+          id: 'xbox_jsrf',
+          title: 'Jet Set Radio Future',
+          consoleId: 'xbox',
+          archiveId: 'jsrf-xbox-',
+          fileName: 'Jet Set Radio Future (USA).iso',
+          sourceUrl:
+              'https://archive.org/download/jsrf-xbox-/Jet%20Set%20Radio%20Future%20%28USA%29.iso',
+          sizeBytes: 2502426624,
+          genre: 'Acción',
+          year: '2002',
+          region: 'USA',
+          description:
+              'Clásico exclusivo cel-shaded de SEGA para Xbox original (XISO + XBE, 8 GB RAM, API 29).',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/JSRF%20-%20Jet%20Set%20Radio%20Future%20(USA).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.8,
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · Core xemu (API 29)',
+        ),
+        ArcadeGame(
+          id: 'xbox_burnout3',
+          title: 'Burnout 3: Takedown',
+          consoleId: 'xbox',
+          archiveId: 'burnout-3-takedown-usa-fixed',
+          fileName: 'Burnout 3 Takedown (USA) FIXED.7z',
+          sourceUrl:
+              'https://archive.org/download/burnout-3-takedown-usa-fixed/Burnout%203%20Takedown%20%28USA%29%20FIXED.7z',
+          sizeBytes: 1498127129,
+          genre: 'Carreras',
+          year: '2004',
+          region: 'USA',
+          description:
+              'Velocidad arcade y choques espectaculares en Xbox clásico (parcheado para xemu, 8 GB RAM).',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Burnout%203%20-%20Takedown%20(USA).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core xemu (API 29)',
+        ),
+        ArcadeGame(
+          id: 'xbox_conker',
+          title: 'Conker: Live & Reloaded',
+          consoleId: 'xbox',
+          archiveId: 'conker-live-and-reloaded_202108',
+          fileName: 'Conker Live and Reloaded.iso',
+          sourceUrl:
+              'https://archive.org/download/conker-live-and-reloaded_202108/Conker%20Live%20and%20Reloaded.iso',
+          sizeBytes: 4692725760,
+          genre: 'Plataformas',
           year: '2005',
           region: 'Español',
           description:
-              'RPG de acción de Xbox clásico. ROM verificada pendiente y requiere core xemu (Vulkan, 8 GB RAM).',
+              'Remake irreverente de Rare para Xbox clásico en ISO lista para xemu (8 GB RAM, API 29).',
           boxartUrl:
-              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Fable%20-%20The%20Lost%20Chapters%20(USA)%20(En%2CEs).png',
-          badge: 'ROM pendiente',
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Conker%20-%20Live%20_%20Reloaded%20(USA)%20(En%2CJa%2CFr%2CDe%2CEs%2CIt).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
           rating: 4.7,
-          maxPlayers: 1,
-          multiplayerNote: 'Solo teléfono · ROM pendiente',
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · Core xemu (API 29)',
         ),
+        ArcadeGame(
+          id: 'xbox_ninja_gaiden_black',
+          title: 'Ninja Gaiden Black',
+          consoleId: 'xbox',
+          archiveId: 'ninja-gaiden-black',
+          fileName: 'Ninja Gaiden Black.iso',
+          sourceUrl:
+              'https://archive.org/download/ninja-gaiden-black/Ninja%20Gaiden%20Black.iso',
+          sizeBytes: 6337134592,
+          genre: 'Acción',
+          year: '2005',
+          region: 'USA',
+          description:
+              'La edición definitiva de Team Ninja en Xbox original. Requiere 8 GB RAM, API 29 y core xemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Ninja%20Gaiden%20Black%20(USA)%20(En%2CJa).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core xemu (API 29)',
+        ),
+        ArcadeGame(
+          id: 'xbox_panzer_orta',
+          title: 'Panzer Dragoon Orta',
+          consoleId: 'xbox',
+          archiveId: 'panzer-dragoon-orta-eu-jp-us-2002-rail-shooter-iso-xbox',
+          fileName:
+              'Panzer Dragoon Orta (EU) (2002) (Rail Shooter) (ISO) (Xbox).zip',
+          sourceUrl:
+              'https://archive.org/download/panzer-dragoon-orta-eu-jp-us-2002-rail-shooter-iso-xbox/Panzer%20Dragoon%20Orta%20%28EU%29%20%282002%29%20%28Rail%20Shooter%29%20%28ISO%29%20%28Xbox%29.zip',
+          sizeBytes: 2286636440,
+          genre: 'Acción',
+          year: '2002',
+          region: 'Europa',
+          description:
+              'Rail shooter clásico exclusivo de SEGA en Xbox original. Requiere 8 GB RAM, API 29 y xemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Panzer%20Dragoon%20Orta%20(USA).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.8,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core xemu (API 29)',
+        ),
+        // ── Xbox 360 (xenia_edge libretro arm64 · 8 ROMs HEAD 200 · 4 boxarts en Libretro) ──
         ArcadeGame(
           id: 'xbox360_gta4',
           title: 'Grand Theft Auto IV',
@@ -778,13 +889,13 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2008',
           region: 'USA',
           description:
-              'Liberty City en Xbox 360. Requiere 8 GB RAM, solo Vulkan (API 28+) y core xenia_edge bajo demanda.',
+              'Liberty City en Xbox 360. Requiere 8 GB RAM, solo Vulkan (API 28+) y core xenia_edge.',
           boxartUrl: '',
           isFeatured: true,
           badge: 'Requiere Vulkan · 8 GB RAM',
           rating: 4.9,
           maxPlayers: 1,
-          multiplayerNote: 'Solo teléfono · Core xenia_edge opcional',
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
         ),
         ArcadeGame(
           id: 'xbox360_halo3_odst',
@@ -804,11 +915,138 @@ class ArcadeCatalogService extends ChangeNotifier {
           badge: 'Requiere Vulkan · 8 GB RAM',
           rating: 4.8,
           maxPlayers: 4,
-          multiplayerNote: 'Solo teléfono · Core xenia_edge opcional',
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
         ),
         ArcadeGame(
+          id: 'xbox360_bayonetta',
+          title: 'Bayonetta',
+          consoleId: 'xbox360',
+          archiveId: 'bayonetta.7z',
+          fileName: 'bayonetta.7z',
+          sourceUrl:
+              'https://archive.org/download/bayonetta.7z/bayonetta.7z',
+          sizeBytes: 7268250534,
+          genre: 'Acción',
+          year: '2010',
+          region: 'USA',
+          description:
+              'Hack and slash de PlatinumGames en Xbox 360. Requiere 8 GB RAM, solo Vulkan y xenia_edge.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox_360/master/Named_Boxarts/Bayonetta%20(USA).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
+        ),
+        ArcadeGame(
+          id: 'xbox360_catherine',
+          title: 'Catherine',
+          consoleId: 'xbox360',
+          archiveId: 'catherine_202205',
+          fileName: 'Catherine.iso',
+          sourceUrl:
+              'https://archive.org/download/catherine_202205/Catherine.iso',
+          sizeBytes: 5616439296,
+          genre: 'Puzzle',
+          year: '2011',
+          region: 'USA',
+          description:
+              'Puzzle narrativo de Atlus para Xbox 360. Requiere 8 GB RAM, solo Vulkan y xenia_edge.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox_360/master/Named_Boxarts/Catherine%20(USA).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.7,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
+        ),
+        ArcadeGame(
+          id: 'xbox360_portal2',
+          title: 'Portal 2',
+          consoleId: 'xbox360',
+          archiveId: 'portal-2_202205',
+          fileName: 'Portal 2.iso',
+          sourceUrl:
+              'https://archive.org/download/portal-2_202205/Portal%202.iso',
+          sizeBytes: 4952748032,
+          genre: 'Puzzle',
+          year: '2011',
+          region: 'USA',
+          description:
+              'Aventura de física y cooperativo de Valve en Xbox 360. Requiere 8 GB RAM, solo Vulkan y xenia_edge.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox_360/master/Named_Boxarts/Portal%202%20(USA).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
+        ),
+        ArcadeGame(
+          id: 'xbox360_lollipop_chainsaw',
+          title: 'Lollipop Chainsaw',
+          consoleId: 'xbox360',
+          archiveId: 'lollipop-chainsaw',
+          fileName: 'Lollipop Chainsaw.iso',
+          sourceUrl:
+              'https://archive.org/download/lollipop-chainsaw/Lollipop%20Chainsaw.iso',
+          sizeBytes: 5478051840,
+          genre: 'Acción',
+          year: '2012',
+          region: 'USA',
+          description:
+              'Acción arcade de Grasshopper Manufacture en Xbox 360. Requiere 8 GB RAM, solo Vulkan y xenia_edge.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox_360/master/Named_Boxarts/Lollipop%20Chainsaw%20(Japan).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
+        ),
+        ArcadeGame(
+          id: 'xbox360_gears2',
+          title: 'Gears of War 2',
+          consoleId: 'xbox360',
+          archiveId: 'gears-of-war-2_202311',
+          fileName: 'Gears of War 2.iso',
+          sourceUrl:
+              'https://archive.org/download/gears-of-war-2_202311/Gears%20of%20War%202.iso',
+          sizeBytes: 7835492352,
+          genre: 'Acción',
+          year: '2008',
+          region: 'USA',
+          description:
+              'Shooter táctico exclusivo de Xbox 360. Requiere 8 GB RAM, solo Vulkan y xenia_edge.',
+          boxartUrl: '',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.8,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
+        ),
+        ArcadeGame(
+          id: 'xbox360_dead_rising2',
+          title: 'Dead Rising 2',
+          consoleId: 'xbox360',
+          archiveId: 'DEADRISING2XBOX360GODFORMAT',
+          fileName: 'Dead Rising 2 (NTSC).zip',
+          sourceUrl:
+              'https://archive.org/download/DEADRISING2XBOX360GODFORMAT/Dead%20Rising%202%20%28NTSC%29.zip',
+          sizeBytes: 6117370676,
+          genre: 'Acción',
+          year: '2010',
+          region: 'USA',
+          description:
+              'Supervivencia zombie en Fortune City (formato GoD para Xenia). Requiere 8 GB RAM y solo Vulkan.',
+          boxartUrl: '',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.6,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge (Vulkan)',
+        ),
+        // ── Xbox One (sin core libretro ni emulador móvil real) ──
+        ArcadeGame(
           id: 'xbox_one_pending',
-          title: 'Xbox One (próximamente)',
+          title: 'Xbox One (sin core)',
           consoleId: 'xbox_one',
           archiveId: '',
           fileName: '',
@@ -818,13 +1056,14 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2013',
           region: 'Global',
           description:
-              'Plataforma listada por transparencia: sin core libretro arm64 ni emulador móvil estable (12 GB RAM estimados).',
+              'Plataforma listada por transparencia: sin core libretro arm64 (xenia_one/xbone/xwine1 404) ni repo de carátulas (404).',
           boxartUrl: '',
           badge: 'ROM pendiente',
           rating: 0.0,
           maxPlayers: 1,
           multiplayerNote: 'Sin core estable',
         ),
+        // ── Nintendo Wii U (cemu libretro arm64 · 8 ROMs HEAD 200 + 8 boxarts 200) ──
         ArcadeGame(
           id: 'wiiu_sm3dw',
           title: 'Super Mario 3D World',
@@ -838,14 +1077,14 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2013',
           region: 'USA',
           description:
-              'Plataformas cooperativo de Wii U. Requiere 8 GB RAM, Vulkan (API 28+), keys.txt y core Cemu bajo demanda.',
+              'Plataformas cooperativo de Wii U. Requiere 8 GB RAM, Vulkan (API 28+), keys.txt y core Cemu.',
           boxartUrl:
               'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Super%20Mario%203D%20World%20(USA)%20(En%2CFr%2CEs).png',
           isFeatured: true,
           badge: 'Requiere Vulkan · 8 GB RAM',
           rating: 4.9,
           maxPlayers: 4,
-          multiplayerNote: 'Solo teléfono · Core Cemu opcional',
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
         ),
         ArcadeGame(
           id: 'wiiu_wind_waker_hd',
@@ -860,18 +1099,146 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2013',
           region: 'USA',
           description:
-              'Aventura en alta definición para Wii U (formato .wua). Requiere 8 GB RAM, Vulkan y core Cemu bajo demanda.',
+              'Aventura en alta definición para Wii U (formato .wua nativo Cemu). Requiere 8 GB RAM y Vulkan.',
           boxartUrl:
               'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Legend%20of%20Zelda%2C%20The%20-%20The%20Wind%20Waker%20HD%20(USA%2C%20Asia)%20(En%2CFr%2CEs).png',
           isFeatured: true,
           badge: 'Requiere Vulkan · 8 GB RAM',
           rating: 4.9,
           maxPlayers: 1,
-          multiplayerNote: 'Solo teléfono · Core Cemu opcional',
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
         ),
         ArcadeGame(
+          id: 'wiiu_mk8',
+          title: 'Mario Kart 8',
+          consoleId: 'wiiu',
+          archiveId: 'mario-kart-8-000500001010-ec-00',
+          fileName: 'MARIO KART 8 [000500001010EC00].zip',
+          sourceUrl:
+              'https://archive.org/download/mario-kart-8-000500001010-ec-00/MARIO%20KART%208%20%5B000500001010EC00%5D.zip',
+          sizeBytes: 4412328069,
+          genre: 'Carreras',
+          year: '2014',
+          region: 'USA',
+          description:
+              'Carreras antigravedad de Nintendo Wii U. Requiere 8 GB RAM, Vulkan (API 28+) y core Cemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Mario%20Kart%208%20(USA)%20(En%2CFr%2CEs).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
+        ),
+        ArcadeGame(
+          id: 'wiiu_twilight_princess_hd',
+          title: 'The Legend of Zelda: Twilight Princess HD',
+          consoleId: 'wiiu',
+          archiveId: 'twilight-princess-hd.-7z',
+          fileName: 'Twilight Princess HD.7z',
+          sourceUrl:
+              'https://archive.org/download/twilight-princess-hd.-7z/Twilight%20Princess%20HD.7z',
+          sizeBytes: 4241185240,
+          genre: 'Aventura / RPG',
+          year: '2016',
+          region: 'USA',
+          description:
+              'Remasterización HD del clásico de Hyrule en Wii U. Requiere 8 GB RAM, Vulkan y core Cemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Legend%20of%20Zelda%2C%20The%20-%20Twilight%20Princess%20HD%20(USA)%20(En%2CFr%2CEs)%20(Rev%202).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.8,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
+        ),
+        ArcadeGame(
+          id: 'wiiu_dkc_tf',
+          title: 'Donkey Kong Country: Tropical Freeze',
+          consoleId: 'wiiu',
+          archiveId: 'donkey-kong-country-tropical-freeze-0005000010137-f-00',
+          fileName: 'Donkey Kong Country Tropical Freeze [0005000010137F00].zip',
+          sourceUrl:
+              'https://archive.org/download/donkey-kong-country-tropical-freeze-0005000010137-f-00/Donkey%20Kong%20Country%20Tropical%20Freeze%20%5B0005000010137F00%5D.zip',
+          sizeBytes: 11606920228,
+          genre: 'Plataformas',
+          year: '2014',
+          region: 'USA',
+          description:
+              'Plataformas de precisión de Retro Studios para Wii U. Requiere 8 GB RAM, Vulkan y core Cemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Donkey%20Kong%20Country%20-%20Tropical%20Freeze%20(USA)%20(En%2CFr%2CEs).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.8,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
+        ),
+        ArcadeGame(
+          id: 'wiiu_splatoon',
+          title: 'Splatoon',
+          consoleId: 'wiiu',
+          archiveId: 'splatoon_202511',
+          fileName: 'Splatoon [0005000010176900].zip',
+          sourceUrl:
+              'https://archive.org/download/splatoon_202511/Splatoon%20%5B0005000010176900%5D.zip',
+          sizeBytes: 1816766526,
+          genre: 'Acción',
+          year: '2015',
+          region: 'USA',
+          description:
+              'El shooter de tinta original de Nintendo Wii U. Requiere 8 GB RAM, Vulkan y core Cemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Splatoon%20(USA)%20(En%2CFr%2CEs).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.7,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
+        ),
+        ArcadeGame(
+          id: 'wiiu_pikmin3',
+          title: 'Pikmin 3',
+          consoleId: 'wiiu',
+          archiveId: 'pikmin-3-000500001012-bd-00',
+          fileName: 'PIKMIN 3 [000500001012BD00].zip',
+          sourceUrl:
+              'https://archive.org/download/pikmin-3-000500001012-bd-00/PIKMIN%203%20%5B000500001012BD00%5D.zip',
+          sizeBytes: 4135618891,
+          genre: 'Estrategia',
+          year: '2013',
+          region: 'USA',
+          description:
+              'Estrategia y exploración cooperativa en PNF-404 para Wii U. Requiere 8 GB RAM, Vulkan y Cemu.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Pikmin%203%20(USA).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.7,
+          maxPlayers: 2,
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
+        ),
+        ArcadeGame(
+          id: 'wiiu_captain_toad',
+          title: 'Captain Toad: Treasure Tracker',
+          consoleId: 'wiiu',
+          archiveId: 'captain-toad-treasure-tracker-us',
+          fileName: 'Captain Toad Treasure Tracker (US).wua',
+          sourceUrl:
+              'https://archive.org/download/captain-toad-treasure-tracker-us/Captain%20Toad%20Treasure%20Tracker%20%28US%29.wua',
+          sizeBytes: 1138807061,
+          genre: 'Puzzle',
+          year: '2014',
+          region: 'USA',
+          description:
+              'Dioramas de ingenio en formato .wua nativo Cemu (1.1 GB). Requiere 8 GB RAM y Vulkan.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Captain%20Toad%20-%20Treasure%20Tracker%20(USA)%20(En%2CFr%2CEs).png',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.7,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
+        ),
+        // ── Nintendo Switch (sin core libretro arm64 ni repo de carátulas) ──
+        ArcadeGame(
           id: 'switch_botw',
-          title: 'The Legend of Zelda: Breath of the Wild',
+          title: 'The Legend of Zelda: Breath of the Wild (sin core)',
           consoleId: 'switch',
           archiveId: '',
           fileName: '',
@@ -881,7 +1248,7 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Nintendo Switch: sin core libretro arm64 estable ni ROM pública verificada (8 GB RAM estimados + prod.keys).',
+              'Nintendo Switch: sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404).',
           boxartUrl: '',
           badge: 'ROM pendiente',
           rating: 4.9,
@@ -890,7 +1257,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         ),
         ArcadeGame(
           id: 'switch_mk8d',
-          title: 'Mario Kart 8 Deluxe',
+          title: 'Mario Kart 8 Deluxe (sin core)',
           consoleId: 'switch',
           archiveId: '',
           fileName: '',
@@ -900,7 +1267,7 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Nintendo Switch: sin core libretro arm64 estable ni ROM pública verificada (8 GB RAM estimados + prod.keys).',
+              'Nintendo Switch: sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404).',
           boxartUrl: '',
           badge: 'ROM pendiente',
           rating: 4.8,
@@ -1748,6 +2115,66 @@ class ArcadeCatalogService extends ChangeNotifier {
         multiplayerNote: 'Hasta 4J · Dolphin GLES/SW sin BIOS',
         desc: 'Motos, karts, circuitos clásicos y pistas legendarias de Nintendo Wii.',
         boxartOverrideName: 'Mario Kart Wii (USA)',
+      ),
+      g(
+        id: 'wii_ssbb',
+        title: 'Super Smash Bros. Brawl',
+        consoleId: 'wii',
+        archiveIdOverride: 'super-smash-bros-brawl-wbfs-rom',
+        fileName: 'Super Smash Bros Brawl.zip',
+        sizeKb: 2444625,
+        genre: 'Lucha',
+        year: '2008',
+        rating: 4.9,
+        maxPlayers: 4,
+        multiplayerNote: 'Hasta 4J · Dolphin GLES/SW sin BIOS',
+        desc: 'El crossover definitivo de lucha para 4 jugadores en Nintendo Wii.',
+        boxartOverrideName: 'Super Smash Bros. Brawl (USA) (Rev 1)',
+      ),
+      g(
+        id: 'wii_kirby_adventure',
+        title: "Kirby's Adventure Wii",
+        consoleId: 'wii',
+        archiveIdOverride: 'kirbys-adventure-wii-europe-en-fr-de-es-it',
+        fileName: "Kirby's Adventure Wii (Europe) (En,Fr,De,Es,It).zip",
+        sizeKb: 584504,
+        genre: 'Plataformas',
+        year: '2011',
+        rating: 4.7,
+        maxPlayers: 4,
+        multiplayerNote: 'Hasta 4J · Dolphin GLES/SW sin BIOS',
+        desc: 'Aventura cooperativa de plataformas en español para hasta 4 jugadores en Wii.',
+        boxartOverrideName: "Kirby's Adventure Wii (Europe)",
+      ),
+      g(
+        id: 'wii_sports',
+        title: 'Wii Sports',
+        consoleId: 'wii',
+        archiveIdOverride: 'wii-sports-version-1.0',
+        fileName: 'Wii Sports Version 1.0.iso',
+        sizeKb: 395584,
+        genre: 'Deportes',
+        year: '2006',
+        rating: 4.8,
+        maxPlayers: 4,
+        multiplayerNote: 'Hasta 4J · Dolphin GLES/SW sin BIOS',
+        desc: 'El clásico de tenis, bolos, béisbol, golf y boxeo que definió a Nintendo Wii.',
+        boxartOverrideName: 'Wii Sports (USA)',
+      ),
+      g(
+        id: 'wii_smas',
+        title: 'Super Mario All-Stars',
+        consoleId: 'wii',
+        archiveIdOverride: 'supermarioallstarswii',
+        fileName: 'Super Mario All-Stars.wbfs',
+        sizeKb: 18432,
+        genre: 'Plataformas',
+        year: '2010',
+        rating: 4.8,
+        maxPlayers: 2,
+        multiplayerNote: 'Hasta 2J · Dolphin GLES/SW sin BIOS',
+        desc: 'Edición especial 25 aniversario de Wii con los clásicos Super Mario Bros. en 18 MB.',
+        boxartOverrideName: 'Super Mario All-Stars (USA)',
       ),
 
       // ── Maquinitas Arcade (Neo Geo · CPS1/2/3 · Reyes del Multijugador) ────

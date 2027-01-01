@@ -1,3 +1,7 @@
+## 3.3.117
+
+- Xbox, Xbox 360 y Wii U preparadas: cores arm64 descargados, perfiles optimizados por gama, catalogo y caratulas verificadas. Switch y Xbox One quedan como placeholder sin core real.
+
 ## 3.3.116
 
 - Descargas de mods en segundo plano con progreso global, reanudacion y sincronizacion (fin del pendiente archivo).

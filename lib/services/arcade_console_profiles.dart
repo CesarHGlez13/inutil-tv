@@ -12,6 +12,7 @@ class ArcadeConsoleProfile {
   final String coreSo;
   final Map<String, String> perfTierByDeviceTier;
   final Map<String, String> coreOptions;
+  final Map<String, Map<String, String>> coreOptionsByTier;
   final bool biosRequired;
   final List<String> biosFiles;
   final String biosSubdir;
@@ -34,6 +35,7 @@ class ArcadeConsoleProfile {
     required this.coreSo,
     required this.perfTierByDeviceTier,
     required this.coreOptions,
+    this.coreOptionsByTier = const {},
     required this.biosRequired,
     this.biosFiles = const [],
     this.biosSubdir = '',
@@ -76,6 +78,14 @@ class ArcadeConsoleProfile {
       return 'auto';
     }
     return candidate;
+  }
+
+  /// Opciones efectivas del core según tier del equipo, batería (<20%) y estado térmico.
+  Map<String, String> coreOptionsForDevice(ArcadeDeviceTier device) {
+    final tier = perfTierForDevice(device);
+    final override = coreOptionsByTier[tier];
+    if (override == null || override.isEmpty) return coreOptions;
+    return {...coreOptions, ...override};
   }
 }
 
@@ -456,6 +466,10 @@ class ArcadeConsoleProfiles {
 
   /// Plataformas investigadas que NO cuentan con core libretro arm64 estable
   /// compatible con este motor (minSdk 24 + OpenGL ES 3.0 sin Vulkan).
+  ///
+  /// Las claves y valores de [coreOptions] / [coreOptionsByTier] para `xbox`,
+  /// `xbox360` y `wiiu` fueron verificados literalmente contra el ELF
+  /// `arm64-v8a` (`retro_core_option_v2_definition`) en `jniLibs/arm64-v8a/`.
   static const Map<String, ArcadeConsoleProfile> unsupported = {
     'xbox': ArcadeConsoleProfile(
       consoleId: 'xbox',
@@ -466,15 +480,58 @@ class ArcadeConsoleProfiles {
       requiresVulkan: true,
       minApi: 29,
       statusBadge: 'Requiere Vulkan',
-      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
-      coreOptions: {},
+      perfTierByDeviceTier: {
+        'low': 'performance',
+        'mid': 'performance',
+        'high': 'auto',
+      },
+      coreOptions: {
+        'xemu_renderer': 'opengl',
+        'xemu_cpu_boost': 'enabled',
+        'xemu_hard_fpu': 'enabled',
+        'xemu_memory': '64',
+        'xemu_vp_workers': '2',
+        'xemu_audio_thread': 'enabled',
+        'xemu_use_dsp': 'enabled',
+        'xemu_hrtf': 'disabled',
+        'xemu_async_pipelines': 'enabled',
+        'xemu_skip_boot_anim': 'enabled',
+        'xemu_display_sync': 'disabled',
+        'xemu_surface_scale': '1',
+        'xemu_anisotropic_filtering': '1',
+        'xemu_texture_upscaling': 'nearest',
+        'xemu_aspect_ratio': '16:9',
+        'xemu_language': 'spanish',
+        'xemu_vk_fast_paths': 'auto',
+        'xemu_fog_carry': 'auto',
+        'xemu_half_pixel_offset': 'disabled',
+        'xemu_overscan_crop': 'auto',
+      },
+      coreOptionsByTier: {
+        'performance': {
+          'xemu_vp_workers': '1',
+          'xemu_surface_scale': '1',
+          'xemu_anisotropic_filtering': '1',
+          'xemu_texture_upscaling': 'nearest',
+          'xemu_hrtf': 'disabled',
+          'xemu_use_dsp': 'disabled',
+        },
+        'auto': {
+          'xemu_vp_workers': '2',
+          'xemu_surface_scale': '1',
+          'xemu_anisotropic_filtering': '2',
+          'xemu_texture_upscaling': 'auto',
+          'xemu_use_dsp': 'enabled',
+        },
+      },
       biosRequired: true,
       biosFiles: ['mcpx_1.0.bin', 'Complex_4627.bin', 'xbox_hdd.qcow2'],
-      romExtensions: ['.iso', '.xiso'],
+      biosSubdir: 'xemu',
+      romExtensions: ['.xiso', '.iso', '.7z', '.zip'],
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'No soportada aún — xemu libretro arm64 (22.0 MB) requiere Android API 29 (app minSdk 24), 8 GB RAM, BIOS/HDD propios y presentación Vulkan — pendiente',
+          'No soportada aún — xemu libretro arm64 (22.0 MB, opengl/vulkan) requiere Android API 29 (app minSdk 24), 8 GB RAM y BIOS/HDD propios — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -487,10 +544,52 @@ class ArcadeConsoleProfiles {
       requiresVulkan: true,
       minApi: 28,
       statusBadge: 'Requiere Vulkan',
-      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
-      coreOptions: {},
+      perfTierByDeviceTier: {
+        'low': 'performance',
+        'mid': 'performance',
+        'high': 'auto',
+      },
+      coreOptions: {
+        'xenia_graphics_api': 'vulkan',
+        'xenia_draw_resolution_scale': '1',
+        'xenia_draw_resolution_scale_threshold': '0',
+        'xenia_async_shader_compilation': 'enabled',
+        'xenia_store_shaders': 'enabled',
+        'xenia_anisotropic_filtering': '0',
+        'xenia_occlusion_query': 'fake',
+        'xenia_render_target_path': 'performance',
+        'xenia_readback_resolve': 'enabled',
+        'xenia_dedicated_xma_thread': 'disabled',
+        'xenia_xma_decoder': 'new',
+        'xenia_audio_enabled': 'enabled',
+        'xenia_audio_channels': 'stereo',
+        'xenia_widescreen': 'enabled',
+        'xenia_unlock_framerate': 'disabled',
+        'xenia_wait_for_frame': 'disabled',
+        'xenia_protect_zero': 'enabled',
+        'xenia_apply_patches': 'enabled',
+        'xenia_user_language': 'Spanish',
+        'xenia_user_country': 'Mexico',
+        'xenia_gpu_allow_invalid_fetch_constants': 'enabled',
+      },
+      coreOptionsByTier: {
+        'performance': {
+          'xenia_draw_resolution_scale': '1',
+          'xenia_anisotropic_filtering': '0',
+          'xenia_occlusion_query': 'fake',
+          'xenia_render_target_path': 'performance',
+          'xenia_dedicated_xma_thread': 'disabled',
+        },
+        'auto': {
+          'xenia_draw_resolution_scale': '1',
+          'xenia_anisotropic_filtering': '1',
+          'xenia_occlusion_query': 'fast',
+          'xenia_render_target_path': 'performance',
+          'xenia_dedicated_xma_thread': 'enabled',
+        },
+      },
       biosRequired: false,
-      romExtensions: ['.iso', '.xex'],
+      romExtensions: ['.iso', '.xex', '.7z', '.zip'],
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
@@ -514,7 +613,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 ni emulador móvil real (12 GB RAM estimados) — pendiente',
+          'Sin core libretro arm64 ni emulador móvil real (xenia_one/xbone/xwine1 HTTP 404, 12 GB RAM estimados) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -527,15 +626,55 @@ class ArcadeConsoleProfiles {
       requiresVulkan: true,
       minApi: 28,
       statusBadge: 'Requiere Vulkan',
-      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
-      coreOptions: {},
+      perfTierByDeviceTier: {
+        'low': 'performance',
+        'mid': 'performance',
+        'high': 'auto',
+      },
+      coreOptions: {
+        'cemu_cpu_mode': 'multicore_recompiler',
+        'cemu_thread_quantum': '45000',
+        'cemu_internal_resolution': '0.75x',
+        'cemu_accurate_shader_mul': 'disabled',
+        'cemu_async_shader_compile': 'enabled',
+        'cemu_precompiled_shaders': 'enabled',
+        'cemu_gx2drawdone_sync': 'disabled',
+        'cemu_render_ahead': 'disabled',
+        'cemu_bc1_16bit': 'enabled',
+        'cemu_vk_accurate_barriers': 'disabled',
+        'cemu_audio_thread': 'enabled',
+        'cemu_audio_channels': 'stereo',
+        'cemu_console_language': 'Spanish',
+        'cemu_gamepad_motion': 'disabled',
+        'cemu_number_of_screen_layouts': '2',
+        'cemu_screen_layout1': 'Default Screen',
+      },
+      coreOptionsByTier: {
+        'performance': {
+          'cemu_internal_resolution': '0.5x',
+          'cemu_thread_quantum': '45000',
+          'cemu_accurate_shader_mul': 'disabled',
+          'cemu_gx2drawdone_sync': 'disabled',
+          'cemu_bc1_16bit': 'enabled',
+          'cemu_vk_accurate_barriers': 'disabled',
+        },
+        'auto': {
+          'cemu_internal_resolution': 'native',
+          'cemu_thread_quantum': '60000',
+          'cemu_accurate_shader_mul': 'auto',
+          'cemu_gx2drawdone_sync': 'disabled',
+          'cemu_bc1_16bit': 'disabled',
+          'cemu_vk_accurate_barriers': 'disabled',
+        },
+      },
       biosRequired: true,
-      biosFiles: ['keys.txt', 'seeprom.bin'],
-      romExtensions: ['.wua', '.wud', '.wux'],
+      biosFiles: ['keys.txt', 'seeprom.bin', 'otp.bin'],
+      biosSubdir: 'cemu',
+      romExtensions: ['.wua', '.wud', '.wux', '.zip', '.7z'],
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin soporte aún — cemu libretro arm64 (22.9 MB) requiere API 28 (minSdk 24), 8 GB RAM, keys.txt y Vulkan (motor solo GLES 3.0) — pendiente',
+          'Sin soporte aún — cemu libretro arm64 (22.9 MB) requiere API 28 (minSdk 24), 8 GB RAM, keys.txt/seeprom.bin/otp.bin y Vulkan (motor solo GLES 3.0) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -556,7 +695,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404), 8 GB RAM estimados — pendiente',
+          'Sin core libretro arm64 (yuzu/ryujinx/eden/skyline/sudachi/citron/suyu/torzu HTTP 404) ni repo libretro-thumbnails (404), 8 GB RAM estimados — pendiente',
       isHeavy3d: true,
       supported: false,
     ),

@@ -7,9 +7,10 @@ import 'package:flutter/services.dart';
 
 import 'arcade_catalog_service.dart';
 
-/// Índice local comprimido (`assets/arcade_boxarts_index.json.gz`, ~322 KB)
-/// con los **38,161 nombres exactos reales** de `Named_Boxarts` en los 8 repos
-/// oficiales de `libretro-thumbnails` (SNES, PS1, GBA, N64, NES, Genesis, GBC, GB).
+/// Índice local comprimido (`assets/arcade_boxarts_index.bin`, ~724 KB)
+/// con los nombres exactos reales de `Named_Boxarts` en los **16 repos
+/// oficiales** de `libretro-thumbnails` (13 retro incl. Wii/PS2/PSP/NDS/Arcade
+/// + Xbox clásico, Xbox 360 y Wii U). Switch y Xbox One no existen (HTTP 404).
 ///
 /// Resuelve en O(1) cualquier ROM de Archive.org (aunque difiera en región
 /// `(USA, Australia)`, `(USA, Canada)`, `(Rev 1)`, `(Disc 1)`, acentos,
@@ -298,7 +299,7 @@ class ArcadeBoxartIndex extends ChangeNotifier {
 
   static String _stripRomExt(String raw) => raw.replaceAll(
         RegExp(
-          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|nds|cso|cue|img|rvz|wbfs|ciso|gcm)$',
+          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|xiso|xex|nds|cso|cue|img|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
           caseSensitive: false,
         ),
         '',
