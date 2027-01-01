@@ -89,6 +89,9 @@ class _InutilUpdateGateState extends State<InutilUpdateGate>
         if (!mounted) return;
         showInutilUpdateDialog(context, release: r);
       });
+      // `addPostFrameCallback` no programa un frame por sí solo tras un await;
+      // si la UI está en reposo, el diálogo opcional quedaría postergado.
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 

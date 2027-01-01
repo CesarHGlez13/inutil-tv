@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -135,6 +136,166 @@ void main() {
 
       expect(find.text('APP_NORMAL'), findsOneWidget);
       expect(find.text('ACTUALIZACIÓN OBLIGATORIA'), findsNothing);
+      expect(find.text('Más tarde'), findsNothing);
+      expect(find.text('Actualizar ahora'), findsNothing);
+    });
+
+    testWidgets(
+        'InutilUpdateGate muestra el diálogo opcional cuando hay versión nueva no obligatoria',
+        (tester) async {
+      InutilUpdateService.testReleaseOverride = InutilTvReleaseInfo(
+        currentVersion: '3.3.103',
+        latestVersion: '3.3.104',
+        minSupportedVersion: '3.2.0',
+        mandatory: false,
+        apkDownloadUrl: 'https://example.com/app-release.apk',
+        releaseNotes: const ['Mejoras generales de rendimiento y estabilidad'],
+        publishedAt: DateTime.utc(2027, 1, 1, 18, 42, 47),
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: InutilUpdateGate(
+            child: Scaffold(body: Center(child: Text('APP_NORMAL'))),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('APP_NORMAL'), findsOneWidget);
+      expect(find.text('ACTUALIZACIÓN OBLIGATORIA'), findsNothing);
+      expect(find.text('Inutix TV v3.3.104'), findsOneWidget);
+      expect(
+        find.text('Instalada: v3.3.103 → Nueva: v3.3.104'),
+        findsOneWidget,
+      );
+      expect(find.text('Más tarde'), findsOneWidget);
+      expect(find.text('Actualizar ahora'), findsOneWidget);
+
+      await tester.tap(find.text('Más tarde'));
+      await tester.pumpAndSettle();
+      expect(find.text('Inutix TV v3.3.104'), findsNothing);
+      expect(find.text('APP_NORMAL'), findsOneWidget);
+    });
+
+    test(
+        'fromJson y checkForUpdate decodifican release.json y Firestore app_config/tv_release correctamente',
+        () async {
+      final manifestPayload = {
+        'schemaVersion': 1,
+        'latestVersion': '3.3.103',
+        'minSupportedVersion': '3.2.0',
+        'mandatory': false,
+        'publishedAt': '2027-01-01T18:42:47+00:00',
+        'apkDownloadUrl':
+            'https://github.com/CesarHGlez13/inutil-tv/releases/download/v3.3.103/app-release.apk',
+        'androidDownloads': {
+          'arm64_v8a':
+              'https://github.com/CesarHGlez13/inutil-tv/releases/download/v3.3.103/app-arm64-v8a-release.apk',
+          'universal':
+              'https://github.com/CesarHGlez13/inutil-tv/releases/download/v3.3.103/app-release.apk',
+        },
+        'releaseNotes': [
+          'Mejoras generales: optimizaciones de rendimiento, estabilidad y experiencia de uso.'
+        ],
+        'checksums': {
+          'app-arm64-v8a-release.apk': 'abc123',
+        },
+      };
+
+      final sameVer = InutilTvReleaseInfo.fromJson(
+        manifestPayload,
+        currentVersionOverride: '3.3.103',
+      );
+      expect(sameVer.updateAvailable, isFalse);
+      expect(sameVer.belowMinSupported, isFalse);
+      expect(sameVer.isBlockingUpdate, isFalse);
+
+      final olderVer = InutilTvReleaseInfo.fromJson(
+        manifestPayload,
+        currentVersionOverride: '3.3.102',
+      );
+      expect(olderVer.updateAvailable, isTrue);
+      expect(olderVer.belowMinSupported, isFalse);
+      expect(olderVer.mandatory, isFalse);
+      expect(olderVer.isBlockingUpdate, isFalse);
+
+      final firestorePayload = {
+        'name':
+            'projects/inutil-music-app/databases/(default)/documents/app_config/tv_release',
+        'fields': {
+          'latestVersion': {'stringValue': '3.3.104'},
+          'minSupportedVersion': {'stringValue': '3.2.0'},
+          'apkDownloadUrl': {
+            'stringValue':
+                'https://github.com/CesarHGlez13/inutil-tv/releases/download/v3.3.104/app-release.apk'
+          },
+          'mandatory': {'booleanValue': false},
+          'publishedAt': {'timestampValue': '2027-01-01T19:00:00Z'},
+          'releaseNotes': {
+            'arrayValue': {
+              'values': [
+                {'stringValue': 'Mejoras generales'}
+              ]
+            }
+          },
+          'androidDownloads': {
+            'mapValue': {
+              'fields': {
+                'arm64_v8a': {
+                  'stringValue':
+                      'https://github.com/CesarHGlez13/inutil-tv/releases/download/v3.3.104/app-arm64-v8a-release.apk'
+                }
+              }
+            }
+          },
+        },
+      };
+
+      final prevOverrides = HttpOverrides.current;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        req.response.headers.contentType = ContentType.json;
+        if (req.uri.path == '/release.json') {
+          req.response.write(jsonEncode(manifestPayload));
+        } else if (req.uri.path == '/firestore.json') {
+          req.response.write(jsonEncode(firestorePayload));
+        } else {
+          req.response.statusCode = 404;
+        }
+        req.response.close();
+      });
+
+      HttpOverrides.global = null;
+      try {
+        final svc = InutilUpdateService.instance;
+
+        await svc.setManifestUrlSetting(
+          'http://127.0.0.1:${server.port}/release.json',
+        );
+        final fromManifest = await svc.checkForUpdate(currentVersion: '3.3.103');
+        expect(fromManifest.latestVersion, '3.3.103');
+        expect(fromManifest.updateAvailable, isFalse);
+        expect(fromManifest.isBlockingUpdate, isFalse);
+
+        await svc.setManifestUrlSetting(
+          'http://127.0.0.1:${server.port}/firestore.json',
+        );
+        final fromFirestore =
+            await svc.checkForUpdate(currentVersion: '3.3.103');
+        expect(fromFirestore.latestVersion, '3.3.104');
+        expect(fromFirestore.minSupportedVersion, '3.2.0');
+        expect(fromFirestore.mandatory, isFalse);
+        expect(fromFirestore.updateAvailable, isTrue);
+        expect(fromFirestore.isBlockingUpdate, isFalse);
+        expect(
+          fromFirestore.apkUrlForAbi('arm64-v8a'),
+          contains('v3.3.104/app-arm64-v8a-release.apk'),
+        );
+      } finally {
+        HttpOverrides.global = prevOverrides;
+        await server.close(force: true);
+      }
     });
   });
 
