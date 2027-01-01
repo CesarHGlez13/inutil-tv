@@ -859,10 +859,19 @@ class ArcadeTouchGamepad extends StatefulWidget {
       consoleId == 'ps1' ||
       consoleId == 'ps2' ||
       consoleId == 'psp' ||
-      consoleId == 'nds';
+      consoleId == 'nds' ||
+      consoleId == '3ds' ||
+      consoleId == 'wii' ||
+      consoleId == 'gc' ||
+      consoleId == 'dc' ||
+      consoleId == 'saturn';
 
   static bool hasDualTriggers(String consoleId) =>
-      consoleId == 'ps1' || consoleId == 'ps2';
+      consoleId == 'ps1' ||
+      consoleId == 'ps2' ||
+      consoleId == 'gc' ||
+      consoleId == 'wii' ||
+      consoleId == '3ds';
 
   static bool hasZTrigger(String consoleId) => consoleId == 'n64';
 
@@ -2302,7 +2311,11 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
     final isAnalogConsole = widget.consoleId == 'n64' ||
         widget.consoleId == 'psp' ||
         widget.consoleId == 'ps1' ||
-        widget.consoleId == 'ps2';
+        widget.consoleId == 'ps2' ||
+        widget.consoleId == 'wii' ||
+        widget.consoleId == 'gc' ||
+        widget.consoleId == 'dc' ||
+        widget.consoleId == '3ds';
     if ((isAnalogConsole || widget.isRightStick) && widget.useAnalog) {
       // Zona muerta suave para no comerse movimientos finos de caminata o cámara.
       final dead = dist < (dz * 0.55);

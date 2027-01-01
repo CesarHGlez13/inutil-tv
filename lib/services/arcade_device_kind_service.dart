@@ -19,7 +19,7 @@ class ArcadeDeviceKind {
     this.apiLevel = 0,
   });
 
-  /// Consolas retro arcade que corren en TV Box de 1–2 GB RAM (sin Wii).
+  /// Consolas retro arcade que corren en TV Box de 1–2 GB RAM.
   static const Set<String> tvRetroConsoleIds = {
     'nes',
     'snes',
@@ -32,10 +32,20 @@ class ArcadeDeviceKind {
     'ps1',
     'nds',
     'psp',
+    'saturn',
     'ps2',
   };
 
-  /// Plataformas pesadas de nueva generación (solo visibles en teléfono Android).
+  /// Consolas 3D modernas con core GLES real que requieren ≥4 GB RAM en TV
+  /// (en teléfono Android siempre se muestran junto con todo el catálogo real).
+  static const Set<String> tvHighRamConsoleIds = {
+    'wii',
+    'gc',
+    'dc',
+    '3ds',
+  };
+
+  /// Plataformas sin soporte en este motor GLES (no se exponen en la UI).
   static const Set<String> heavyConsoleIds = {
     'xbox',
     'xbox360',
@@ -44,18 +54,19 @@ class ArcadeDeviceKind {
     'switch',
   };
 
-  /// Wii (Dolphin) requiere al menos 4 GB de RAM en TV; en teléfono siempre se muestra.
+  /// Wii / GameCube / Dreamcast / 3DS requieren al menos 4 GB de RAM en TV;
+  /// en teléfono Android siempre se muestran.
   bool get canShowWii => !isTv || totalRamGb >= 4.0;
 
   /// Determina si una consola debe mostrarse en este dispositivo.
-  /// - En TV: SOLO retro 1–2 GB + Wii únicamente si `totalRamGb >= 4`.
-  ///   Oculta siempre `xbox`, `xbox360`, `xbox_one`, `wiiu` y `switch`.
-  /// - En teléfono Android: muestra todas las consolas (retro + pesadas).
+  /// - En TV (<4 GB RAM): SOLO las 13 retro arcade que corren en 1–2 GB.
+  /// - En TV (≥4 GB RAM): añade Wii, GameCube, Dreamcast y 3DS.
+  /// - En teléfono Android: muestra todas las 17 consolas reales con core y catálogo.
   bool isConsoleVisible(String consoleId) {
     final id = consoleId.toLowerCase().trim();
-    if (!isTv) return true;
     if (heavyConsoleIds.contains(id)) return false;
-    if (id == 'wii') return totalRamGb >= 4.0;
+    if (!isTv) return true;
+    if (tvHighRamConsoleIds.contains(id)) return totalRamGb >= 4.0;
     return tvRetroConsoleIds.contains(id);
   }
 

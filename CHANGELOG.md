@@ -1,3 +1,8 @@
+## 3.3.119
+
+- 17 consolas 100% reales y jugables con core nativo GLES, catalogo y caratulas verificadas (nuevas: GameCube, Nintendo 3DS, Sega Dreamcast y Sega Saturn + 7 clasicos extra de PS2; eliminadas consolas fantasma sin core).
+- Modo Consola redisenado estilo Batocera Art Book Next / R36S ArkOS con Wheel de Sistemas, biblioteca horizontal/vertical sin recortes, buscador en vivo, filtros y vista Lista/Caratulas.
+
 ## 3.3.118
 
 - Modo consola estilo Batocera/R36S Art Book Next en vertical y horizontal.

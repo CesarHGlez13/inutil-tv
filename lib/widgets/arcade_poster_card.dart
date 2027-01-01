@@ -213,42 +213,50 @@ class ArcadeBoxartCanvas extends StatelessWidget {
   }
 
   Widget _buildTypographicFallback() {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            consoleColor.withValues(alpha: 0.46),
-            const Color(0xFF14161F),
-            const Color(0xFF0A0B0F),
-          ],
-        ),
-      ),
-      padding: const EdgeInsets.all(10),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.sports_esports_rounded,
-            size: 26,
-            color: Colors.white.withValues(alpha: 0.72),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            game.title,
-            maxLines: 3,
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              height: 1.2,
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxHeight < 100 || box.maxWidth < 80;
+        return Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                consoleColor.withValues(alpha: 0.46),
+                const Color(0xFF14161F),
+                const Color(0xFF0A0B0F),
+              ],
             ),
           ),
-        ],
-      ),
+          padding: EdgeInsets.all(compact ? 6 : 10),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.sports_esports_rounded,
+                size: compact ? 18 : 26,
+                color: Colors.white.withValues(alpha: 0.72),
+              ),
+              SizedBox(height: compact ? 4 : 8),
+              Flexible(
+                child: Text(
+                  game.title,
+                  maxLines: compact ? 2 : 3,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: compact ? 9.5 : 11,
+                    fontWeight: FontWeight.w800,
+                    height: 1.15,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

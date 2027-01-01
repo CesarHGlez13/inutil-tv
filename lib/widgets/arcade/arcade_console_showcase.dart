@@ -27,6 +27,14 @@ class ArcadeConsoleShowcase extends StatelessWidget {
       case 'wii':
       case 'wiiu':
         return Icons.sports_tennis_rounded;
+      case 'gc':
+        return Icons.widgets_rounded;
+      case '3ds':
+        return Icons.layers_rounded;
+      case 'dc':
+        return Icons.cyclone_rounded;
+      case 'saturn':
+        return Icons.public_rounded;
       case 'switch':
         return Icons.gamepad_rounded;
       case 'xbox':
@@ -63,6 +71,14 @@ class ArcadeConsoleShowcase extends StatelessWidget {
     switch (c.id) {
       case 'wii':
         return 'Dolphin';
+      case 'gc':
+        return '4J · 3D';
+      case '3ds':
+        return 'Citra';
+      case 'dc':
+        return 'Flycast';
+      case 'saturn':
+        return 'Saturn';
       case 'ps2':
         return 'AÑO NUEVO';
       case 'psp':
@@ -84,8 +100,10 @@ class ArcadeConsoleShowcase extends StatelessWidget {
   /// por consola para garantizar arte real en todas las tarjetas y Hubs.
   static const Map<String, (String repo, String name)> _verifiedConsoleArt = {
     'wii': ('Nintendo_-_Wii', 'Mario Kart Wii (USA)'),
-    'wiiu': ('Nintendo_-_Wii_U', 'Super Mario 3D World (USA) (En,Fr,Es)'),
-    'xbox': ('Microsoft_-_Xbox', 'Halo 2 (Spain, Mexico) (En,Ja,Fr,De,Es,It,Zh,Ko)'),
+    'gc': ('Nintendo_-_GameCube', 'Super Smash Bros. Melee (USA) (En,Ja)'),
+    '3ds': ('Nintendo_-_Nintendo_3DS', 'Mario Kart 7 (USA) (En,Fr,Es)'),
+    'dc': ('Sega_-_Dreamcast', 'Sonic Adventure 2 (USA) (En,Ja,Fr,De,Es)'),
+    'saturn': ('Sega_-_Saturn', 'Nights into Dreams... (USA, Brazil)'),
     'ps2': ('Sony_-_PlayStation_2', 'Grand Theft Auto - San Andreas (USA) (v3.00)'),
     'psp': ('Sony_-_PlayStation_Portable', 'God of War - Chains of Olympus (USA)'),
     'arcade': ('FBNeo_-_Arcade_Games', 'Metal Slug - Super Vehicle-001'),

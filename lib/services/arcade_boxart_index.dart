@@ -299,7 +299,7 @@ class ArcadeBoxartIndex extends ChangeNotifier {
 
   static String _stripRomExt(String raw) => raw.replaceAll(
         RegExp(
-          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|xiso|xex|nds|cso|cue|img|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
+          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|xiso|xex|nds|3ds|cci|cxi|cdi|gdi|cso|cue|img|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
           caseSensitive: false,
         ),
         '',

@@ -141,8 +141,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       widget.game.consoleId == 'ps2' ||
       widget.game.consoleId == 'psp' ||
       widget.game.consoleId == 'n64' ||
-      widget.game.consoleId == 'wii';
-  // PS1/N64/PSP/PS2/Wii: 12 cubre RTT ~120 ms (7.2f) + jitter sin snapshot periódico.
+      widget.game.consoleId == 'wii' ||
+      widget.game.consoleId == 'gc' ||
+      widget.game.consoleId == 'dc' ||
+      widget.game.consoleId == 'saturn' ||
+      widget.game.consoleId == '3ds';
+  // PS1/N64/PSP/PS2/Wii/GC/DC/Saturn/3DS: 12 cubre RTT ~120 ms sin snapshot periódico.
   int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
   @override
@@ -154,7 +158,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _useAnalogStick = widget.game.consoleId == 'n64' ||
         widget.game.consoleId == 'psp' ||
         widget.game.consoleId == 'ps2' ||
-        widget.game.consoleId == 'wii';
+        widget.game.consoleId == 'wii' ||
+        widget.game.consoleId == 'gc' ||
+        widget.game.consoleId == 'dc' ||
+        widget.game.consoleId == '3ds';
     _mpHost.addListener(_onMultiplayerChanged);
     _mpHost.setProCallbacks(
       onRtcSignal: _handleHostRtcSignal,
@@ -3588,7 +3595,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       );
     }
     if (_nativeSession != null) {
-      final isTouchConsole = widget.game.consoleId == 'nds';
+      final isTouchConsole =
+          widget.game.consoleId == 'nds' || widget.game.consoleId == '3ds';
       final Widget textureBody = LayoutBuilder(
         builder: (context, constraints) {
           Widget view = RepaintBoundary(

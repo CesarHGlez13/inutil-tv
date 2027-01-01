@@ -276,6 +276,10 @@ class ArcadeNativeRetroService {
   /// Mapa único consola -> biblioteca compartida Libretro esperada en `jniLibs`.
   static const Map<String, String> consoleCoreFiles = {
     'wii': 'libretro_dolphin.so',
+    'gc': 'libretro_dolphin.so',
+    '3ds': 'libretro_citra.so',
+    'dc': 'libretro_flycast.so',
+    'saturn': 'libretro_yabasanshiro.so',
     'snes': 'libretro_snes9x.so',
     'nes': 'libretro_fceumm.so',
     'md': 'libretro_genesis_plus_gx.so',

@@ -40,7 +40,7 @@ void main() {
   }
 
   group('v3.3.116 · Modo Consola (Batocera / R36S)', () {
-    testWidgets('TV 2 GB oculta Wii y pesadas (12 sistemas) y sin overflow', (tester) async {
+    testWidgets('TV 2 GB oculta Wii/GC/DC/3DS (13 sistemas) y sin overflow', (tester) async {
       await pumpConsoleMode(
         tester,
         size: const Size(1280, 720),
@@ -48,7 +48,7 @@ void main() {
         initialConsoleId: 'ps2',
       );
 
-      expect(find.text('12 sistemas · TV'), findsOneWidget);
+      expect(find.text('13 sistemas · TV'), findsOneWidget);
       expect(find.text('Wii'), findsNothing);
       expect(find.text('Xbox'), findsNothing);
       expect(find.text('Switch'), findsNothing);
@@ -57,7 +57,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('TV 4 GB muestra Wii (13 sistemas) pero oculta Xbox/Switch/Wii U', (tester) async {
+    testWidgets('TV 4 GB muestra Wii/GC/DC/3DS (17 sistemas) y oculta sin core', (tester) async {
       await pumpConsoleMode(
         tester,
         size: const Size(1280, 720),
@@ -65,7 +65,7 @@ void main() {
         initialConsoleId: 'wii',
       );
 
-      expect(find.text('13 sistemas · TV'), findsOneWidget);
+      expect(find.text('17 sistemas · TV'), findsOneWidget);
       expect(find.text('Nintendo Wii'), findsOneWidget);
       expect(find.text('Xbox'), findsNothing);
       expect(find.text('Wii U'), findsNothing);
@@ -73,7 +73,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Android teléfono muestra los 18 sistemas sin overflow en 360x640', (tester) async {
+    testWidgets('Android teléfono muestra los 17 sistemas reales sin overflow en 360x640', (tester) async {
       await pumpConsoleMode(
         tester,
         size: const Size(360, 640),
@@ -87,7 +87,7 @@ void main() {
         tier: const ArcadeDeviceTier(tier: 'high', batteryPct: 95),
       );
 
-      expect(find.text('18 sistemas · Android'), findsOneWidget);
+      expect(find.text('17 sistemas · Android'), findsOneWidget);
       expect(find.text('PlayStation 2'), findsOneWidget);
       expect(find.text('8 GB RAM'), findsOneWidget);
       expect(tester.takeException(), isNull);

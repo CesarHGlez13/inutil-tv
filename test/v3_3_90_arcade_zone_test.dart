@@ -224,6 +224,10 @@ void main() {
 
       const nativeCoreByConsole = {
         'wii': 'libretro_dolphin.so',
+        'gc': 'libretro_dolphin.so',
+        '3ds': 'libretro_citra.so',
+        'dc': 'libretro_flycast.so',
+        'saturn': 'libretro_yabasanshiro.so',
         'psp': 'libretro_ppsspp.so',
         'ps2': 'libretro_pcsx2.so',
         'arcade': 'libretro_fbneo.so',

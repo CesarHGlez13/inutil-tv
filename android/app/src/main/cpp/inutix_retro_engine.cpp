@@ -829,70 +829,37 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
         gEngine.coreVars["dolphin_shader_compilation_mode"] = "Synchronous";
         gEngine.coreVars["dolphin_skip_dupe_frames"] = "enabled";
         gEngine.coreVars["dolphin_language"] = "Spanish";
-    } else if (lower.find("xemu") != std::string::npos) {
-        // Claves y valores verificados en libretro_xemu.so (retro_core_option_v2_definition).
-        // `opengl` mantiene compatibilidad con el presenter GLES 3.0 del motor cuando API >= 29.
-        gEngine.coreVars["xemu_renderer"] = "opengl";
-        gEngine.coreVars["xemu_cpu_boost"] = "enabled";
-        gEngine.coreVars["xemu_hard_fpu"] = "enabled";
-        gEngine.coreVars["xemu_memory"] = "64";
-        gEngine.coreVars["xemu_vp_workers"] = isPerf ? "1" : "2";
-        gEngine.coreVars["xemu_audio_thread"] = "enabled";
-        gEngine.coreVars["xemu_use_dsp"] = isPerf ? "disabled" : "enabled";
-        gEngine.coreVars["xemu_hrtf"] = "disabled";
-        gEngine.coreVars["xemu_async_pipelines"] = "enabled";
-        gEngine.coreVars["xemu_skip_boot_anim"] = "enabled";
-        gEngine.coreVars["xemu_display_sync"] = "disabled";
-        gEngine.coreVars["xemu_surface_scale"] = "1";
-        gEngine.coreVars["xemu_anisotropic_filtering"] = isPerf ? "1" : "2";
-        gEngine.coreVars["xemu_texture_upscaling"] = isPerf ? "nearest" : "auto";
-        gEngine.coreVars["xemu_aspect_ratio"] = "16:9";
-        gEngine.coreVars["xemu_language"] = "spanish";
-        gEngine.coreVars["xemu_vk_fast_paths"] = "auto";
-        gEngine.coreVars["xemu_fog_carry"] = "auto";
-        gEngine.coreVars["xemu_half_pixel_offset"] = "disabled";
-        gEngine.coreVars["xemu_overscan_crop"] = "auto";
-    } else if (lower.find("xenia") != std::string::npos) {
-        // Claves y valores verificados en libretro_xenia_edge.so (solo Vulkan, 0 refs GLES).
-        gEngine.coreVars["xenia_graphics_api"] = "vulkan";
-        gEngine.coreVars["xenia_draw_resolution_scale"] = "1";
-        gEngine.coreVars["xenia_draw_resolution_scale_threshold"] = "0";
-        gEngine.coreVars["xenia_async_shader_compilation"] = "enabled";
-        gEngine.coreVars["xenia_store_shaders"] = "enabled";
-        gEngine.coreVars["xenia_anisotropic_filtering"] = isPerf ? "0" : "1";
-        gEngine.coreVars["xenia_occlusion_query"] = isPerf ? "fake" : "fast";
-        gEngine.coreVars["xenia_render_target_path"] = "performance";
-        gEngine.coreVars["xenia_readback_resolve"] = "enabled";
-        gEngine.coreVars["xenia_dedicated_xma_thread"] = isPerf ? "disabled" : "enabled";
-        gEngine.coreVars["xenia_xma_decoder"] = "new";
-        gEngine.coreVars["xenia_audio_enabled"] = "enabled";
-        gEngine.coreVars["xenia_audio_channels"] = "stereo";
-        gEngine.coreVars["xenia_widescreen"] = "enabled";
-        gEngine.coreVars["xenia_unlock_framerate"] = "disabled";
-        gEngine.coreVars["xenia_wait_for_frame"] = "disabled";
-        gEngine.coreVars["xenia_protect_zero"] = "enabled";
-        gEngine.coreVars["xenia_apply_patches"] = "enabled";
-        gEngine.coreVars["xenia_user_language"] = "Spanish";
-        gEngine.coreVars["xenia_user_country"] = "Mexico";
-        gEngine.coreVars["xenia_gpu_allow_invalid_fetch_constants"] = "enabled";
-    } else if (lower.find("cemu") != std::string::npos) {
-        // Claves y valores verificados en libretro_cemu.so (API 28, Vulkan/GLES).
-        gEngine.coreVars["cemu_cpu_mode"] = "multicore_recompiler";
-        gEngine.coreVars["cemu_thread_quantum"] = isPerf ? "45000" : "60000";
-        gEngine.coreVars["cemu_internal_resolution"] = isPerf ? "0.5x" : "native";
-        gEngine.coreVars["cemu_accurate_shader_mul"] = isPerf ? "disabled" : "auto";
-        gEngine.coreVars["cemu_async_shader_compile"] = "enabled";
-        gEngine.coreVars["cemu_precompiled_shaders"] = "enabled";
-        gEngine.coreVars["cemu_gx2drawdone_sync"] = "disabled";
-        gEngine.coreVars["cemu_render_ahead"] = "disabled";
-        gEngine.coreVars["cemu_bc1_16bit"] = isPerf ? "enabled" : "disabled";
-        gEngine.coreVars["cemu_vk_accurate_barriers"] = "disabled";
-        gEngine.coreVars["cemu_audio_thread"] = "enabled";
-        gEngine.coreVars["cemu_audio_channels"] = "stereo";
-        gEngine.coreVars["cemu_console_language"] = "Spanish";
-        gEngine.coreVars["cemu_gamepad_motion"] = "disabled";
-        gEngine.coreVars["cemu_number_of_screen_layouts"] = "2";
-        gEngine.coreVars["cemu_screen_layout1"] = "Default Screen";
+    } else if (lower.find("flycast") != std::string::npos) {
+        // Claves verificadas en libretro_flycast.so (API 21, GLES 3.0, HLE BIOS).
+        gEngine.coreVars["reicast_hle_bios"] = "enabled";
+        gEngine.coreVars["reicast_threaded_rendering"] = "enabled";
+        gEngine.coreVars["reicast_internal_resolution"] = isPerf ? "640x480" : "960x720";
+        gEngine.coreVars["reicast_anisotropic_filtering"] = isPerf ? "off" : "2";
+        gEngine.coreVars["reicast_auto_skip_frame"] = isPerf ? "some" : "disabled";
+        gEngine.coreVars["reicast_widescreen_hack"] = "enabled";
+        gEngine.coreVars["reicast_alpha_sorting"] = "per-triangle (normal)";
+        gEngine.coreVars["reicast_mipmapping"] = "enabled";
+        gEngine.coreVars["reicast_language"] = "Spanish";
+    } else if (lower.find("citra") != std::string::npos) {
+        // Claves verificadas en libretro_citra.so (API 21, GLES 3.0, HLE sin BIOS).
+        gEngine.coreVars["citra_use_cpu_jit"] = "enabled";
+        gEngine.coreVars["citra_use_hw_shaders"] = "enabled";
+        gEngine.coreVars["citra_use_hw_shader_cache"] = "enabled";
+        gEngine.coreVars["citra_use_shader_jit"] = "enabled";
+        gEngine.coreVars["citra_resolution_factor"] = "1x (Native)";
+        gEngine.coreVars["citra_layout_option"] = "Large Screen, Small Screen";
+        gEngine.coreVars["citra_touch_touchscreen"] = "enabled";
+        gEngine.coreVars["citra_is_new_3ds"] = "enabled";
+        gEngine.coreVars["citra_use_acc_mul"] = isPerf ? "disabled" : "enabled";
+        gEngine.coreVars["citra_language"] = "Spanish";
+    } else if (lower.find("yabasanshiro") != std::string::npos) {
+        // Claves verificadas en libretro_yabasanshiro.so (API 21, GLES 3.0, HLE BIOS).
+        gEngine.coreVars["yabasanshiro_force_hle_bios"] = "enabled";
+        gEngine.coreVars["yabasanshiro_sh2coretype"] = "dynarec";
+        gEngine.coreVars["yabasanshiro_frameskip"] = isPerf ? "enabled" : "disabled";
+        gEngine.coreVars["yabasanshiro_rbg_resolution_mode"] = "original";
+        gEngine.coreVars["yabasanshiro_rbg_use_compute_shader"] = "disabled";
+        gEngine.coreVars["yabasanshiro_system_language"] = "Spanish";
     } else {
         return;
     }
@@ -1549,7 +1516,15 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
                              gEngine.videoHeight > gEngine.videoWidth);
 
     if (api.set_controller_port_device) {
-        const unsigned portDev = gEngine.isPs2Core ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD;
+        std::string lowerCore = corePath;
+        std::transform(lowerCore.begin(), lowerCore.end(), lowerCore.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        const bool wantsAnalog = gEngine.isPs2Core ||
+            lowerCore.find("dolphin") != std::string::npos ||
+            lowerCore.find("flycast") != std::string::npos ||
+            lowerCore.find("citra") != std::string::npos;
+        const unsigned portDev = wantsAnalog ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD;
         for (unsigned p = 0; p < 4; ++p) {
             api.set_controller_port_device(p, portDev);
         }

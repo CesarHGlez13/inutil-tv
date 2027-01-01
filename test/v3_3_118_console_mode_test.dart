@@ -81,18 +81,24 @@ void main() {
       }
     });
 
-    testWidgets('360x640 vertical: banner izquierda + carrusel vertical derecha + sin overflow', (tester) async {
+    testWidgets('360x640 vertical: hero full-width arriba + coverflow horizontal abajo + sin overflow', (tester) async {
       await pumpMode(tester, size: const Size(360, 640));
 
       final heroRect = tester.getRect(find.byKey(const ValueKey('console-mode-hero-banner')));
       final carouselRect = tester.getRect(find.byKey(const ValueKey('console-mode-cover-carousel')));
-      expect(heroRect.left, lessThan(carouselRect.left));
+      expect(heroRect.top, lessThan(carouselRect.top));
+      expect(heroRect.width, greaterThan(300));
       expect(find.byKey(const ValueKey('console-mode-clock')), findsOneWidget);
       expect(find.byKey(const ValueKey('console-filter-all')), findsOneWidget);
       expect(find.byKey(const ValueKey('console-mode-play-btn')), findsOneWidget);
 
       final list = tester.widget<ListView>(find.byKey(const ValueKey('console-games-ps2')));
-      expect(list.scrollDirection, equals(Axis.vertical));
+      expect(list.scrollDirection, equals(Axis.horizontal));
+
+      // Conmutador a Wheel de Sistemas Batocera / R36S sin overflow
+      await tester.tap(find.byKey(const ValueKey('console-mode-systems-toggle')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('console-system-wheel-pager')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

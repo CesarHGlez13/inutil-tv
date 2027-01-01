@@ -124,6 +124,10 @@ class InutixRetroPlugin(
 
         private val CONSOLE_CORES = mapOf(
             "wii" to "libretro_dolphin.so",
+            "gc" to "libretro_dolphin.so",
+            "dc" to "libretro_flycast.so",
+            "saturn" to "libretro_yabasanshiro.so",
+            "3ds" to "libretro_citra.so",
             "snes" to "libretro_snes9x.so",
             "nes" to "libretro_fceumm.so",
             "md" to "libretro_genesis_plus_gx.so",
@@ -136,10 +140,6 @@ class InutixRetroPlugin(
             "nds" to "libretro_melonds.so",
             "n64" to "libretro_parallel_n64.so",
             "psp" to "libretro_ppsspp.so",
-            // Cores pesados opcionales (solo presentes si se compilaron bajo demanda).
-            "xbox" to "libretro_xemu.so",
-            "xbox360" to "libretro_xenia_edge.so",
-            "wiiu" to "libretro_cemu.so",
         )
 
         private val ROM_EXTENSIONS = setOf(
@@ -149,6 +149,9 @@ class InutixRetroPlugin(
             "gba", "gbc", "gb",
             "n64", "z64", "v64",
             "nds",
+            "3ds", "cci", "cxi",
+            "rvz", "wbfs", "ciso", "gcm",
+            "cdi", "gdi",
             "chd", "pbp", "cso", "iso", "cue", "img",
         )
 
@@ -187,6 +190,15 @@ class InutixRetroPlugin(
                 "quality" -> minOf(1280, screenW) to minOf(960, screenH)
                 else -> minOf(640, screenW) to minOf(480, screenH)
             }
+            "wii", "gc" -> when (perfMode) {
+                "ultra_low", "performance" -> minOf(640, screenW) to minOf(528, screenH)
+                else -> minOf(854, screenW) to minOf(528, screenH)
+            }
+            "dc", "saturn" -> when (perfMode) {
+                "ultra_low", "performance" -> minOf(640, screenW) to minOf(480, screenH)
+                else -> minOf(960, screenW) to minOf(720, screenH)
+            }
+            "3ds" -> minOf(800, screenW) to minOf(480, screenH)
             "psp" -> when (perfMode) {
                 "performance" -> 480 to 272
                 "quality" -> 1440 to 816

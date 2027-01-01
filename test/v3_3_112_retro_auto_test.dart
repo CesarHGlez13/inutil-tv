@@ -32,6 +32,10 @@ void main() {
   group('v3.3.112 · Retro TV 100% automático sin configuración', () {
     const allConsoleIds = [
       'wii',
+      'gc',
+      '3ds',
+      'dc',
+      'saturn',
       'ps2',
       'psp',
       'arcade',
@@ -46,10 +50,10 @@ void main() {
       'gb',
     ];
 
-    test('Las 13 consolas retro tienen perfil, isRetroOnly y plataformas sin core en unsupported', () {
+    test('Las 17 consolas reales tienen perfil, core arm64, isRetroOnly y plataformas sin core en unsupported', () {
       final catalogIds = ArcadeCatalogService.consoles.map((c) => c.id).toSet();
       expect(catalogIds, equals(allConsoleIds.toSet()));
-      for (final banned in ['dreamcast', 'saturn', 'ps3', 'xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
+      for (final banned in ['ps3', 'xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
         expect(catalogIds, isNot(contains(banned)));
         expect(ArcadeConsoleProfiles.all.containsKey(banned), isFalse);
       }

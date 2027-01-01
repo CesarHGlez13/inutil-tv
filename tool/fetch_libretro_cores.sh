@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Descarga los 10 núcleos Libretro Android oficiales (arm64-v8a + armeabi-v7a)
-# hacia android/app/src/main/jniLibs/ para el motor nativo C++ (hasta PSP/N64/NDS/Arcade).
-# Dolphin (Wii) solo arm64-v8a: se descarga aparte abajo.
+# más los 4 núcleos 3D arm64-v8a GLES 3.0 verificados (Dolphin, Flycast, Citra, YabaSanshiro)
+# y PCEE2/PCSX2 arm64-v8a hacia android/app/src/main/jniLibs/.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 JNI_BASE="${ROOT_DIR}/android/app/src/main/jniLibs"
 TMP_DL="$(mktemp -d)"
@@ -24,49 +24,48 @@ CORES=(
   ppsspp
 )
 
-# Activar con: FETCH_HEAVY_CORES=1 bash tool/fetch_libretro_cores.sh
-# Solo los 3 pesados sin sobreescribir retro: FETCH_HEAVY_ONLY=1 bash tool/fetch_libretro_cores.sh
-if [[ "${FETCH_HEAVY_ONLY:-0}" == "1" ]]; then
-  FETCH_HEAVY_CORES=1
-else
-  for abi in arm64-v8a armeabi-v7a; do
-    for core in "${CORES[@]}"; do
-      url="https://buildbot.libretro.com/nightly/android/latest/${abi}/${core}_libretro_android.so.zip"
-      zipf="${TMP_DL}/${abi}_${core}.zip"
-      echo "[libretro] Descargando ${abi}/${core}..."
-      curl -sSL --fail --retry 2 "$url" -o "$zipf"
-      unzip -qo "$zipf" -d "${TMP_DL}/${abi}_${core}"
-      so_src="$(find "${TMP_DL}/${abi}_${core}" -name '*.so' | head -n 1)"
-      cp "$so_src" "${JNI_BASE}/${abi}/libretro_${core}.so"
-    done
-  done
+ARM64_GLES_CORES=(
+  dolphin
+  flycast
+  citra
+  yabasanshiro
+)
 
-  echo "[libretro] OK: ${#CORES[@]} núcleos nativos listos en ${JNI_BASE}"
-
-  # Dolphin (Wii) — solo arm64-v8a (el zip de armeabi-v7a no existe en buildbot).
-  echo "[libretro] Descargando arm64-v8a/dolphin..."
-  curl -sSL --fail --retry 2 \
-    "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/dolphin_libretro_android.so.zip" \
-    -o "${TMP_DL}/arm64_dolphin.zip"
-  unzip -qo "${TMP_DL}/arm64_dolphin.zip" -d "${TMP_DL}/arm64_dolphin"
-  cp "$(find "${TMP_DL}/arm64_dolphin" -name '*.so' | head -n 1)" \
-    "${JNI_BASE}/arm64-v8a/libretro_dolphin.so"
-  echo "[libretro] OK: Dolphin (Wii) listo en ${JNI_BASE}/arm64-v8a/libretro_dolphin.so"
-fi
-
-# Cores pesados arm64-v8a (xemu API 29, xenia_edge API 28 solo Vulkan, cemu API 28).
-# Switch (yuzu/ryujinx/eden/skyline/sudachi/citron/suyu/torzu) y Xbox One no existen en buildbot (404).
-if [[ "${FETCH_HEAVY_CORES:-0}" == "1" ]]; then
-  HEAVY_CORES=(xemu xenia_edge cemu)
-  for core in "${HEAVY_CORES[@]}"; do
-    url="https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/${core}_libretro_android.so.zip"
-    zipf="${TMP_DL}/arm64_${core}.zip"
-    echo "[libretro] Descargando core pesado arm64-v8a/${core}..."
+for abi in arm64-v8a armeabi-v7a; do
+  for core in "${CORES[@]}"; do
+    url="https://buildbot.libretro.com/nightly/android/latest/${abi}/${core}_libretro_android.so.zip"
+    zipf="${TMP_DL}/${abi}_${core}.zip"
+    echo "[libretro] Descargando ${abi}/${core}..."
     curl -sSL --fail --retry 2 "$url" -o "$zipf"
-    unzip -qo "$zipf" -d "${TMP_DL}/arm64_${core}"
-    so_src="$(find "${TMP_DL}/arm64_${core}" -name '*.so' | head -n 1)"
-    cp "$so_src" "${JNI_BASE}/arm64-v8a/libretro_${core}.so"
-    chmod 755 "${JNI_BASE}/arm64-v8a/libretro_${core}.so"
+    unzip -qo "$zipf" -d "${TMP_DL}/${abi}_${core}"
+    so_src="$(find "${TMP_DL}/${abi}_${core}" -name '*.so' | head -n 1)"
+    cp "$so_src" "${JNI_BASE}/${abi}/libretro_${core}.so"
   done
-  echo "[libretro] OK: cores pesados (xemu, xenia_edge, cemu) listos en ${JNI_BASE}/arm64-v8a/"
-fi
+done
+
+echo "[libretro] OK: ${#CORES[@]} núcleos dual-ABI listos en ${JNI_BASE}"
+
+# Núcleos 3D arm64-v8a verificados (API 21, GLES 3.0 nativo, HLE BIOS integrado):
+# Dolphin (Wii + GameCube), Flycast (Dreamcast), Citra (3DS), YabaSanshiro (Saturn).
+for core in "${ARM64_GLES_CORES[@]}"; do
+  url="https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/${core}_libretro_android.so.zip"
+  zipf="${TMP_DL}/arm64_${core}.zip"
+  echo "[libretro] Descargando arm64-v8a/${core}..."
+  curl -sSL --fail --retry 2 "$url" -o "$zipf"
+  unzip -qo "$zipf" -d "${TMP_DL}/arm64_${core}"
+  so_src="$(find "${TMP_DL}/arm64_${core}" -name '*.so' | head -n 1)"
+  cp "$so_src" "${JNI_BASE}/arm64-v8a/libretro_${core}.so"
+  chmod 755 "${JNI_BASE}/arm64-v8a/libretro_${core}.so"
+done
+
+# PS2 (PCEE2) arm64-v8a
+echo "[libretro] Descargando arm64-v8a/pcee2 (libretro_pcsx2.so)..."
+curl -sSL --fail --retry 2 \
+  "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/pcee2_libretro_android.so.zip" \
+  -o "${TMP_DL}/arm64_pcee2.zip"
+unzip -qo "${TMP_DL}/arm64_pcee2.zip" -d "${TMP_DL}/arm64_pcee2"
+cp "$(find "${TMP_DL}/arm64_pcee2" -name '*.so' | head -n 1)" \
+  "${JNI_BASE}/arm64-v8a/libretro_pcsx2.so"
+chmod 755 "${JNI_BASE}/arm64-v8a/libretro_pcsx2.so"
+
+echo "[libretro] OK: 15 núcleos arm64-v8a listos (17 consolas jugables) en ${JNI_BASE}"
