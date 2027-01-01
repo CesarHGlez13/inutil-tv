@@ -9,6 +9,37 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'arcade_native_retro_service.dart';
+
+/// Preset de mods GTA San Andreas (PS2) según gama del dispositivo.
+enum ArcadePs2ModPreset {
+  base('base', 'Base', 'Solo opciones core pcsx2_* sin descargas (gama baja).'),
+  balanced(
+    'balanced',
+    'Balanceado',
+    'Core + mods livianos: widescreen, SilentPatch, handling, clima.',
+  ),
+  hyperrealistic(
+    'hyperrealistic',
+    'Hyperrealista',
+    'Todo HD (texturas, peds, armas, vehículos, UI) + Post-FX (gama alta).',
+  );
+
+  final String id;
+  final String label;
+  final String description;
+
+  const ArcadePs2ModPreset(this.id, this.label, this.description);
+
+  static ArcadePs2ModPreset fromId(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    for (final value in ArcadePs2ModPreset.values) {
+      if (value.id == normalized) return value;
+    }
+    return ArcadePs2ModPreset.balanced;
+  }
+}
+
 /// Estado honesto de aplicación de un mod PS2.
 enum ArcadePs2ModStatus {
   /// Desactivado por el usuario.
@@ -34,6 +65,7 @@ class ArcadePs2ModDownload {
   final String title;
   final String url;
   final String kind;
+  final String approxSize;
   final List<String> modIds;
   final int verifiedStatus;
   final String verifiedAt;
@@ -43,6 +75,7 @@ class ArcadePs2ModDownload {
     required this.title,
     required this.url,
     required this.kind,
+    this.approxSize = '',
     this.modIds = const [],
     this.verifiedStatus = 0,
     this.verifiedAt = '',
@@ -55,6 +88,7 @@ class ArcadePs2ModDownload {
       title: (j['title'] ?? '').toString(),
       url: (j['url'] ?? '').toString(),
       kind: (j['kind'] ?? 'reference_repo').toString(),
+      approxSize: (j['approxSize'] ?? '').toString(),
       modIds: rawIds is List
           ? rawIds.map((e) => e.toString()).toList()
           : const [],
@@ -74,7 +108,9 @@ class ArcadePs2ModItem {
   /// `'core'` (solo opciones `pcsx2_*`), `'file'` (requiere archivos externos) o `'hybrid'`.
   final String modType;
   final bool defaultEnabled;
+  final List<String> presets;
   final bool verifiedSource;
+  final String downloadId;
   final String sourceUrl;
   final List<String> relativePaths;
   final Map<String, String> coreOptions;
@@ -87,7 +123,9 @@ class ArcadePs2ModItem {
     required this.defaultEnabled,
     this.category = 'general',
     this.modType = 'file',
+    this.presets = const [],
     this.verifiedSource = false,
+    this.downloadId = '',
     this.sourceUrl = '',
     this.relativePaths = const [],
     this.coreOptions = const {},
@@ -100,10 +138,14 @@ class ArcadePs2ModItem {
 
   factory ArcadePs2ModItem.fromJson(Map<String, dynamic> j) {
     final rawPaths = j['relativePaths'];
+    final rawPresets = j['presets'];
     final rawCore = j['coreOptions'];
     final rawIni = j['iniSettings'];
     final paths = rawPaths is List
         ? rawPaths.map((e) => e.toString()).toList()
+        : const <String>[];
+    final presets = rawPresets is List
+        ? rawPresets.map((e) => e.toString()).toList()
         : const <String>[];
     final core = rawCore is Map
         ? {
@@ -124,7 +166,9 @@ class ArcadePs2ModItem {
       category: (j['category'] ?? 'general').toString(),
       modType: resolvedType,
       defaultEnabled: j['defaultEnabled'] == true,
+      presets: presets,
       verifiedSource: j['verifiedSource'] == true,
+      downloadId: (j['downloadId'] ?? '').toString(),
       sourceUrl: (j['sourceUrl'] ?? '').toString(),
       relativePaths: paths,
       coreOptions: core,
@@ -146,6 +190,8 @@ class ArcadePs2ModsApplyResult {
   final Map<String, bool> activeFlags;
   final Map<String, String> coreOptions;
   final String iniPath;
+  final ArcadePs2ModPreset preset;
+  final bool hyperLowTierClamped;
 
   const ArcadePs2ModsApplyResult({
     required this.appliedFiles,
@@ -153,6 +199,8 @@ class ArcadePs2ModsApplyResult {
     required this.activeFlags,
     required this.coreOptions,
     required this.iniPath,
+    this.preset = ArcadePs2ModPreset.balanced,
+    this.hyperLowTierClamped = false,
   });
 }
 
@@ -170,6 +218,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
   static final ArcadePs2ModsService instance = ArcadePs2ModsService._();
 
   static const String prefsKey = 'ps2_gta_sa_mods';
+  static const String presetPrefsKey = 'ps2_gta_sa_preset';
   static const String gameSerial = 'SLUS-20946';
   static const String defaultModPackUrl =
       '';
@@ -206,18 +255,16 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
   static const List<ArcadePs2ModItem> defaultMods = [
     ArcadePs2ModItem(
-      id: 'widescreen_16x9',
-      title: 'Widescreen 16:9 + HUD Fix',
+      id: 'core_widescreen_base',
+      title: 'Widescreen 16:9 base (core)',
       description:
-          'Activa parche panorámico 16:9 nativo en PCSX2 al instante; archivo .pnach opcional para radar y HUD.',
+          'Activa parche panorámico 16:9 y relación de aspecto nativos en PCSX2 sin depender de archivos externos.',
       category: 'visual',
-      modType: 'hybrid',
+      modType: 'core',
       defaultEnabled: true,
+      presets: ['base', 'balanced', 'hyperrealistic'],
       verifiedSource: true,
-      sourceUrl:
-          'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/main/patches/SLUS-20946_2C6BE434.pnach',
-      relativePaths: ['patches/SLUS-20946_2C6BE434.pnach'],
-      iniSettings: {'widescreen': '1', 'hud_fix': '1'},
+      iniSettings: {'core_widescreen_base': '1'},
       coreOptions: {
         'pcsx2_widescreen_patches': 'enabled',
         'pcsx2_aspect_ratio': '16:9',
@@ -231,9 +278,91 @@ class ArcadePs2ModsService extends ChangeNotifier {
       category: 'performance',
       modType: 'core',
       defaultEnabled: true,
+      presets: ['base', 'balanced', 'hyperrealistic'],
       verifiedSource: true,
       iniSettings: {'no_loading_screens': '1', 'fast_boot': '1'},
       coreOptions: {'pcsx2_skip_duplicate_frames': 'enabled'},
+    ),
+    ArcadePs2ModItem(
+      id: 'core_audio_stable',
+      title: 'Audio estable base (100 ms)',
+      description:
+          'Fija buffer PCSX2 en 100 ms (>= auto) para evitar cortes y audio lento bajo GS software (solo core).',
+      category: 'audio',
+      modType: 'core',
+      defaultEnabled: true,
+      presets: ['base', 'balanced', 'hyperrealistic'],
+      verifiedSource: true,
+      iniSettings: {'core_audio_stable': '1'},
+      coreOptions: {'pcsx2_audio_buffer_ms': '100'},
+    ),
+    ArcadePs2ModItem(
+      id: 'ee_perf_boost',
+      title: 'Perfil Fluidez EE (CPU ligera)',
+      description:
+          'Underclock EE (-1), cycle skip 2 y descargas desactivadas para gama baja en GS software (solo core).',
+      category: 'performance',
+      modType: 'core',
+      defaultEnabled: false,
+      presets: ['base'],
+      verifiedSource: true,
+      iniSettings: {'ee_perf_boost': '1'},
+      coreOptions: {
+        'pcsx2_ee_cycle_rate': '-1',
+        'pcsx2_ee_cycle_skip': '2',
+        'pcsx2_hw_download_mode': 'disabled',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'ps2_bilinear_sharpen',
+      title: 'Filtrado Bilineal + Mipmapping PS2',
+      description:
+          'Aplica bilinear_forced, trilinear PS2, mipmapping y AF 2× al instante sin requerir archivos externos (solo core).',
+      category: 'visual',
+      modType: 'core',
+      defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      iniSettings: {'bilinear_sharpen': '1'},
+      coreOptions: {
+        'pcsx2_texture_filtering': 'bilinear_forced',
+        'pcsx2_trilinear_filtering': 'ps2',
+        'pcsx2_mipmapping': 'enabled',
+        'pcsx2_anisotropic_filtering': '2',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'deinterlace_auto',
+      title: 'Desentrelazado progresivo Auto',
+      description:
+          'Activa pcsx2_deinterlace_mode=0 (Automático) para suavizar vibración de imagen entrelazada (solo core).',
+      category: 'visual',
+      modType: 'core',
+      defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
+      verifiedSource: true,
+      iniSettings: {'deinterlace_mode': 'auto'},
+      coreOptions: {'pcsx2_deinterlace_mode': '0'},
+    ),
+    ArcadePs2ModItem(
+      id: 'widescreen_16x9',
+      title: 'Widescreen 16:9 + HUD Fix (.pnach)',
+      description:
+          'Parche oficial PCSX2 SLUS-20946_2C6BE434.pnach para HUD/radar 16:9; sus coreOptions solo se suman si el archivo está aplicado.',
+      category: 'visual',
+      modType: 'hybrid',
+      defaultEnabled: true,
+      presets: ['balanced', 'hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'pcsx2_widescreen_pnach',
+      sourceUrl:
+          'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/main/patches/SLUS-20946_2C6BE434.pnach',
+      relativePaths: ['patches/SLUS-20946_2C6BE434.pnach'],
+      iniSettings: {'widescreen': '1', 'hud_fix': '1'},
+      coreOptions: {
+        'pcsx2_widescreen_patches': 'enabled',
+        'pcsx2_aspect_ratio': '16:9',
+      },
     ),
     ArcadePs2ModItem(
       id: 'spanish_audio_text',
@@ -243,19 +372,23 @@ class ArcadePs2ModsService extends ChangeNotifier {
       category: 'locale',
       modType: 'hybrid',
       defaultEnabled: true,
+      presets: ['balanced', 'hyperrealistic'],
       relativePaths: ['text/spanish.gxt'],
       iniSettings: {'language': 'es', 'subtitles': '1'},
     ),
     ArcadePs2ModItem(
       id: 'hd_textures',
-      title: 'Texturas HD (SA HD Remaster)',
+      title: 'Texturas HD (SA HD Remaster ~6 GB)',
       description:
-          'Habilita carga de reemplazos en PCSX2 al instante; el pack HD (~6 GB) requiere descarga manual en pcsx2/textures/$gameSerial/replacements/.',
+          'Reemplazos HD generales en pcsx2/textures/$gameSerial/replacements/. coreOptions de carga solo se activan si el pack está instalado.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
       verifiedSource: true,
-      sourceUrl: 'https://archive.org/details/pcsx2-hd-texture-packs',
+      downloadId: 'archive_gta_sa_hd_remaster_rar',
+      sourceUrl:
+          'https://archive.org/download/pcsx2-hd-texture-packs/Grand%20Theft%20Auto%20San%20Andreas%20%28USA%29%20%5BSLUS-20946%5D%20HD%20Remaster.rar',
       relativePaths: [
         'textures',
         'pcsx2/textures/$gameSerial/replacements',
@@ -275,7 +408,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
       verifiedSource: true,
+      downloadId: 'cookieplmonster_sharp_postfx',
       sourceUrl:
           'https://raw.githubusercontent.com/CookiePLMonster/Console-Cheat-Codes/master/PS2/Grand%20Theft%20Auto%20San%20Andreas/Sharp%20Post%20Effects/SLUS-20946_2C6BE434_postfx.pnach',
       relativePaths: ['patches/SLUS-20946_2C6BE434_postfx.pnach'],
@@ -285,10 +420,15 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'high_fps_patch',
       title: 'Parche 60 FPS (SLUS-20946)',
       description:
-          'Ajusta opciones PCSX2 (EE nominal, sin cycle skip ni handover bloqueante); el parche 60 FPS real requiere gta_sa_60fps.pnach.',
+          'Parche 60 FPS de Gabominated (requiere EE overclock en PCSX2 real); coreOptions solo se activan si el .pnach existe.',
       category: 'performance',
       modType: 'hybrid',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'gabominated_60fps_pnach',
+      sourceUrl:
+          'https://raw.githubusercontent.com/Gabominated/PCSX2/main/PCSX2%20Patches/SLUS-20946_2C6BE434.pnach',
       relativePaths: ['patches/gta_sa_60fps.pnach'],
       iniSettings: {'target_fps': '60', 'frame_limiter': 'frontend'},
       coreOptions: {
@@ -300,71 +440,32 @@ class ArcadePs2ModsService extends ChangeNotifier {
       },
     ),
     ArcadePs2ModItem(
-      id: 'ee_perf_boost',
-      title: 'Perfil Fluidez EE (CPU ligera)',
-      description:
-          'Underclock EE (-1), cycle skip 2 y descargas desactivadas para gama media/baja en GS software (solo core).',
-      category: 'performance',
-      modType: 'core',
-      defaultEnabled: false,
-      verifiedSource: true,
-      iniSettings: {'ee_perf_boost': '1'},
-      coreOptions: {
-        'pcsx2_ee_cycle_rate': '-1',
-        'pcsx2_ee_cycle_skip': '2',
-        'pcsx2_hw_download_mode': 'disabled',
-      },
-    ),
-    ArcadePs2ModItem(
-      id: 'ps2_bilinear_sharpen',
-      title: 'Filtrado Bilineal + Mipmapping PS2',
-      description:
-          'Aplica bilinear_forced, trilinear PS2, mipmapping y AF 2× al instante sin requerir archivos externos (solo core).',
-      category: 'visual',
-      modType: 'core',
-      defaultEnabled: false,
-      verifiedSource: true,
-      iniSettings: {'bilinear_sharpen': '1'},
-      coreOptions: {
-        'pcsx2_texture_filtering': 'bilinear_forced',
-        'pcsx2_trilinear_filtering': 'ps2',
-        'pcsx2_mipmapping': 'enabled',
-        'pcsx2_anisotropic_filtering': '2',
-      },
-    ),
-    ArcadePs2ModItem(
-      id: 'deinterlace_auto',
-      title: 'Desentrelazado progresivo Auto',
-      description:
-          'Activa pcsx2_deinterlace_mode=0 (Automático) para suavizar vibración de imagen entrelazada (solo core).',
-      category: 'visual',
-      modType: 'core',
-      defaultEnabled: false,
-      verifiedSource: true,
-      iniSettings: {'deinterlace_mode': 'auto'},
-      coreOptions: {'pcsx2_deinterlace_mode': '0'},
-    ),
-    ArcadePs2ModItem(
       id: 'draw_distance',
       title: 'Distancia de dibujo / LOD ampliada',
       description:
-          'Fija reloj EE nominal y genera user.ini con LOD 2.0×; ampliar draw distance dentro del motor requiere gta_sa_lod.pnach.',
+          'Amplía LOD/draw distance (2.0×) cuando existe patches/gta_sa_lod.pnach o user.ini local; en gama baja se recorta a 1.0×.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'project_props_repo',
+      sourceUrl: 'https://github.com/user-grinch/Project-Props',
       relativePaths: ['user.ini', 'gta_sa.ini', 'patches/gta_sa_lod.pnach'],
       iniSettings: {'draw_distance': '1.75', 'lod_scale': '2.0'},
       coreOptions: {'pcsx2_ee_cycle_rate': '0'},
     ),
     ArcadePs2ModItem(
       id: 'weather_overhaul',
-      title: 'Atmósfera y clima SkyGFX PS2',
+      title: 'Atmósfera y clima SkyGFX (hybrid)',
       description:
-          'Ajusta blending básico y deinterlace Auto; requiere data/timecyc.dat / timecycp.dat para iluminación personalizada.',
+          'Ajusta blending básico y deinterlace Auto solo si existe data/timecyc.dat / timecycp.dat local.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
       verifiedSource: true,
+      downloadId: 'skygfx_repo',
       sourceUrl: 'https://github.com/AAP/skygfx',
       relativePaths: ['data/timecyc.dat', 'data/timecycp.dat'],
       iniSettings: {'weather_overhaul': '1', 'ps2_sun_glare': '1'},
@@ -374,13 +475,36 @@ class ArcadePs2ModsService extends ChangeNotifier {
       },
     ),
     ArcadePs2ModItem(
+      id: 'sky_gfx_weather',
+      title: 'Cielo y clima realista (timecyc / color)',
+      description:
+          'Requiere data/timecyc.dat (ISO/recomp) o bloque Remove Color Filter de SLUS-20946_2C6BE434.pnach (ref AAP/skygfx).',
+      category: 'visual',
+      modType: 'file',
+      defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'skygfx_repo',
+      sourceUrl: 'https://github.com/AAP/skygfx',
+      relativePaths: [
+        'data/timecyc.dat',
+        'patches/SLUS-20946_2C6BE434_colorfilter.pnach',
+      ],
+      iniSettings: {'sky_gfx_weather': '1', 'natural_sky': '1'},
+    ),
+    ArcadePs2ModItem(
       id: 'reshade_color',
       title: 'Color Vibrante PS2 / Sin neblina',
       description:
-          'Activa blending básico, trilinear PS2 y mipmapping; presets/reshade_sa.ini y parche sin neblina requieren archivo local.',
+          'Solo activa blending/trilinear/mipmapping si presets/reshade_sa.ini o parche sin neblina están presentes.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'pcsx2_widescreen_pnach',
+      sourceUrl:
+          'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/main/patches/SLUS-20946_2C6BE434.pnach',
       relativePaths: ['presets/reshade_sa.ini', 'patches/gta_sa_no_haze.pnach'],
       iniSettings: {
         'color_grading': 'vibrant',
@@ -394,13 +518,75 @@ class ArcadePs2ModsService extends ChangeNotifier {
       },
     ),
     ArcadePs2ModItem(
-      id: 'realistic_handling',
-      title: 'Handling realista (física PS2+)',
+      id: 'hd_ped_models',
+      title: 'Personajes y peds HD (reemplazos)',
       description:
-          'Pendiente de archivo: requiere data/handling.cfg personalizado en ISO parcheada o loader externo.',
+          'Texturas HD para CJ, personajes principales y peatones en pcsx2/textures/$gameSerial/replacements/peds/ (extraídas del pack HD ~6.0 GiB).',
+      category: 'models',
+      modType: 'file',
+      defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'archive_gta_sa_hd_remaster_rar',
+      sourceUrl:
+          'https://archive.org/download/pcsx2-hd-texture-packs/Grand%20Theft%20Auto%20San%20Andreas%20%28USA%29%20%5BSLUS-20946%5D%20HD%20Remaster.rar',
+      relativePaths: [
+        'pcsx2/textures/$gameSerial/replacements/peds',
+        'models/peds.img',
+      ],
+      iniSettings: {'hd_ped_models': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'hd_weapons',
+      title: 'Armas HD (reemplazos)',
+      description:
+          'Texturas/modelos HD de arsenal en pcsx2/textures/$gameSerial/replacements/weapons/ (o weapon.dat en ISO/recomp).',
+      category: 'models',
+      modType: 'file',
+      defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'archive_gta_sa_hd_remaster_rar',
+      sourceUrl:
+          'https://archive.org/download/pcsx2-hd-texture-packs/Grand%20Theft%20Auto%20San%20Andreas%20%28USA%29%20%5BSLUS-20946%5D%20HD%20Remaster.rar',
+      relativePaths: [
+        'pcsx2/textures/$gameSerial/replacements/weapons',
+        'data/weapon.dat',
+      ],
+      iniSettings: {'hd_weapons': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'hd_vehicles',
+      title: 'Vehículos HD (reemplazos)',
+      description:
+          'Texturas HD para autos, motos y aeronaves en pcsx2/textures/$gameSerial/replacements/vehicles/ (extraídas del pack HD ~6.0 GiB).',
+      category: 'models',
+      modType: 'file',
+      defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'archive_gta_sa_hd_remaster_rar',
+      sourceUrl:
+          'https://archive.org/download/pcsx2-hd-texture-packs/Grand%20Theft%20Auto%20San%20Andreas%20%28USA%29%20%5BSLUS-20946%5D%20HD%20Remaster.rar',
+      relativePaths: [
+        'pcsx2/textures/$gameSerial/replacements/vehicles',
+        'models/vehicles.img',
+      ],
+      iniSettings: {'hd_vehicles': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'realistic_handling',
+      title: 'Handling realista (handling.cfg)',
+      description:
+          'Pendiente de archivo: requiere data/handling.cfg ajustado (ISO parcheada o recomp). Ver editor gtahandler y ejemplo gist.',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'handling_cfg_gist',
+      sourceUrl:
+          'https://gist.githubusercontent.com/phoikoi/33d8477a4d1eaaef7bb05247abc20bd4/raw',
       relativePaths: ['data/handling.cfg'],
       iniSettings: {'realistic_handling': '1', 'grip_multiplier': '1.2'},
     ),
@@ -408,10 +594,14 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'ped_density',
       title: 'Densidad peatonal y tráfico',
       description:
-          'Pendiente de archivo: requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×).',
+          'Pendiente de archivo: requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×; ISO/recomp).',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'batinium_sa_recomp_repo',
+      sourceUrl: 'https://github.com/batinium/gta-sa-ps2-recompiled',
       relativePaths: ['data/popcycle.dat'],
       iniSettings: {'ped_density': '1.5', 'traffic_density': '1.35'},
     ),
@@ -419,10 +609,14 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'traffic_chaos',
       title: 'Variedad vehicular / Cargrp',
       description:
-          'Pendiente de archivo: requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos.',
+          'Pendiente de archivo: requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos (ISO/recomp).',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'batinium_sa_recomp_repo',
+      sourceUrl: 'https://github.com/batinium/gta-sa-ps2-recompiled',
       relativePaths: ['data/cargrp.dat', 'data/vehicles.ide'],
       iniSettings: {'traffic_ai': 'improved', 'vehicle_spawn_variety': '1.6'},
     ),
@@ -430,7 +624,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'cutscene_skip',
       title: 'Saltar cinemáticas rápido',
       description:
-          'Habilita VU1 instantáneo en core; el salto automático de intros requiere patches/gta_sa_skip_cutscene.pnach.',
+          'Habilita VU1 instantáneo solo si patches/gta_sa_skip_cutscene.pnach está instalado localmente.',
       category: 'gameplay',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -447,20 +641,24 @@ class ArcadePs2ModsService extends ChangeNotifier {
       modType: 'file',
       defaultEnabled: false,
       verifiedSource: true,
+      downloadId: 'cleo4_repo',
       sourceUrl: 'https://github.com/cleolibrary/CLEO4',
       relativePaths: ['cleo', 'scripts/cleo.ini'],
       iniSettings: {'cleo_enabled': '1', 'asi_loader': '1'},
     ),
     ArcadePs2ModItem(
       id: 'silentpatch_fixes',
-      title: 'Correcciones estilo SilentPatch',
+      title: 'Correcciones SilentPatch Lite (.pnach)',
       description:
-          'Pendiente de archivo: requiere parche .pnach adaptado a SLUS-20946 (repo oficial es referencia de bugs PC/PS2).',
+          'Incluye bloque [Silentpatch Lite Fixes] dentro de SLUS-20946_2C6BE434.pnach (ref CookiePLMonster/SilentPatch).',
       category: 'fixes',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
       verifiedSource: true,
-      sourceUrl: 'https://github.com/CookiePLMonster/SilentPatch',
+      downloadId: 'pcsx2_widescreen_pnach',
+      sourceUrl:
+          'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/main/patches/SLUS-20946_2C6BE434.pnach',
       relativePaths: ['patches/gta_sa_fixes.pnach'],
       iniSettings: {'silentpatch_style': '1'},
     ),
@@ -468,18 +666,22 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'camera_free_fov',
       title: 'FOV / Cámara libre en vehículos',
       description:
-          'Pendiente de archivo: requiere patches/gta_sa_fov.pnach para ajustar campo de visión y altura de cámara.',
+          'Pendiente de archivo: requiere patches/gta_sa_fov.pnach para ajustar campo de visión (ref WidescreenFixesPack).',
       category: 'controls',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
+      verifiedSource: true,
+      downloadId: 'widescreen_fixes_repo',
+      sourceUrl: 'https://github.com/ThirteenAG/WidescreenFixesPack',
       relativePaths: ['patches/gta_sa_fov.pnach'],
       iniSettings: {'camera_fov': '1.15'},
     ),
     ArcadePs2ModItem(
       id: 'low_latency_audio',
-      title: 'Audio estable (100 ms) / Radio',
+      title: 'Audio radio personalizado / 100 ms',
       description:
-          'Mantiene buffer PCSX2 en 100 ms (>= auto) para evitar underruns y audio lento; streams en audio/streams/ opcionales.',
+          'Mantiene buffer 100 ms si audio/streams/ está instalado localmente (para solo core usa core_audio_stable).',
       category: 'audio',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -495,7 +697,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['balanced', 'hyperrealistic'],
       verifiedSource: true,
+      downloadId: 'opl_widescreen_cht',
       sourceUrl:
           'https://raw.githubusercontent.com/PS2-Widescreen/OPL-Widescreen-Cheats/main/CHT/SLUS_209.46.cht',
       relativePaths: ['cht/SLUS_209.46.cht'],
@@ -509,8 +713,11 @@ class ArcadePs2ModsService extends ChangeNotifier {
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
+      presets: ['hyperrealistic'],
       verifiedSource: true,
-      sourceUrl: 'https://archive.org/details/pcsx2-hd-texture-packs',
+      downloadId: 'archive_gta_sa_hd_remaster_rar',
+      sourceUrl:
+          'https://archive.org/download/pcsx2-hd-texture-packs/Grand%20Theft%20Auto%20San%20Andreas%20%28USA%29%20%5BSLUS-20946%5D%20HD%20Remaster.rar',
       relativePaths: ['pcsx2/textures/$gameSerial/replacements/ui'],
       iniSettings: {'hd_ui_radar': '1'},
     ),
@@ -519,6 +726,10 @@ class ArcadePs2ModsService extends ChangeNotifier {
   List<ArcadePs2ModItem> _mods = List<ArcadePs2ModItem>.unmodifiable(defaultMods);
   List<ArcadePs2ModDownload> _downloads = const [];
   Map<String, bool> _enabled = defaultEnabledMap();
+  ArcadePs2ModPreset _defaultPreset = ArcadePs2ModPreset.balanced;
+  ArcadePs2ModPreset _preset = ArcadePs2ModPreset.balanced;
+  bool _presetPersisted = false;
+  ArcadeDeviceTier _deviceTier = const ArcadeDeviceTier();
   Set<String> _installedAssetMods = <String>{};
   Set<String> _missingAssetMods = <String>{};
   String _modPackUrl = defaultModPackUrl;
@@ -528,14 +739,63 @@ class ArcadePs2ModsService extends ChangeNotifier {
   String? _lastError;
 
   List<ArcadePs2ModItem> get mods => _mods;
+  List<ArcadePs2ModItem> get baseMods =>
+      List<ArcadePs2ModItem>.unmodifiable(_mods.where((m) => m.isCoreOnly));
+  List<ArcadePs2ModItem> get fileAndHybridMods =>
+      List<ArcadePs2ModItem>.unmodifiable(_mods.where((m) => !m.isCoreOnly));
   List<ArcadePs2ModDownload> get downloads => _downloads;
   Map<String, bool> get enabledMap => Map<String, bool>.unmodifiable(_enabled);
+  ArcadePs2ModPreset get preset => _preset;
+  ArcadeDeviceTier get deviceTier => _deviceTier;
+  bool get isHyperOnLowTier =>
+      _preset == ArcadePs2ModPreset.hyperrealistic &&
+      (_deviceTier.tier == 'low' || _deviceTier.shouldForcePerformance);
+  String get effectiveDrawDistance => isHyperOnLowTier ? '1.0' : '1.75';
+  String get effectiveLodScale => isHyperOnLowTier ? '1.0' : '2.0';
   Set<String> get installedAssetMods => Set<String>.unmodifiable(_installedAssetMods);
   Set<String> get missingAssetMods => Set<String>.unmodifiable(_missingAssetMods);
   String get modPackUrl => _modPackUrl;
   bool get isDownloading => _downloading;
   double get downloadProgress => _downloadProgress;
   String? get lastError => _lastError;
+
+  /// Recomienda preset según el hardware detectado por `ArcadeDeviceTier`.
+  static ArcadePs2ModPreset recommendedPresetForTier(ArcadeDeviceTier tier) {
+    if (tier.shouldForcePerformance || tier.tier == 'low') {
+      return ArcadePs2ModPreset.base;
+    }
+    if (tier.tier == 'high') {
+      return ArcadePs2ModPreset.hyperrealistic;
+    }
+    return ArcadePs2ModPreset.balanced;
+  }
+
+  /// Recomienda preset según el perfTier actual (`ArcadeFpsGovernor` / `perfMode`).
+  static ArcadePs2ModPreset recommendedPresetForPerfTier(String perfTier) {
+    switch (perfTier.trim().toLowerCase()) {
+      case 'ultra_low':
+      case 'performance':
+        return ArcadePs2ModPreset.base;
+      case 'quality':
+        return ArcadePs2ModPreset.hyperrealistic;
+      default:
+        return ArcadePs2ModPreset.balanced;
+    }
+  }
+
+  /// Mapa de flags habilitados para un preset dado (estricto: `base` solo activa `core`).
+  static Map<String, bool> enabledMapForPreset(
+    ArcadePs2ModPreset preset, [
+    List<ArcadePs2ModItem>? items,
+  ]) {
+    final list = items ?? defaultMods;
+    return {
+      for (final m in list)
+        m.id: preset == ArcadePs2ModPreset.base
+            ? (m.isCoreOnly && m.presets.contains(preset.id))
+            : m.presets.contains(preset.id),
+    };
+  }
 
   /// Devuelve el estado real de un mod (nunca finge que un mod de archivo está aplicado).
   ArcadePs2ModStatus statusForMod(String modId) {
@@ -600,6 +860,13 @@ class ArcadePs2ModsService extends ChangeNotifier {
                 .toList(),
           );
         }
+        final rawDefaultPreset = (decoded['defaultPreset'] ?? '').toString().trim();
+        if (rawDefaultPreset.isNotEmpty) {
+          _defaultPreset = ArcadePs2ModPreset.fromId(rawDefaultPreset);
+          if (!_presetPersisted) {
+            _preset = _defaultPreset;
+          }
+        }
         final rawMods = decoded['mods'];
         if (rawMods is List && rawMods.isNotEmpty) {
           final parsed = rawMods
@@ -621,6 +888,11 @@ class ArcadePs2ModsService extends ChangeNotifier {
   Future<void> _loadPrefs() async {
     try {
       final sp = await SharedPreferences.getInstance();
+      final savedPreset = sp.getString(presetPrefsKey);
+      if (savedPreset != null && savedPreset.isNotEmpty) {
+        _preset = ArcadePs2ModPreset.fromId(savedPreset);
+        _presetPersisted = true;
+      }
       final raw = sp.getString(prefsKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
@@ -637,6 +909,31 @@ class ArcadePs2ModsService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Actualiza el tier de hardware en memoria; si no hay preset persistido,
+  /// adopta la recomendación para el dispositivo.
+  void setDeviceTier(ArcadeDeviceTier tier) {
+    _deviceTier = tier;
+    if (!_presetPersisted) {
+      _preset = recommendedPresetForTier(tier);
+    }
+    notifyListeners();
+  }
+
+  /// Cambia el preset activo y opcionalmente sincroniza todos los flags de mods.
+  Future<void> setPreset(
+    ArcadePs2ModPreset preset, {
+    bool applyToFlags = true,
+  }) async {
+    await ensureLoaded();
+    _preset = preset;
+    _presetPersisted = true;
+    if (applyToFlags) {
+      _enabled = enabledMapForPreset(preset, _mods);
+    }
+    await _persistPrefs();
+    notifyListeners();
+  }
+
   Future<void> setModEnabled(String modId, bool enabled) async {
     await ensureLoaded();
     if (!_enabled.containsKey(modId) && !_mods.any((m) => m.id == modId)) {
@@ -649,6 +946,8 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
   Future<void> resetDefaults() async {
     await ensureLoaded();
+    _preset = _defaultPreset;
+    _presetPersisted = false;
     _enabled = defaultEnabledMap(_mods);
     await _persistPrefs();
     notifyListeners();
@@ -658,30 +957,76 @@ class ArcadePs2ModsService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(prefsKey, jsonEncode(_enabled));
+      await sp.setString(presetPrefsKey, _preset.id);
     } catch (_) {}
   }
 
   /// Calcula las opciones Libretro `pcsx2_*` derivadas de los mods activos.
-  Map<String, String> coreOptionsForMods([Map<String, bool>? overrideFlags]) {
+  ///
+  /// Separación estricta BASE vs MOD:
+  /// - Los mods `core` siempre aportan sus `coreOptions` si están activos.
+  /// - Los mods `hybrid` / `file` solo aportan `coreOptions` si están activos
+  ///   Y (si requieren archivos) su archivo ya está instalado en `installedAssetMods`.
+  /// - Si `preset == hyperrealistic` en gama baja, recorta upscale/EE/AF.
+  Map<String, String> coreOptionsForMods([
+    Map<String, bool>? overrideFlags,
+    Set<String>? installedAssetMods,
+    ArcadePs2ModPreset? overridePreset,
+    ArcadeDeviceTier? overrideDeviceTier,
+  ]) {
     final flags = overrideFlags ?? _enabled;
+    final installed = installedAssetMods ?? _installedAssetMods;
+    final activePreset = overridePreset ?? _preset;
+    final activeTier = overrideDeviceTier ?? _deviceTier;
+
     // `vulkan`/`parallel-gs` (GSDeviceVK) requieren presentación Vulkan aún no implementada
     // en el motor nativo actual (solo HW Render GLES); `software` funciona sin Vulkan.
     final opts = <String, String>{
       'pcsx2_renderer': 'software',
     };
+
+    // 1) BASE (solo core): siempre sin descargas ni archivos externos.
     for (final mod in _mods) {
+      if (!mod.isCoreOnly) continue;
+      if (!(flags[mod.id] ?? false)) continue;
+      for (final entry in mod.coreOptions.entries) {
+        if (validCoreOptionKeys.contains(entry.key)) {
+          opts[entry.key] = entry.value;
+        }
+      }
+    }
+
+    // 2) MOD (hybrid / file): solo aporta coreOptions si su archivo existe.
+    for (final mod in _mods) {
+      if (mod.isCoreOnly) continue;
       final active = flags[mod.id] ?? false;
       if (active) {
+        if (mod.requiresFiles && !installed.contains(mod.id)) {
+          continue;
+        }
         for (final entry in mod.coreOptions.entries) {
           if (validCoreOptionKeys.contains(entry.key)) {
             opts[entry.key] = entry.value;
           }
         }
-      } else if (mod.id == 'widescreen_16x9') {
+      } else if (mod.id == 'widescreen_16x9' &&
+          activePreset != ArcadePs2ModPreset.base) {
         opts['pcsx2_widescreen_patches'] = 'disabled';
         opts['pcsx2_aspect_ratio'] = '4:3';
       }
     }
+
+    // 3) Protección de gama baja cuando el usuario fuerza Hyperrealista.
+    if (activePreset == ArcadePs2ModPreset.hyperrealistic &&
+        (activeTier.tier == 'low' || activeTier.shouldForcePerformance)) {
+      opts['pcsx2_upscale_multiplier'] = '1';
+      opts['pcsx2_ee_cycle_rate'] = '-1';
+      opts['pcsx2_ee_cycle_skip'] = '2';
+      opts['pcsx2_hw_download_mode'] = 'disabled';
+      opts['pcsx2_anisotropic_filtering'] = '0';
+    }
+
+    opts.removeWhere((k, _) => !validCoreOptionKeys.contains(k));
     return opts;
   }
 
@@ -767,10 +1112,15 @@ class ArcadePs2ModsService extends ChangeNotifier {
     final appliedFiles = <String>[];
     final installedAssetMods = <String>{};
     final missingAssetMods = <String>[];
+    final effDrawDistance = effectiveDrawDistance;
+    final effLodScale = effectiveLodScale;
+    final clampedLowTier = isHyperOnLowTier;
     final iniLines = <String>[
       '; Generado por ArcadePs2ModsService (Inutix Arcade)',
       '[gta_sa]',
       'serial=$gameSerial',
+      'preset=${_preset.id}',
+      'hyper_low_tier_clamped=${clampedLowTier ? 1 : 0}',
     ];
 
     for (final mod in _mods) {
@@ -779,7 +1129,10 @@ class ArcadePs2ModsService extends ChangeNotifier {
       if (!active) continue;
 
       for (final entry in mod.iniSettings.entries) {
-        iniLines.add('${entry.key}=${entry.value}');
+        final val = entry.key == 'draw_distance'
+            ? effDrawDistance
+            : (entry.key == 'lod_scale' ? effLodScale : entry.value);
+        iniLines.add('${entry.key}=$val');
       }
 
       if (mod.relativePaths.isEmpty) continue;
@@ -817,7 +1170,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       final userIni = File(p.join(modOutDir.path, 'user.ini'));
       if (!await userIni.exists()) {
         await userIni.writeAsString(
-          '[Display]\ndraw_distance=1.75\nlod_scale=2.0\n',
+          '[Display]\ndraw_distance=$effDrawDistance\nlod_scale=$effLodScale\n',
           flush: true,
         );
         appliedFiles.add(userIni.path);
@@ -828,11 +1181,18 @@ class ArcadePs2ModsService extends ChangeNotifier {
     await iniFile.writeAsString('${iniLines.join('\n')}\n', flush: true);
     appliedFiles.add(iniFile.path);
 
-    final coreOpts = coreOptionsForMods(flags);
+    final coreOpts = coreOptionsForMods(
+      flags,
+      installedAssetMods,
+      _preset,
+      _deviceTier,
+    );
     final metaFile = File(p.join(modOutDir.path, 'pcsx2_mods.json'));
     await metaFile.writeAsString(
       jsonEncode({
         'serial': gameSerial,
+        'preset': _preset.id,
+        'hyperLowTierClamped': clampedLowTier,
         'activeFlags': flags,
         'coreOptions': coreOpts,
         'appliedFiles': appliedFiles,
@@ -848,7 +1208,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
     notifyListeners();
 
     debugPrint(
-      '[PS2Mods] Aplicados ${appliedFiles.length} archivos '
+      '[PS2Mods] Preset=${_preset.id} · Aplicados ${appliedFiles.length} archivos '
       '(sin assets locales: ${missingAssetMods.join(', ')})',
     );
     return ArcadePs2ModsApplyResult(
@@ -857,6 +1217,8 @@ class ArcadePs2ModsService extends ChangeNotifier {
       activeFlags: Map<String, bool>.from(flags),
       coreOptions: coreOpts,
       iniPath: iniFile.path,
+      preset: _preset,
+      hyperLowTierClamped: clampedLowTier,
     );
   }
 
@@ -944,13 +1306,24 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
   /// Permite sobrescribir estado en memoria para pruebas unitarias aisladas.
   @visibleForTesting
-  void resetForTest({Map<String, bool>? enabled}) {
+  void resetForTest({
+    Map<String, bool>? enabled,
+    ArcadePs2ModPreset preset = ArcadePs2ModPreset.balanced,
+    Set<String>? installedAssetMods,
+    ArcadeDeviceTier deviceTier = const ArcadeDeviceTier(),
+  }) {
     _mods = List<ArcadePs2ModItem>.unmodifiable(defaultMods);
     _downloads = const [];
+    _defaultPreset = ArcadePs2ModPreset.balanced;
+    _preset = preset;
+    _presetPersisted = false;
+    _deviceTier = deviceTier;
     _enabled = enabled != null
         ? Map<String, bool>.from(enabled)
         : defaultEnabledMap(_mods);
-    _installedAssetMods = <String>{};
+    _installedAssetMods = installedAssetMods != null
+        ? Set<String>.from(installedAssetMods)
+        : <String>{};
     _missingAssetMods = <String>{};
     _loaded = true;
     _lastError = null;

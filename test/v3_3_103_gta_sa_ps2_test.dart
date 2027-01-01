@@ -329,17 +329,28 @@ void main() {
       }
 
       expect(manifestJson['serial'], 'SLUS-20946');
+      expect(manifestJson['schemaVersion'], 4);
+      expect(manifestJson['defaultPreset'], 'balanced');
       expect(manifestJson['modPackUrl'], '');
+      final manifestPresets = manifestJson['presets'] as Map<String, dynamic>;
+      expect(
+        manifestPresets.keys,
+        containsAll(['base', 'balanced', 'hyperrealistic']),
+      );
       final downloads = manifestJson['downloads'] as List;
       expect(downloads, isNotEmpty);
+      final downloadIds = <String>{};
       for (final rawDl in downloads) {
         final dl = rawDl as Map<String, dynamic>;
+        final dlId = (dl['id'] ?? '').toString();
+        expect(dlId, isNotEmpty);
+        expect(downloadIds.add(dlId), isTrue, reason: 'downloadId duplicado: $dlId');
         expect((dl['url'] ?? '').toString(), startsWith('https://'));
         expect(dl['verifiedStatus'], 200);
       }
 
       final manifestMods = manifestJson['mods'] as List;
-      expect(manifestMods.length, greaterThanOrEqualTo(18));
+      expect(manifestMods.length, inInclusiveRange(26, 30));
       final seenIds = <String>{};
       for (final raw in manifestMods) {
         final m = raw as Map<String, dynamic>;
@@ -351,10 +362,17 @@ void main() {
         expect(m['defaultEnabled'], isA<bool>());
         expect(['core', 'file', 'hybrid'], contains(m['modType']));
         expect(m['relativePaths'], isA<List>());
+        expect(m['presets'], isA<List>());
         expect(m['iniSettings'], isA<Map>());
         expect(m['coreOptions'], isA<Map>());
-        if (m['modType'] == 'file' && m['verifiedSource'] != true) {
+        if (m['modType'] == 'file') {
           expect(m['defaultEnabled'], isFalse);
+          expect((m['sourceUrl'] ?? '').toString(), startsWith('https://'),
+              reason: 'Mod file sin URL verificada: $id');
+          final dlId = (m['downloadId'] ?? '').toString();
+          expect(dlId, isNotEmpty, reason: 'Mod file sin downloadId: $id');
+          expect(downloadIds, contains(dlId),
+              reason: 'downloadId inexistente en $id: $dlId');
         }
         final coreOpts = m['coreOptions'] as Map;
         for (final key in coreOpts.keys) {
@@ -372,9 +390,27 @@ void main() {
         }
       }
       expect(
+        ArcadePs2ModsService.defaultMods.length,
+        manifestMods.length,
+      );
+      expect(
         ArcadePs2ModsService.defaultMods.map((m) => m.id).toList(),
         manifestMods.map((m) => (m as Map)['id'].toString()).toList(),
       );
+      for (var i = 0; i < manifestMods.length; i++) {
+        final raw = manifestMods[i] as Map<String, dynamic>;
+        final def = ArcadePs2ModsService.defaultMods[i];
+        expect(def.modType, raw['modType'], reason: 'modType desincronizado: ${def.id}');
+        expect(def.defaultEnabled, raw['defaultEnabled'],
+            reason: 'defaultEnabled desincronizado: ${def.id}');
+        expect(def.downloadId, (raw['downloadId'] ?? '').toString(),
+            reason: 'downloadId desincronizado: ${def.id}');
+        expect(
+          def.presets,
+          (raw['presets'] as List).map((e) => e.toString()).toList(),
+          reason: 'presets desincronizados: ${def.id}',
+        );
+      }
 
       // Verificar estados honestos: core aplicado vs híbrido pendiente vs archivo instalado.
       mods.resetForTest();
@@ -389,6 +425,118 @@ void main() {
         mods.statusForMod('realistic_handling'),
         ArcadePs2ModStatus.pendingFile,
       );
+    });
+
+    test('Separación estricta BASE vs MOD y presets por dispositivo', () async {
+      SharedPreferences.setMockInitialValues({});
+      final mods = ArcadePs2ModsService.instance;
+      mods.resetForTest();
+
+      const lowTier = ArcadeDeviceTier(tier: 'low', totalRamMb: 3072, cpuCores: 4);
+      const midTier = ArcadeDeviceTier(tier: 'mid', totalRamMb: 6144, cpuCores: 8);
+      const highTier = ArcadeDeviceTier(tier: 'high', totalRamMb: 12288, cpuCores: 8);
+      const lowBatteryHigh = ArcadeDeviceTier(
+        tier: 'high',
+        totalRamMb: 12288,
+        cpuCores: 8,
+        batteryPct: 12,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForTier(lowTier),
+        ArcadePs2ModPreset.base,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForTier(midTier),
+        ArcadePs2ModPreset.balanced,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForTier(highTier),
+        ArcadePs2ModPreset.hyperrealistic,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForTier(lowBatteryHigh),
+        ArcadePs2ModPreset.base,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForPerfTier('performance'),
+        ArcadePs2ModPreset.base,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForPerfTier('auto'),
+        ArcadePs2ModPreset.balanced,
+      );
+      expect(
+        ArcadePs2ModsService.recommendedPresetForPerfTier('quality'),
+        ArcadePs2ModPreset.hyperrealistic,
+      );
+
+      // BASE sin archivos: solo mods core activos, nunca file/hybrid.
+      await mods.setPreset(ArcadePs2ModPreset.base);
+      final sp = await SharedPreferences.getInstance();
+      expect(sp.getString(ArcadePs2ModsService.presetPrefsKey), 'base');
+      for (final m in mods.mods) {
+        if (!m.isCoreOnly) {
+          expect(mods.isEnabled(m.id), isFalse,
+              reason: 'Preset base no debe activar ${m.id} (${m.modType})');
+        }
+      }
+      final baseOpts = mods.coreOptionsForMods();
+      expect(baseOpts['pcsx2_renderer'], 'software');
+      expect(baseOpts['pcsx2_widescreen_patches'], 'enabled');
+      expect(baseOpts['pcsx2_aspect_ratio'], '16:9');
+      expect(baseOpts['pcsx2_audio_buffer_ms'], '100');
+      expect(baseOpts['pcsx2_ee_cycle_rate'], '-1');
+      expect(baseOpts.containsKey('pcsx2_texture_replacements'), isFalse);
+      for (final k in baseOpts.keys) {
+        expect(ArcadePs2ModsService.validCoreOptionKeys, contains(k));
+      }
+
+      // HYBRID sin archivo: estado coreActiveFilePending y NO aporta coreOptions hasta existir archivo.
+      await mods.setModEnabled('hd_textures', true);
+      expect(
+        mods.statusForMod('hd_textures'),
+        ArcadePs2ModStatus.coreActiveFilePending,
+      );
+      final withoutFileOpts = mods.coreOptionsForMods();
+      expect(withoutFileOpts.containsKey('pcsx2_texture_replacements'), isFalse);
+
+      final withFileOpts = mods.coreOptionsForMods(
+        mods.enabledMap,
+        {'hd_textures'},
+      );
+      expect(withFileOpts['pcsx2_texture_replacements'], 'auto');
+      for (final k in withFileOpts.keys) {
+        expect(ArcadePs2ModsService.validCoreOptionKeys, contains(k));
+      }
+
+      // HYPERREALISTA activa HD, peds, armas, vehículos, UI y en gama baja advierte/recorta.
+      mods.setDeviceTier(highTier);
+      await mods.setPreset(ArcadePs2ModPreset.hyperrealistic);
+      expect(mods.isEnabled('hd_textures'), isTrue);
+      expect(mods.isEnabled('hd_ped_models'), isTrue);
+      expect(mods.isEnabled('hd_weapons'), isTrue);
+      expect(mods.isEnabled('hd_vehicles'), isTrue);
+      expect(mods.isEnabled('hd_ui_radar'), isTrue);
+      expect(mods.isEnabled('sky_gfx_weather'), isTrue);
+      expect(mods.isEnabled('realistic_handling'), isTrue);
+      expect(mods.isEnabled('draw_distance'), isTrue);
+      expect(mods.isHyperOnLowTier, isFalse);
+      expect(mods.effectiveDrawDistance, '1.75');
+
+      mods.setDeviceTier(lowTier);
+      expect(mods.isHyperOnLowTier, isTrue);
+      expect(mods.effectiveDrawDistance, '1.0');
+      final clampedOpts = mods.coreOptionsForMods();
+      expect(clampedOpts['pcsx2_upscale_multiplier'], '1');
+      expect(clampedOpts['pcsx2_ee_cycle_rate'], '-1');
+      expect(clampedOpts['pcsx2_ee_cycle_skip'], '2');
+      expect(clampedOpts['pcsx2_hw_download_mode'], 'disabled');
+      expect(clampedOpts['pcsx2_anisotropic_filtering'], '0');
+      for (final k in clampedOpts.keys) {
+        expect(ArcadePs2ModsService.validCoreOptionKeys, contains(k));
+      }
+      expect(mods.baseMods.every((m) => m.isCoreOnly), isTrue);
+      expect(mods.fileAndHybridMods.every((m) => !m.isCoreOnly), isTrue);
     });
 
     test('Motor C++ declara claves pcsx2_*, setpriority, HW_RENDER y rendererName', () {

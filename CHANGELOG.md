@@ -1,3 +1,7 @@
+## 3.3.111
+
+- GTA SA PS2: 28 mods hyperrealistas (HD mundo/personajes/armas/vehiculos, SilentPatch, CLEO4, OPL Widescreen) con logica base vs mod y presets Base/Balanceado/Hyperrealista por gama de dispositivo.
+
 ## 3.3.110
 
 - Fix OTA: `AppInfo.appVersion` sincronizada con pubspec (3.3.110). Antes la app instalada seguia creyendo ser 3.3.108 y pedía actualización en bucle.

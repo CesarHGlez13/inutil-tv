@@ -730,6 +730,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           );
           final mods = ArcadePs2ModsService.instance;
           await mods.ensureLoaded();
+          mods.setDeviceTier(tierInfo);
           final supportDir = await getApplicationSupportDirectory();
           final systemDir = Directory('${supportDir.path}/retro_system');
           var hasPs2Bios =
@@ -1565,6 +1566,90 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     await _bootEmulator();
   }
 
+  Widget _buildPs2ModTile(ArcadePs2ModsService mods, ArcadePs2ModItem mod) {
+    final st = mods.statusForMod(mod.id);
+    final (badgeText, badgeBg, badgeFg) = switch (st) {
+      ArcadePs2ModStatus.appliedCore => (
+          'CORE ACTIVO',
+          const Color(0xFF10B981).withValues(alpha: 0.2),
+          const Color(0xFF6EE7B7),
+        ),
+      ArcadePs2ModStatus.appliedFile => (
+          'INSTALADO',
+          const Color(0xFF3B82F6).withValues(alpha: 0.22),
+          const Color(0xFF93C5FD),
+        ),
+      ArcadePs2ModStatus.coreActiveFilePending => (
+          'CORE · ARCHIVO PENDIENTE',
+          const Color(0xFFF59E0B).withValues(alpha: 0.2),
+          const Color(0xFFFCD34D),
+        ),
+      ArcadePs2ModStatus.pendingFile => (
+          'PENDIENTE ARCHIVO',
+          const Color(0xFFF59E0B).withValues(alpha: 0.2),
+          const Color(0xFFFCD34D),
+        ),
+      ArcadePs2ModStatus.disabled => mod.isCoreOnly
+          ? (
+              'CORE',
+              const Color(0xFF10B981).withValues(alpha: 0.14),
+              const Color(0xFF6EE7B7),
+            )
+          : mod.hasCoreOptions
+              ? (
+                  'CORE + ARCHIVO',
+                  Colors.white.withValues(alpha: 0.08),
+                  Colors.white70,
+                )
+              : (
+                  'ARCHIVO',
+                  const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                  const Color(0xFFFDE68A),
+                ),
+    };
+    return SwitchListTile.adaptive(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      activeTrackColor: const Color(0xFF3B82F6),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              mod.title,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 13.5,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: badgeBg,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              badgeText,
+              style: TextStyle(
+                color: badgeFg,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+      subtitle: Text(
+        mod.description,
+        style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+      ),
+      value: mods.isEnabled(mod.id),
+      onChanged: (v) => unawaited(mods.setModEnabled(mod.id, v)),
+    );
+  }
+
   Future<void> _openPs2ModsSheet() async {
     HapticFeedback.selectionClick();
     setState(() => _menuOpen = false);
@@ -1585,6 +1670,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         return ListenableBuilder(
           listenable: mods,
           builder: (context, _) {
+            final recommendedPreset =
+                ArcadePs2ModsService.recommendedPresetForTier(mods.deviceTier);
+            final baseMods = mods.baseMods;
+            final fileMods = mods.fileAndHybridMods;
             return SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
@@ -1675,108 +1764,140 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                         ),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (final p in ArcadePs2ModPreset.values) ...[
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                right: p != ArcadePs2ModPreset.hyperrealistic
+                                    ? 6
+                                    : 0,
+                              ),
+                              child: ChoiceChip(
+                                label: Center(
+                                  child: Text(
+                                    p.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: mods.preset == p
+                                          ? Colors.white
+                                          : Colors.white70,
+                                    ),
+                                  ),
+                                ),
+                                selected: mods.preset == p,
+                                selectedColor: const Color(0xFF2563EB),
+                                backgroundColor:
+                                    Colors.white.withValues(alpha: 0.06),
+                                side: BorderSide(
+                                  color: p == recommendedPreset
+                                      ? const Color(0xFF10B981)
+                                          .withValues(alpha: 0.65)
+                                      : Colors.white.withValues(alpha: 0.12),
+                                ),
+                                showCheckmark: false,
+                                onSelected: (_) => unawaited(mods.setPreset(p)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                     const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'RECOMENDADO: ${recommendedPreset.label.toUpperCase()}',
+                            style: const TextStyle(
+                              color: Color(0xFF6EE7B7),
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        if (mods.isHyperOnLowTier)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B).withValues(alpha: 0.22),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'GAMA BAJA: DRAW DISTANCE Y UPSCALE LIMITADOS',
+                              style: TextStyle(
+                                color: Color(0xFFFCD34D),
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      mods.preset.description,
+                      style: const TextStyle(
+                        color: Colors.white60,
+                        fontSize: 11.2,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxHeight: MediaQuery.of(context).size.height * 0.50,
+                        maxHeight: MediaQuery.of(context).size.height * 0.44,
                       ),
                       child: ListView(
                         shrinkWrap: true,
                         children: [
-                          for (final mod in mods.mods) ...[
-                            Builder(
-                              builder: (_) {
-                                final st = mods.statusForMod(mod.id);
-                                final (badgeText, badgeBg, badgeFg) = switch (st) {
-                                  ArcadePs2ModStatus.appliedCore => (
-                                      'CORE ACTIVO',
-                                      const Color(0xFF10B981).withValues(alpha: 0.2),
-                                      const Color(0xFF6EE7B7),
-                                    ),
-                                  ArcadePs2ModStatus.appliedFile => (
-                                      'INSTALADO',
-                                      const Color(0xFF3B82F6).withValues(alpha: 0.22),
-                                      const Color(0xFF93C5FD),
-                                    ),
-                                  ArcadePs2ModStatus.coreActiveFilePending => (
-                                      'CORE · ARCHIVO PENDIENTE',
-                                      const Color(0xFFF59E0B).withValues(alpha: 0.2),
-                                      const Color(0xFFFCD34D),
-                                    ),
-                                  ArcadePs2ModStatus.pendingFile => (
-                                      'PENDIENTE ARCHIVO',
-                                      const Color(0xFFF59E0B).withValues(alpha: 0.2),
-                                      const Color(0xFFFCD34D),
-                                    ),
-                                  ArcadePs2ModStatus.disabled => mod.isCoreOnly
-                                      ? (
-                                          'CORE',
-                                          const Color(0xFF10B981).withValues(alpha: 0.14),
-                                          const Color(0xFF6EE7B7),
-                                        )
-                                      : mod.hasCoreOptions
-                                          ? (
-                                              'CORE + ARCHIVO',
-                                              Colors.white.withValues(alpha: 0.08),
-                                              Colors.white70,
-                                            )
-                                          : (
-                                              'ARCHIVO',
-                                              const Color(0xFFF59E0B).withValues(alpha: 0.12),
-                                              const Color(0xFFFDE68A),
-                                            ),
-                                };
-                                return SwitchListTile.adaptive(
-                                  dense: true,
-                                  contentPadding: EdgeInsets.zero,
-                                  activeTrackColor: const Color(0xFF3B82F6),
-                                  title: Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          mod.title,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 13.5,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 5,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: badgeBg,
-                                          borderRadius: BorderRadius.circular(5),
-                                        ),
-                                        child: Text(
-                                          badgeText,
-                                          style: TextStyle(
-                                            color: badgeFg,
-                                            fontSize: 8.5,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  subtitle: Text(
-                                    mod.description,
-                                    style: const TextStyle(
-                                      color: Colors.white60,
-                                      fontSize: 11.5,
-                                    ),
-                                  ),
-                                  value: mods.isEnabled(mod.id),
-                                  onChanged: (v) =>
-                                      unawaited(mods.setModEnabled(mod.id, v)),
-                                );
-                              },
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4, bottom: 2),
+                            child: Text(
+                              'BASE (CORE) · ${baseMods.length} opciones sin descargas',
+                              style: const TextStyle(
+                                color: Color(0xFF6EE7B7),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.8,
+                              ),
                             ),
-                          ],
+                          ),
+                          for (final mod in baseMods)
+                            _buildPs2ModTile(mods, mod),
+                          const Divider(color: Colors.white12, height: 18),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Text(
+                              'MODS (ARCHIVOS) · ${fileMods.length} requieren archivo local',
+                              style: const TextStyle(
+                                color: Color(0xFFFCD34D),
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                          ),
+                          for (final mod in fileMods)
+                            _buildPs2ModTile(mods, mod),
                         ],
                       ),
                     ),
