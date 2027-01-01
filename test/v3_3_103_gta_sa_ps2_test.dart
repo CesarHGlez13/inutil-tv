@@ -344,6 +344,73 @@ void main() {
       }
     });
 
+    test('ensurePs2BiosIfNeeded con filePath valida y copia scph*.bin', () async {
+      final gta = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.id == 'ps2_gta_sa');
+      final tmp = await Directory.systemTemp.createTemp('inutix_ps2_bios_pick_');
+      try {
+        final romDir = Directory('${tmp.path}/rom');
+        final sysDir = Directory('${tmp.path}/sys');
+        final pickedDir = Directory('${tmp.path}/picked');
+        await romDir.create(recursive: true);
+        await sysDir.create(recursive: true);
+        await pickedDir.create(recursive: true);
+
+        // Archivo con nombre inválido: debe rechazarse sin copiarse.
+        final wrongName = File('${pickedDir.path}/random.bin');
+        await wrongName.writeAsBytes(List<int>.filled(4096, 0x11));
+        expect(
+          await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+            gta,
+            romDir: romDir,
+            systemDir: sysDir,
+            filePath: wrongName.path,
+          ),
+          isFalse,
+        );
+        expect(
+          File('${sysDir.path}/pcsx2/bios/random.bin').existsSync(),
+          isFalse,
+        );
+
+        // Archivo scph*.bin demasiado pequeño (<= 1 KB): debe rechazarse.
+        final tinyBios = File('${pickedDir.path}/scph10000.bin');
+        await tinyBios.writeAsBytes(List<int>.filled(512, 0x22));
+        expect(
+          await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+            gta,
+            romDir: romDir,
+            systemDir: sysDir,
+            filePath: tinyBios.path,
+          ),
+          isFalse,
+        );
+        expect(
+          File('${sysDir.path}/pcsx2/bios/scph10000.bin').existsSync(),
+          isFalse,
+        );
+
+        // Archivo scph*.bin válido (> 1 KB): debe validarse y copiarse a pcsx2/bios/.
+        final validBios = File('${pickedDir.path}/scph-39001.bin');
+        final payload = List<int>.filled(4096, 0x5A);
+        await validBios.writeAsBytes(payload);
+        expect(
+          await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+            gta,
+            romDir: romDir,
+            systemDir: sysDir,
+            filePath: validBios.path,
+          ),
+          isTrue,
+        );
+        final copied = File('${sysDir.path}/pcsx2/bios/scph-39001.bin');
+        expect(copied.existsSync(), isTrue);
+        expect(copied.lengthSync(), payload.length);
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    });
+
     test('arcade_emulator_screen envía setPs2Mods antes de startSession', () {
       final screenDart =
           File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();

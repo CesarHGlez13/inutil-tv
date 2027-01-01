@@ -124,6 +124,7 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             applicationContext,
             flutterEngine.renderer,
+            { this },
         )
 
         MethodChannel(
@@ -792,6 +793,8 @@ class MainActivity : FlutterActivity() {
         // solas en ~1 ms (medido 2026-11-30) y el resultado solo llega por aqui.
         if (requestCode == InutixTunnelVpnPlugin.REQ_CONSENT) {
             InutixTunnelVpnPlugin.instance?.onConsentResult(resultCode)
+        } else if (requestCode == InutixRetroPlugin.REQ_PICK_PS2_BIOS) {
+            retroPlugin?.onPs2BiosPicked(resultCode, data)
         }
         super.onActivityResult(requestCode, resultCode, data)
     }

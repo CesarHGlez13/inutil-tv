@@ -1674,12 +1674,15 @@ class ArcadeCatalogService extends ChangeNotifier {
   }
 
   /// Verifica y prepara BIOS PS2 (`scph*.bin`) y `GameIndex.yaml` siguiendo el
-  /// patrón de [ensureArcadeBiosIfNeeded]. No descarga BIOS con derechos de autor:
-  /// devuelve `false` si no existe ninguna `scph*.bin` válida para mostrar error explícito.
+  /// patrón de [ensureArcadeBiosIfNeeded]. Si se indica [filePath], valida que
+  /// sea una `scph*.bin` (>1 KB) y la copia a `<systemDir>/pcsx2/bios/`. No
+  /// descarga BIOS con derechos de autor: devuelve `false` si no existe ninguna
+  /// `scph*.bin` válida para mostrar error explícito.
   Future<bool> ensurePs2BiosIfNeeded(
     ArcadeGame game, {
     Directory? romDir,
     Directory? systemDir,
+    String? filePath,
   }) async {
     if (game.consoleId != 'ps2') return true;
     Directory targetRomDir;
@@ -1709,7 +1712,25 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
 
     var foundBios = false;
-    if (biosDir != null && await biosDir.exists()) {
+    final trimmedPath = filePath?.trim() ?? '';
+    if (trimmedPath.isNotEmpty) {
+      final picked = File(trimmedPath);
+      if (!picked.existsSync() || !isValidBios(picked)) {
+        return false;
+      }
+      foundBios = true;
+      if (biosDir != null) {
+        final dst = File(p.join(biosDir.path, p.basename(picked.path)));
+        final sameFile =
+            p.normalize(picked.absolute.path) == p.normalize(dst.absolute.path);
+        if (!sameFile &&
+            (!dst.existsSync() || dst.lengthSync() != picked.lengthSync())) {
+          await picked.copy(dst.path);
+        }
+      }
+    }
+
+    if (!foundBios && biosDir != null && await biosDir.exists()) {
       for (final entity in biosDir.listSync()) {
         if (isValidBios(entity)) {
           foundBios = true;

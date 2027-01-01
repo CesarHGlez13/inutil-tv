@@ -1,13 +1,17 @@
 package dev.cesar.tubotv
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -103,11 +107,14 @@ object InutixRetroNative {
 class InutixRetroPlugin(
     private val context: Context,
     private val textureRegistry: TextureRegistry,
+    private val activitySupplier: () -> Activity? = { null },
 ) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
 
     companion object {
         private const val CHANNEL = "inutix_arcade/native_retro"
         private const val PACKET_EVENT_CHANNEL = "inutix_arcade/native_retro_packets"
+        internal const val REQ_PICK_PS2_BIOS = 0x77
+        private const val MAX_PS2_BIOS_BYTES = 16L * 1024L * 1024L
 
         private val CONSOLE_CORES = mapOf(
             "snes" to "libretro_snes9x.so",
@@ -138,8 +145,9 @@ class InutixRetroPlugin(
             messenger: BinaryMessenger,
             context: Context,
             textureRegistry: TextureRegistry,
+            activitySupplier: () -> Activity? = { null },
         ): InutixRetroPlugin {
-            val plugin = InutixRetroPlugin(context, textureRegistry)
+            val plugin = InutixRetroPlugin(context, textureRegistry, activitySupplier)
             val channel = MethodChannel(messenger, CHANNEL)
             plugin.methodChannel = channel
             channel.setMethodCallHandler(plugin)
@@ -194,6 +202,8 @@ class InutixRetroPlugin(
     private val customHwKeyMap = mutableMapOf<Int, Int>() // Android keyCode -> Libretro bit (0..15)
     @Volatile
     private var pendingKeyCaptureResult: MethodChannel.Result? = null
+    @Volatile
+    private var pendingPs2BiosResult: MethodChannel.Result? = null
 
     private fun pushMergedMask(slot: Int) {
         if (slot !in 0..3) return
@@ -687,6 +697,36 @@ class InutixRetroPlugin(
                 }
                 result.success(true)
             }
+            "pickPs2Bios" -> {
+                pendingPs2BiosResult?.success(null)
+                pendingPs2BiosResult = null
+                val activity = activitySupplier()
+                if (activity == null) {
+                    result.error(
+                        "no_activity",
+                        "No hay una actividad activa para abrir el selector de archivos.",
+                        null,
+                    )
+                    return
+                }
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        // Los archivos .bin no tienen un MIME uniforme en Android OEM.
+                        type = "*/*"
+                    }
+                    pendingPs2BiosResult = result
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, REQ_PICK_PS2_BIOS)
+                } catch (t: Throwable) {
+                    pendingPs2BiosResult = null
+                    result.error(
+                        "picker_failed",
+                        t.message ?: "No se pudo abrir el selector de archivos.",
+                        null,
+                    )
+                }
+            }
             "getDeviceTier" -> {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 val memInfo = ActivityManager.MemoryInfo()
@@ -976,6 +1016,108 @@ class InutixRetroPlugin(
             }
             else -> result.notImplemented()
         }
+    }
+
+    /** `MainActivity` reenvía aquí el resultado de `ACTION_OPEN_DOCUMENT`
+     * (`REQ_PICK_PS2_BIOS`). Copia la BIOS `scph*.bin` seleccionada a un
+     * directorio temporal en caché y devuelve su ruta a Dart para validarla e
+     * instalarla con `ArcadeCatalogService.ensurePs2BiosIfNeeded`. */
+    internal fun onPs2BiosPicked(resultCode: Int, data: Intent?) {
+        val result = pendingPs2BiosResult ?: return
+        pendingPs2BiosResult = null
+        val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            result.success(null)
+            return
+        }
+        Thread {
+            var outFile: File? = null
+            try {
+                val rawName = resolveDocumentDisplayName(uri)
+                val safeName = rawName.replace('\\', '/').substringAfterLast('/').trim()
+                    .ifEmpty { "bios.bin" }
+                val lower = safeName.lowercase()
+                if (!lower.startsWith("scph") || !lower.endsWith(".bin")) {
+                    mainHandler.post {
+                        result.error(
+                            "invalid_bios",
+                            "El archivo seleccionado ($safeName) no es una BIOS de PS2 válida (scph*.bin).",
+                            null,
+                        )
+                    }
+                    return@Thread
+                }
+                val importDir = File(context.cacheDir, "ps2_bios_import").apply {
+                    mkdirs()
+                    listFiles()?.forEach { runCatching { it.delete() } }
+                }
+                val target = File(importDir, safeName)
+                outFile = target
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("No se pudo abrir el archivo seleccionado.")
+                var totalBytes = 0L
+                input.use { src ->
+                    FileOutputStream(target).use { dst ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = src.read(buf)
+                            if (read <= 0) break
+                            totalBytes += read
+                            if (totalBytes > MAX_PS2_BIOS_BYTES) {
+                                throw IllegalStateException(
+                                    "El archivo seleccionado supera el tamaño máximo esperado para una BIOS de PS2 (16 MB).",
+                                )
+                            }
+                            dst.write(buf, 0, read)
+                        }
+                    }
+                }
+                if (totalBytes <= 1024L) {
+                    runCatching { target.delete() }
+                    mainHandler.post {
+                        result.error(
+                            "invalid_bios",
+                            "El archivo seleccionado ($safeName) está vacío o es demasiado pequeño.",
+                            null,
+                        )
+                    }
+                    return@Thread
+                }
+                val absPath = target.absolutePath
+                mainHandler.post { result.success(absPath) }
+            } catch (t: Throwable) {
+                outFile?.let { runCatching { it.delete() } }
+                mainHandler.post {
+                    result.error(
+                        "picker_failed",
+                        t.message ?: "No se pudo copiar la BIOS seleccionada.",
+                        null,
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun resolveDocumentDisplayName(uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
+            ?: "bios.bin"
     }
 
     private fun releaseSurface() {

@@ -784,6 +784,17 @@ class ArcadeNativeRetroService {
     } catch (_) {}
   }
 
+  /// Abre el selector nativo de Android (`ACTION_OPEN_DOCUMENT`) para elegir
+  /// una BIOS de PlayStation 2 (`scph*.bin`) sin añadir dependencias externas.
+  /// Devuelve la ruta temporal lista para validar/copiar con
+  /// `ArcadeCatalogService.ensurePs2BiosIfNeeded`, o `null` si el usuario canceló.
+  Future<String?> pickPs2Bios() async {
+    if (!_isAndroid) return null;
+    final path = await _ch.invokeMethod<String>('pickPs2Bios');
+    if (path == null || path.trim().isEmpty) return null;
+    return path;
+  }
+
   /// Consulta RAM, núcleos CPU, renderer GPU, batería y estado térmico real.
   Future<ArcadeDeviceTier> getDeviceTier() async {
     if (!_isAndroid) return const ArcadeDeviceTier();

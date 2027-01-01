@@ -117,6 +117,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   final ValueNotifier<String?> _perfBadgeNotifier = ValueNotifier<String?>(null);
   Timer? _toastTimer;
   String? _bootError;
+  bool _ps2BiosMissing = false;
+  bool _pickingPs2Bios = false;
+  bool _ps2BiosDialogShown = false;
   bool _autoOpenedMultiplayer = false;
 
   bool get _isNativeActive => _nativeSession != null;
@@ -553,6 +556,94 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     return '#$r$g$b';
   }
 
+  Future<void> _promptPs2BiosPicker() async {
+    if (!mounted || _ps2BiosDialogShown) return;
+    _ps2BiosDialogShown = true;
+    final shouldPick = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Falta la BIOS de PS2'),
+        content: const Text(
+          'Para iniciar juegos de PlayStation 2 necesitas tu archivo BIOS '
+          '(scph*.bin). Selecciónalo desde tu dispositivo para copiarlo a '
+          'retro_system/pcsx2/bios/ y reintentar el arranque.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            icon: const Icon(Icons.folder_open_rounded, size: 18),
+            label: const Text('Seleccionar BIOS (scph*.bin)'),
+          ),
+        ],
+      ),
+    );
+    if (shouldPick == true && mounted) {
+      await _pickAndInstallPs2Bios();
+    }
+  }
+
+  Future<void> _pickAndInstallPs2Bios() async {
+    if (_pickingPs2Bios || !mounted) return;
+    setState(() => _pickingPs2Bios = true);
+    String? pickedPath;
+    try {
+      pickedPath = await _nativeRetro.pickPs2Bios();
+      if (!mounted || pickedPath == null) return;
+      final supportDir = await getApplicationSupportDirectory();
+      final systemDir = Directory('${supportDir.path}/retro_system');
+      final ok = await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+        widget.game,
+        romDir: widget.romFile.parent,
+        systemDir: systemDir,
+        filePath: pickedPath,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        setState(() {
+          _ps2BiosMissing = true;
+          _bootError =
+              'El archivo seleccionado no es una BIOS de PS2 válida '
+              '(scph*.bin mayor a 1 KB).';
+        });
+        return;
+      }
+      setState(() {
+        _ps2BiosMissing = false;
+        _bootError = null;
+      });
+      await _bootEmulator();
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _ps2BiosMissing = true;
+        _bootError = e.message?.trim().isNotEmpty == true
+            ? e.message!
+            : 'No se pudo importar la BIOS de PlayStation 2 (scph*.bin).';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _ps2BiosMissing = true;
+        _bootError = 'No se pudo importar la BIOS: $e';
+      });
+    } finally {
+      if (pickedPath != null) {
+        try {
+          final tmp = File(pickedPath);
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() => _pickingPs2Bios = false);
+      }
+    }
+  }
+
   Future<void> _bootEmulator() async {
     if (!mounted) return;
     try {
@@ -597,13 +688,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           if (!hasPs2Bios) {
             if (mounted) {
               setState(() {
+                _ps2BiosMissing = true;
                 _bootError =
                     'Falta la BIOS de PlayStation 2 (scph*.bin). Copia el archivo '
                     'en retro_system/pcsx2/bios/ o junto a la ROM y vuelve a intentar.';
               });
+              await _promptPs2BiosPicker();
             }
             return;
           }
+          _ps2BiosMissing = false;
           await mods.applyModsToRomDir(
             romDir: widget.romFile.parent,
             systemDir: systemDir,
@@ -2736,9 +2830,26 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 style: const TextStyle(color: Colors.white),
               ),
               const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Volver al catálogo'),
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                alignment: WrapAlignment.center,
+                children: [
+                  if (_ps2BiosMissing)
+                    FilledButton.icon(
+                      onPressed: _pickingPs2Bios ? null : _pickAndInstallPs2Bios,
+                      icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      label: Text(
+                        _pickingPs2Bios
+                            ? 'Importando BIOS...'
+                            : 'Seleccionar BIOS',
+                      ),
+                    ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Volver al catálogo'),
+                  ),
+                ],
               ),
             ],
           ),
