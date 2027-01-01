@@ -164,6 +164,7 @@ bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
     surfaceLost_ = false;
     const char* glVer = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     const char* glRen = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    rendererName_ = glRen ? glRen : "";
     LOGI("EGL/GLES initialized (GLES%d, EGL %d.%d, ver=%s, gpu=%s)",
          isGles3_ ? 3 : 2, major, minor,
          glVer ? glVer : "unknown", glRen ? glRen : "unknown");

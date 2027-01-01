@@ -48,6 +48,9 @@ class ArcadeGame {
   final String description;
   final String boxartUrl;
   final bool isFeatured;
+  final bool isNewYearGift;
+  final String badge;
+  final double rating;
   final int maxPlayers;
   final String multiplayerNote;
 
@@ -64,6 +67,9 @@ class ArcadeGame {
     this.description = '',
     required this.boxartUrl,
     this.isFeatured = false,
+    this.isNewYearGift = false,
+    this.badge = '',
+    this.rating = 0.0,
     this.maxPlayers = 1,
     this.multiplayerNote = '',
   });
@@ -117,6 +123,9 @@ class ArcadeGame {
         'description': description,
         'boxartUrl': boxartUrl,
         'isFeatured': isFeatured,
+        'isNewYearGift': isNewYearGift,
+        'badge': badge,
+        'rating': rating,
         'maxPlayers': maxPlayers,
         'multiplayerNote': multiplayerNote,
       };
@@ -151,6 +160,9 @@ class ArcadeGame {
       description: (j['description'] ?? '').toString(),
       boxartUrl: (j['boxartUrl'] ?? '').toString(),
       isFeatured: j['isFeatured'] == true,
+      isNewYearGift: j['isNewYearGift'] == true,
+      badge: (j['badge'] ?? '').toString(),
+      rating: (j['rating'] as num?)?.toDouble() ?? 0.0,
       maxPlayers: maxPlayers,
       multiplayerNote: multiplayerNote,
     );
@@ -207,6 +219,8 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   static String consoleCoreName(String consoleId) {
     switch (consoleId.toLowerCase().trim()) {
+      case 'ps2':
+        return 'PCSX2 (LRPS2)';
       case 'psp':
         return 'PPSSPP 2× HD';
       case 'arcade':
@@ -270,6 +284,17 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.chd', '.cso', '.iso', '.pbp'],
       accentHex: 0xFF38BDF8,
       yearRange: '2004–2014',
+    ),
+    ArcadeConsole(
+      id: 'ps2',
+      shortName: 'PS2',
+      fullName: 'PlayStation 2',
+      ejsCore: 'ps2',
+      archiveId: 'ps2-redump-usa-chd-part-g_202207',
+      libretroRepo: 'Sony_-_PlayStation_2',
+      extensions: ['.chd', '.iso', '.cso', '.gz'],
+      accentHex: 0xFF3B82F6,
+      yearRange: '2000–2013',
     ),
     ArcadeConsole(
       id: 'arcade',
@@ -481,6 +506,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       String? archiveIdOverride,
       String? boxartOverrideName,
       bool featured = true,
+      bool isNewYearGift = false,
+      String badge = '',
+      double rating = 0.0,
       int? maxPlayers,
       String? multiplayerNote,
     }) {
@@ -505,6 +533,9 @@ class ArcadeCatalogService extends ChangeNotifier {
           boxartOverrideName ?? fileName,
         ),
         isFeatured: featured,
+        isNewYearGift: isNewYearGift,
+        badge: badge,
+        rating: rating,
         maxPlayers: resolvedPlayers,
         multiplayerNote: resolvedNote,
       );
@@ -1203,6 +1234,26 @@ class ArcadeCatalogService extends ChangeNotifier {
         boxartOverrideName: 'Digimon World Re-Digitize (Japan)',
       ),
 
+      // ── Regalo de Año Nuevo · PlayStation 2 (PCSX2-Libretro · CHD + Mods) ─
+      g(
+        id: 'ps2_gta_sa',
+        title: 'Grand Theft Auto: San Andreas',
+        consoleId: 'ps2',
+        archiveIdOverride: 'ps2-redump-usa-chd-part-g_202207',
+        fileName: 'Grand Theft Auto - San Andreas (USA) (v3.00).chd',
+        sizeKb: 2621440,
+        genre: 'Acción / Mundo Abierto',
+        year: '2004',
+        rating: 4.8,
+        isNewYearGift: true,
+        badge: 'REGALO AÑO NUEVO',
+        featured: true,
+        maxPlayers: 1,
+        multiplayerNote: '1J · Compatible con mods (Widescreen, HD, Handling)',
+        desc: 'Regalo de Año Nuevo: explora Los Santos, San Fierro y Las Venturas con CJ, soporte para mods reales y perfiles adaptativos.',
+        boxartOverrideName: 'Grand Theft Auto - San Andreas (USA) (v3.00)',
+      ),
+
       // ── Maquinitas Arcade (Neo Geo · CPS1/2/3 · Reyes del Multijugador) ────
       g(
         id: 'arc_kof98',
@@ -1838,8 +1889,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       'taitofx1.zip',
       'tps.zip',
     };
-    final maxAllowedBytes =
-        console.id == 'psp' ? 2048 * 1024 * 1024 : 256 * 1024 * 1024;
+    final maxAllowedBytes = console.id == 'ps2'
+        ? 5 * 1024 * 1024 * 1024
+        : (console.id == 'psp' ? 2048 * 1024 * 1024 : 256 * 1024 * 1024);
 
     final bestByTitle = <String, (int, ArcadeGame)>{};
     for (final raw in files) {
@@ -2820,6 +2872,9 @@ class ArcadeCatalogService extends ChangeNotifier {
             description: game.description,
             boxartUrl: game.boxartUrl,
             isFeatured: game.isFeatured,
+            isNewYearGift: game.isNewYearGift,
+            badge: game.badge,
+            rating: game.rating,
             maxPlayers: game.maxPlayers,
             multiplayerNote: game.multiplayerNote,
           );

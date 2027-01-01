@@ -22,6 +22,8 @@ class ArcadeConsoleShowcase extends StatelessWidget {
 
   static IconData _iconFor(String id) {
     switch (id) {
+      case 'ps2':
+        return Icons.album_rounded;
       case 'psp':
         return Icons.videogame_asset_rounded;
       case 'arcade':
@@ -43,6 +45,8 @@ class ArcadeConsoleShowcase extends StatelessWidget {
 
   static String? _badgeFor(String id) {
     switch (id) {
+      case 'ps2':
+        return 'AÑO NUEVO';
       case 'psp':
         return '2× HD';
       case 'ps1':
@@ -61,6 +65,7 @@ class ArcadeConsoleShowcase extends StatelessWidget {
   /// Nombres Libretro verificados (HTTP 200 en Named_Boxarts y Named_Snaps)
   /// por consola para garantizar arte real en todas las tarjetas y Hubs.
   static const Map<String, (String repo, String name)> _verifiedConsoleArt = {
+    'ps2': ('Sony_-_PlayStation_2', 'Grand Theft Auto - San Andreas (USA) (v3.00)'),
     'psp': ('Sony_-_PlayStation_Portable', 'God of War - Chains of Olympus (USA)'),
     'arcade': ('FBNeo_-_Arcade_Games', 'Metal Slug - Super Vehicle-001'),
     'ps1': ('Sony_-_PlayStation', 'Crash Bandicoot 2 - Cortex Strikes Back (USA)'),

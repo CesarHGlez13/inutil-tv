@@ -1,9 +1,13 @@
 package dev.cesar.tubotv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -85,6 +89,14 @@ object InutixRetroNative {
     external fun nativeGetPublicUdpEndpoint(): String
     external fun nativeSetUdpRelay(host: String?, port: Int, token: Long)
     external fun nativeSetFastForwardSpeed(multiplier: Float)
+    external fun nativeSetPerfTier(tier: String)
+    external fun nativeSetPs2Mods(
+        widescreen: Boolean,
+        hdTextures: Boolean,
+        drawDistance: Boolean,
+        fastBoot: Boolean,
+    )
+    external fun nativeGetGlRenderer(): String
     external fun nativeCaptureFrameRgba(): ByteArray?
 }
 
@@ -105,6 +117,7 @@ class InutixRetroPlugin(
             "gbc" to "libretro_gambatte.so",
             "gb" to "libretro_gambatte.so",
             "ps1" to "libretro_pcsx_rearmed.so",
+            "ps2" to "libretro_pcsx2.so",
             "arcade" to "libretro_fbneo.so",
             "nds" to "libretro_melonds.so",
             "n64" to "libretro_parallel_n64.so",
@@ -146,6 +159,12 @@ class InutixRetroPlugin(
 
     private fun surfaceBufferSizeFor(consoleId: String, perfMode: String): Pair<Int, Int> =
         when (consoleId) {
+            "ps2" -> when (perfMode) {
+                "ultra_low" -> 480 to 360
+                "performance" -> 640 to 480
+                "quality" -> 1280 to 960
+                else -> 640 to 480
+            }
             "psp" -> when (perfMode) {
                 "performance" -> 480 to 272
                 "quality" -> 1440 to 816
@@ -332,7 +351,7 @@ class InutixRetroPlugin(
         if (hatY > 0.5f) hatMask = hatMask or (1 shl 5)
         // En consolas 2D o durante multijugador GGPO rollback (que sincroniza máscara digital),
         // el stick izquierdo también mueve el D-Pad para evitar controles muertos o desync en PS1/N64/PSP.
-        if (rollbackLocalSlot >= 0 || lastConsoleId !in setOf("n64", "ps1", "psp")) {
+        if (rollbackLocalSlot >= 0 || lastConsoleId !in setOf("n64", "ps1", "psp", "ps2")) {
             if (lx < -0.45f) hatMask = hatMask or (1 shl 6)
             if (lx > 0.45f) hatMask = hatMask or (1 shl 7)
             if (ly < -0.45f) hatMask = hatMask or (1 shl 4)
@@ -498,6 +517,27 @@ class InutixRetroPlugin(
                             }
                         }
                     }
+                } else if (lastConsoleId == "ps2") {
+                    // Preparar estructura esperada por PCSX2-Libretro / LRPS2 / PCEE2.
+                    val ps2Sys = File(sysDir, "pcsx2").apply { mkdirs() }
+                    val biosDir = File(ps2Sys, "bios").apply { mkdirs() }
+                    val resDir = File(ps2Sys, "resources").apply { mkdirs() }
+                    File(ps2Sys, "textures/SLUS-20946/replacements").mkdirs()
+                    val romDir = File(preparedRom).parentFile
+                    romDir?.listFiles()?.forEach { f ->
+                        val lower = f.name.lowercase()
+                        if (f.isFile && lower.startsWith("scph") && lower.endsWith(".bin")) {
+                            val dst = File(biosDir, f.name)
+                            if (!dst.exists() || dst.length() != f.length()) {
+                                runCatching { f.copyTo(dst, overwrite = true) }
+                            }
+                        } else if (f.isFile && f.name.equals("GameIndex.yaml", ignoreCase = true)) {
+                            val dst = File(resDir, "GameIndex.yaml")
+                            if (!dst.exists() || dst.length() != f.length()) {
+                                runCatching { f.copyTo(dst, overwrite = true) }
+                            }
+                        }
+                    }
                 }
 
                 val started = InutixRetroNative.nativeStart(
@@ -607,6 +647,75 @@ class InutixRetroPlugin(
                     InutixRetroNative.nativeSetFastForwardSpeed(mult)
                 }
                 result.success(true)
+            }
+            "setPerfTier" -> {
+                val tier = (call.argument<String>("tier") ?: "auto").lowercase()
+                lastPerfMode = tier
+                val (bufW, bufH) = surfaceBufferSizeFor(lastConsoleId, tier)
+                runCatching { surfaceEntry?.surfaceTexture()?.setDefaultBufferSize(bufW, bufH) }
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetPerfTier(tier)
+                }
+                result.success(true)
+            }
+            "setPs2Mods" -> {
+                val widescreen = call.argument<Boolean>("widescreen") ?: true
+                val hdTextures = call.argument<Boolean>("hdTextures") ?: false
+                val drawDistance = call.argument<Boolean>("drawDistance") ?: false
+                val fastBoot = call.argument<Boolean>("fastBoot") ?: true
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetPs2Mods(
+                        widescreen,
+                        hdTextures,
+                        drawDistance,
+                        fastBoot,
+                    )
+                }
+                result.success(true)
+            }
+            "getDeviceTier" -> {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val totalRamMb = (memInfo.totalMem / (1024L * 1024L)).toInt()
+                val cpuCores = Runtime.getRuntime().availableProcessors()
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                val batteryPct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    runCatching { pm?.currentThermalStatus ?: 0 }.getOrDefault(0)
+                } else {
+                    0
+                }
+                val isThermalThrottled = thermalStatus >= 3
+                val glRenderer = if (InutixRetroNative.ensureLoaded()) {
+                    runCatching { InutixRetroNative.nativeGetGlRenderer() }.getOrDefault("")
+                } else {
+                    ""
+                }
+                val gpuLower = glRenderer.lowercase()
+                val isHighGpu = gpuLower.isEmpty() ||
+                    Regex("mali-g7|mali-g61|immortalis|adreno\\s*[678]|dimensity|snapdragon\\s*8")
+                        .containsMatchIn(gpuLower)
+                val (tier, baseRecommended) = when {
+                    totalRamMb >= 7500 && isHighGpu && cpuCores >= 6 -> "high" to "quality"
+                    totalRamMb >= 3800 -> "mid" to "auto"
+                    else -> "low" to "performance"
+                }
+                val lowBattery = batteryPct in 1..19
+                val recommended = if (lowBattery || isThermalThrottled) "performance" else baseRecommended
+                result.success(
+                    mapOf(
+                        "tier" to tier,
+                        "totalRamMb" to totalRamMb,
+                        "cpuCores" to cpuCores,
+                        "glRenderer" to glRenderer,
+                        "batteryPct" to batteryPct,
+                        "thermalStatus" to thermalStatus,
+                        "isThermalThrottled" to isThermalThrottled,
+                        "recommendedPerfMode" to recommended,
+                    ),
+                )
             }
             "setAnalog" -> {
                 val slot = call.argument<Int>("slot") ?: 0

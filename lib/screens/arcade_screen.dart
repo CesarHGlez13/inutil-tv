@@ -1279,6 +1279,15 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                 ),
                 SliverToBoxAdapter(
                   child: _ArcadeContentRail(
+                    title: 'PlayStation 2 · Regalo Año Nuevo',
+                    games: _railGamesForConsoles(const ['ps2']),
+                    service: _service,
+                    onTap: _showGameDetails,
+                    onMore: () => _selectConsole('ps2'),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: _ArcadeContentRail(
                     title: 'PlayStation Portable (PSP · 2× HD)',
                     games: _railGamesForConsoles(const ['psp']),
                     service: _service,

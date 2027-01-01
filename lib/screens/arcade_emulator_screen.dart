@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' show max;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -13,6 +14,7 @@ import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_local_server.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
+import '../services/arcade_ps2_mods_service.dart';
 import '../services/device_control_service.dart';
 import '../services/error_telemetry_service.dart';
 import '../services/profile_service.dart';
@@ -75,6 +77,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   int _rollbackDelay = -1;
   Timer? _nativeMetricsTimer;
   Timer? _rollbackPumpTimer;
+  ArcadeFpsGovernor? _fpsGovernor;
+  int _nativeMetricTick = 0;
+  String _activePerfTier = 'auto';
   StreamSubscription<Uint8List>? _rbOutboundSub;
   StreamSubscription<Uint8List>? _rbPacketSub;
   StreamSubscription<({int frame, int delay, Uint8List data})>? _rbStateSub;
@@ -116,11 +121,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   bool get _isNativeActive => _nativeSession != null;
   bool get _isRollbackGuest => widget.rollbackClient != null;
+  bool get _isPs2 => widget.game.consoleId == 'ps2';
   bool get _isHeavy3dConsole =>
       widget.game.consoleId == 'ps1' ||
+      widget.game.consoleId == 'ps2' ||
       widget.game.consoleId == 'psp' ||
       widget.game.consoleId == 'n64';
-  // PS1/N64/PSP: 12 cubre RTT ~120 ms (7.2f) + jitter sin snapshot periódico.
+  // PS1/N64/PSP/PS2: 12 cubre RTT ~120 ms (7.2f) + jitter sin snapshot periódico.
   int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
   @override
@@ -129,8 +136,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     ArcadeDailyUsageService.instance.notePlay();
     WidgetsBinding.instance.addObserver(this);
     _showTouchControls = !TvModeService.instance.isTv;
-    _useAnalogStick =
-        widget.game.consoleId == 'n64' || widget.game.consoleId == 'psp';
+    _useAnalogStick = widget.game.consoleId == 'n64' ||
+        widget.game.consoleId == 'psp' ||
+        widget.game.consoleId == 'ps2';
     _mpHost.addListener(_onMultiplayerChanged);
     _mpHost.setProCallbacks(
       onRtcSignal: _handleHostRtcSignal,
@@ -564,15 +572,51 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           await ArcadeCatalogService.instance
               .ensureArcadeBiosIfNeeded(widget.game);
         }
+        var effectivePerfMode = _perfMode.id;
+        if (_isPs2) {
+          final tierInfo = await _nativeRetro.getDeviceTier();
+          if (tierInfo.shouldForcePerformance ||
+              _perfMode == ArcadePerfMode.auto) {
+            effectivePerfMode = tierInfo.recommendedPerfMode;
+          }
+          _activePerfTier = effectivePerfMode;
+          _fpsGovernor = ArcadeFpsGovernor(
+            initialTier: effectivePerfMode,
+            forcePerformance: tierInfo.shouldForcePerformance,
+          );
+          final mods = ArcadePs2ModsService.instance;
+          await mods.ensureLoaded();
+          final supportDir = await getApplicationSupportDirectory();
+          await mods.applyModsToRomDir(
+            romDir: widget.romFile.parent,
+            systemDir: Directory('${supportDir.path}/retro_system'),
+          );
+        }
         await _server.stop();
         final sramPath = '${saveFile.path}.srm';
-        final session = await _nativeRetro.startSession(
-          consoleId: widget.game.consoleId,
-          romPath: widget.romFile.path,
-          sramPath: sramPath,
-          perfMode: _perfMode.id,
-        );
+        final session = _isPs2
+            ? await _nativeRetro.startSession(
+                consoleId: widget.game.consoleId,
+                romPath: widget.romFile.path,
+                sramPath: sramPath,
+                perfMode: effectivePerfMode,
+              )
+            : await _nativeRetro.startSession(
+                consoleId: widget.game.consoleId,
+                romPath: widget.romFile.path,
+                sramPath: sramPath,
+                perfMode: _perfMode.id,
+              );
         if (session != null && mounted) {
+          if (_isPs2) {
+            final mods = ArcadePs2ModsService.instance;
+            unawaited(_nativeRetro.setPs2Mods(
+              widescreen: mods.widescreenEnabled,
+              hdTextures: mods.hdTexturesEnabled,
+              drawDistance: mods.drawDistanceEnabled,
+              fastBoot: mods.noLoadingScreensEnabled,
+            ));
+          }
           setState(() {
             _nativeSession = session;
             _controller = null;
@@ -716,12 +760,22 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   void _startNativeMetricsLoop() {
     _nativeMetricsTimer?.cancel();
+    _nativeMetricTick = 0;
     _nativeMetricsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (!mounted || !_isNativeActive || _lifecyclePaused) return;
+      _nativeMetricTick++;
       final m = await _nativeRetro.getMetrics();
       if (!mounted || _lifecyclePaused) return;
       if (m.surfaceLost) {
         unawaited(_recoverNativeSurface());
+      }
+      if (_isPs2 && !_paused && _nativeMetricTick % 2 == 0) {
+        final nextTier = _fpsGovernor?.recordSample(m.fps);
+        if (nextTier != null && nextTier != _activePerfTier) {
+          _activePerfTier = nextTier;
+          unawaited(_nativeRetro.setPerfTier(nextTier));
+          _showToast('PS2 auto FPS: $nextTier');
+        }
       }
       if (m.rollbackActive) {
         final reconnecting = _isRollbackGuest
@@ -760,7 +814,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           }
         }
       } else {
-        _perfBadgeNotifier.value = '${m.fps} FPS';
+        _perfBadgeNotifier.value =
+            _isPs2 ? '${m.fps} FPS · $_activePerfTier' : '${m.fps} FPS';
       }
     });
   }
@@ -1299,6 +1354,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       ArcadePerfMode.performance => ArcadePerfMode.quality,
       ArcadePerfMode.quality => ArcadePerfMode.auto,
     };
+    if (_isNativeActive && _isPs2) {
+      setState(() {
+        _perfMode = next;
+        _activePerfTier = next.id;
+        _menuOpen = false;
+      });
+      _fpsGovernor?.reset(next.id);
+      await _nativeRetro.setPerfTier(next.id);
+      await _savePadPrefs();
+      _showToast('PS2 Rendimiento: ${next.label}');
+      return;
+    }
     setState(() {
       _perfMode = next;
       _menuOpen = false;
@@ -1312,6 +1379,160 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     await _savePadPrefs();
     _showToast('Rendimiento: ${next.label} · Aplicando…');
     await _bootEmulator();
+  }
+
+  Future<void> _openPs2ModsSheet() async {
+    HapticFeedback.selectionClick();
+    setState(() => _menuOpen = false);
+    final mods = ArcadePs2ModsService.instance;
+    await mods.ensureLoaded();
+    if (_isNativeActive && !_rollbackActive) {
+      unawaited(_nativeRetro.setPaused(true));
+    }
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF101218),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        return ListenableBuilder(
+          listenable: mods,
+          builder: (context, _) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.extension_rounded, color: Color(0xFF3B82F6)),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Mods GTA San Andreas (PS2)',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(context).size.height * 0.45,
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final mod in mods.mods)
+                            SwitchListTile.adaptive(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              activeTrackColor: const Color(0xFF3B82F6),
+                              title: Text(
+                                mod.title,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              subtitle: Text(
+                                mod.description,
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                              value: mods.isEnabled(mod.id),
+                              onChanged: (v) => unawaited(mods.setModEnabled(mod.id, v)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (mods.lastError != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        mods.lastError!,
+                        style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 11.5),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: mods.isDownloading
+                                ? null
+                                : () => unawaited(mods.downloadModPack()),
+                            icon: mods.isDownloading
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.download_rounded, size: 18),
+                            label: Text(
+                              mods.isDownloading
+                                  ? '${(mods.downloadProgress * 100).round()}%'
+                                  : 'Descargar pack',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () async {
+                              final supportDir =
+                                  await getApplicationSupportDirectory();
+                              await mods.applyModsToRomDir(
+                                romDir: widget.romFile.parent,
+                                systemDir: Directory(
+                                  '${supportDir.path}/retro_system',
+                                ),
+                              );
+                              if (_isNativeActive) {
+                                await _nativeRetro.setPs2Mods(
+                                  widescreen: mods.widescreenEnabled,
+                                  hdTextures: mods.hdTexturesEnabled,
+                                  drawDistance: mods.drawDistanceEnabled,
+                                  fastBoot: mods.noLoadingScreensEnabled,
+                                );
+                              }
+                              if (sheetCtx.mounted) {
+                                Navigator.of(sheetCtx).pop();
+                              }
+                              _showToast('Mods aplicados');
+                            },
+                            icon: const Icon(Icons.check_rounded, size: 18),
+                            label: const Text('Aplicar'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (mounted && _isNativeActive && !_rollbackActive && !_paused) {
+      unawaited(_nativeRetro.setPaused(false));
+    }
   }
 
   Future<void> _openMultiplayerSheet() async {
@@ -3070,7 +3291,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                   : 'Pantalla nítida activada');
                             },
                           ),
-                        if (!_isNativeActive)
+                        if (!_isNativeActive || _isPs2)
                           _HudActionChip(
                             icon: Icons.speed_rounded,
                             label: 'Modo: ${_perfMode.label}',
@@ -3078,6 +3299,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                 ? const Color(0xFF10B981)
                                 : accent,
                             onTap: _cyclePerfMode,
+                          ),
+                        if (_isPs2 || widget.game.id == 'ps2_gta_sa')
+                          _HudActionChip(
+                            icon: Icons.extension_rounded,
+                            label: 'Mods GTA SA',
+                            accent: const Color(0xFF3B82F6),
+                            onTap: _openPs2ModsSheet,
                           ),
                         _HudActionChip(
                           icon: Icons.tune_rounded,

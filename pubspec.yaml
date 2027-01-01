@@ -44,3 +44,5 @@ flutter:
     - assets/ai_microdramas.json
     - assets/ai_huangguo.json
     - assets/arcade_boxarts_index.bin
+    - assets/mods/gta_sa/manifest.json
+    - assets/mods/gta_sa/README.md

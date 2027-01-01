@@ -1,0 +1,99 @@
+{
+  "gameId": "ps2_gta_sa",
+  "consoleId": "ps2",
+  "serial": "SLUS-20946",
+  "title": "Grand Theft Auto: San Andreas",
+  "schemaVersion": 1,
+  "modPackUrl": "https://archive.org/download/gta_sa_mods_pack/gta_sa_mods.zip",
+  "notes": "Las texturas HD y archivos de juego externos no se incluyen en el APK por tamaño y licenciamiento. El gestor copia archivos reales presentes en el dispositivo o descargados al directorio de mods de la ROM y aplica las opciones compatibles de PCSX2-Libretro.",
+  "mods": [
+    {
+      "id": "hd_textures",
+      "title": "Texturas HD",
+      "description": "Reemplaza texturas en textures/ y pcsx2/textures/SLUS-20946/replacements/ si existen en el pack.",
+      "defaultEnabled": false,
+      "relativePaths": [
+        "textures",
+        "pcsx2/textures/SLUS-20946/replacements"
+      ],
+      "coreOptions": {
+        "pcsx2_texture_filtering": "bilinear_ps2",
+        "pcsx2_texture_replacements": "auto"
+      }
+    },
+    {
+      "id": "widescreen_16x9",
+      "title": "Widescreen 16:9",
+      "description": "Activa parche panorámico 16:9 y relación de aspecto nativa en pantalla ancha.",
+      "defaultEnabled": true,
+      "relativePaths": [
+        "patches/gta_sa_widescreen.pnach"
+      ],
+      "coreOptions": {
+        "pcsx2_widescreen_patches": "enabled",
+        "pcsx2_aspect_ratio": "16:9"
+      }
+    },
+    {
+      "id": "realistic_handling",
+      "title": "Handling realista",
+      "description": "Copia handling.cfg personalizado a la carpeta data/ de mods si está presente.",
+      "defaultEnabled": false,
+      "relativePaths": [
+        "data/handling.cfg"
+      ],
+      "coreOptions": {}
+    },
+    {
+      "id": "ped_density",
+      "title": "Densidad peatonal",
+      "description": "Ajusta densidad de peatones y tráfico en gta_sa_mods.ini (valor 1.5×).",
+      "defaultEnabled": false,
+      "relativePaths": [
+        "data/popcycle.dat"
+      ],
+      "iniSettings": {
+        "ped_density": "1.5",
+        "traffic_density": "1.35"
+      },
+      "coreOptions": {}
+    },
+    {
+      "id": "draw_distance",
+      "title": "Distancia de dibujo",
+      "description": "Incrementa LOD y distancia de dibujado en user.ini / gta_sa_mods.ini.",
+      "defaultEnabled": false,
+      "relativePaths": [
+        "user.ini",
+        "gta_sa.ini"
+      ],
+      "iniSettings": {
+        "draw_distance": "1.75",
+        "lod_scale": "2.0"
+      },
+      "coreOptions": {}
+    },
+    {
+      "id": "no_loading_screens",
+      "title": "Sin pantallas de carga",
+      "description": "Guarda bandera de omitir pantallas de carga en gta_sa_mods.ini.",
+      "defaultEnabled": true,
+      "relativePaths": [],
+      "iniSettings": {
+        "no_loading_screens": "1"
+      },
+      "coreOptions": {}
+    },
+    {
+      "id": "spanish_audio_text",
+      "title": "Música / idioma ES",
+      "description": "Prioriza idioma español en la configuración de mods.",
+      "defaultEnabled": true,
+      "relativePaths": [],
+      "iniSettings": {
+        "language": "es"
+      },
+      "coreOptions": {}
+    }
+  ]
+}

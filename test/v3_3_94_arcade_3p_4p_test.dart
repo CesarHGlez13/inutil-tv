@@ -229,13 +229,13 @@ void main() {
 
       expect(screen, contains('_isHeavy3dConsole'));
       expect(screen, contains("widget.game.consoleId == 'ps1'"));
-      expect(screen, contains('? 6'));
+      expect(screen, contains('? 12'));
       expect(nativeSvc, contains('if (!is3dAnalogConsole || _rollbackActive)'));
 
       expect(rb, contains('beginSyncHold'));
       expect(rb, contains('syncHoldActive_'));
       expect(rb, contains('heavyCore_'));
-      expect(rb, contains('const int level = (srcLen >= 512u * 1024u) ? 6 : 1;'));
+      expect(rb, contains('const int level = 1;'));
       expect(rb, contains('if (f > rollbackFrom)'));
       expect(rb, contains('if (!syncHoldActive_ && pkt.checksum != 0'));
 

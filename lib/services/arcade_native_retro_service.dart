@@ -88,6 +88,137 @@ class ArcadeNativeMetrics {
   }
 }
 
+/// Clasificación de hardware móvil devuelta por Kotlin (`ActivityManager`,
+/// `BatteryManager`, `PowerManager` y `GL_RENDERER`).
+@immutable
+class ArcadeDeviceTier {
+  final String tier; // 'high' | 'mid' | 'low'
+  final int totalRamMb;
+  final int cpuCores;
+  final String glRenderer;
+  final int batteryPct;
+  final int thermalStatus;
+  final bool isThermalThrottled;
+  final String recommendedPerfMode; // 'quality' | 'auto' | 'performance'
+
+  const ArcadeDeviceTier({
+    this.tier = 'mid',
+    this.totalRamMb = 0,
+    this.cpuCores = 4,
+    this.glRenderer = '',
+    this.batteryPct = -1,
+    this.thermalStatus = 0,
+    this.isThermalThrottled = false,
+    this.recommendedPerfMode = 'auto',
+  });
+
+  bool get isBatteryLow => batteryPct > 0 && batteryPct < 20;
+  bool get shouldForcePerformance => isBatteryLow || isThermalThrottled;
+
+  factory ArcadeDeviceTier.fromMap(Map<Object?, Object?> map) {
+    final totalRamMb = (map['totalRamMb'] as num?)?.toInt() ?? 0;
+    final cpuCores = (map['cpuCores'] as num?)?.toInt() ?? 4;
+    final glRenderer = (map['glRenderer'] ?? '').toString();
+    final batteryPct = (map['batteryPct'] as num?)?.toInt() ?? -1;
+    final thermalStatus = (map['thermalStatus'] as num?)?.toInt() ?? 0;
+    final isThermalThrottled =
+        map['isThermalThrottled'] == true || thermalStatus >= 3;
+    final tier = (map['tier'] ?? 'mid').toString();
+    final rawRecommended = (map['recommendedPerfMode'] ?? 'auto').toString();
+    final forcePerf = (batteryPct > 0 && batteryPct < 20) || isThermalThrottled;
+    return ArcadeDeviceTier(
+      tier: tier,
+      totalRamMb: totalRamMb,
+      cpuCores: cpuCores,
+      glRenderer: glRenderer,
+      batteryPct: batteryPct,
+      thermalStatus: thermalStatus,
+      isThermalThrottled: isThermalThrottled,
+      recommendedPerfMode: forcePerf ? 'performance' : rawRecommended,
+    );
+  }
+}
+
+/// Gobernador dinámico de FPS para emulación pesada (PS2):
+/// - Muestrea cada 2 s.
+/// - Si FPS < 28 de forma sostenida (~3-4 s), baja resolución/tier
+///   (`quality` -> `auto` -> `performance` -> `ultra_low`).
+/// - Si FPS > 55 durante 10 s (5 muestras de 2 s), sube tier (máximo `quality`).
+/// - Nunca sube por encima de `performance` si batería < 20% o hay throttling térmico.
+class ArcadeFpsGovernor {
+  static const List<String> orderedTiers = [
+    'ultra_low',
+    'performance',
+    'auto',
+    'quality',
+  ];
+
+  String _currentTier;
+  int _lowSamples = 0;
+  int _highSamples = 0;
+  bool forcePerformance;
+
+  ArcadeFpsGovernor({
+    String initialTier = 'auto',
+    this.forcePerformance = false,
+  }) : _currentTier =
+            orderedTiers.contains(initialTier) ? initialTier : 'auto';
+
+  String get currentTier => _currentTier;
+
+  void reset(String tier) {
+    _currentTier = orderedTiers.contains(tier) ? tier : 'auto';
+    _lowSamples = 0;
+    _highSamples = 0;
+  }
+
+  /// Devuelve el nuevo tier si debe cambiar en vivo, o `null` si se mantiene.
+  String? recordSample(int fps) {
+    if (fps <= 0) return null;
+    if (forcePerformance &&
+        orderedTiers.indexOf(_currentTier) >
+            orderedTiers.indexOf('performance')) {
+      _currentTier = 'performance';
+      _lowSamples = 0;
+      _highSamples = 0;
+      return _currentTier;
+    }
+
+    if (fps < 28) {
+      _lowSamples++;
+      _highSamples = 0;
+      if (_lowSamples >= 2) {
+        _lowSamples = 0;
+        final idx = orderedTiers.indexOf(_currentTier);
+        if (idx > 0) {
+          _currentTier = orderedTiers[idx - 1];
+          return _currentTier;
+        }
+      }
+      return null;
+    }
+
+    if (fps > 55 && !forcePerformance) {
+      _highSamples++;
+      _lowSamples = 0;
+      if (_highSamples >= 5) {
+        _highSamples = 0;
+        final idx = orderedTiers.indexOf(_currentTier);
+        final maxIdx = orderedTiers.indexOf('quality');
+        if (idx < maxIdx) {
+          _currentTier = orderedTiers[idx + 1];
+          return _currentTier;
+        }
+      }
+      return null;
+    }
+
+    _lowSamples = 0;
+    _highSamples = 0;
+    return null;
+  }
+}
+
 /// Puente Dart <-> C++17 Android NDK (`libinutix_retro.so`) para emulación nativa
 /// Libretro a 60 FPS bloqueados + Motor GGPO Rollback Netcode (Liga 2).
 class ArcadeNativeRetroService {
@@ -105,10 +236,11 @@ class ArcadeNativeRetroService {
         .cast<Uint8List>();
   }
 
-  /// Las 10 consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
-  /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64 y PSP.
+  /// Las 12 entradas de consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
+  /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64, PSP y PS2.
   static const Set<String> nativeConsoleIds = {
     'psp',
+    'ps2',
     'arcade',
     'ps1',
     'n64',
@@ -119,6 +251,122 @@ class ArcadeNativeRetroService {
     'nes',
     'gbc',
     'gb',
+  };
+
+  /// Mapa único consola -> biblioteca compartida Libretro esperada en `jniLibs`.
+  static const Map<String, String> consoleCoreFiles = {
+    'snes': 'libretro_snes9x.so',
+    'nes': 'libretro_fceumm.so',
+    'md': 'libretro_genesis_plus_gx.so',
+    'gba': 'libretro_mgba.so',
+    'gbc': 'libretro_gambatte.so',
+    'gb': 'libretro_gambatte.so',
+    'ps1': 'libretro_pcsx_rearmed.so',
+    'ps2': 'libretro_pcsx2.so',
+    'arcade': 'libretro_fbneo.so',
+    'nds': 'libretro_melonds.so',
+    'n64': 'libretro_parallel_n64.so',
+    'psp': 'libretro_ppsspp.so',
+  };
+
+  /// Tabla de referencia de perfiles de rendimiento PS2 (PCEE2 Libretro arm64-v8a).
+  static const Map<String, Map<String, String>> ps2PerfTierConfig = {
+    'ultra_low': {
+      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_cpu_recompiler': 'enabled',
+      'pcsx2_rec_ee': 'enabled',
+      'pcsx2_rec_iop': 'enabled',
+      'pcsx2_rec_vu0': 'enabled',
+      'pcsx2_rec_vu1': 'enabled',
+      'pcsx2_mtvu': 'enabled',
+      'pcsx2_instant_vu1': 'enabled',
+      'pcsx2_frame_limiter': 'frontend',
+      'pcsx2_upscale_multiplier': '1',
+      'pcsx2_ee_cycle_rate': '-2',
+      'pcsx2_ee_cycle_skip': '2',
+      'pcsx2_frame_handover': 'previous',
+      'pcsx2_skip_duplicate_frames': 'enabled',
+      'pcsx2_hw_download_mode': 'disabled',
+      'pcsx2_blending_accuracy': 'minimum',
+      'pcsx2_texture_filtering': 'nearest',
+      'pcsx2_trilinear_filtering': 'off',
+      'pcsx2_anisotropic_filtering': '0',
+      'pcsx2_mipmapping': 'disabled',
+      'pcsx2_deinterlace_mode': '1',
+      'pcsx2_audio_buffer_ms': '150',
+    },
+    'performance': {
+      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_cpu_recompiler': 'enabled',
+      'pcsx2_rec_ee': 'enabled',
+      'pcsx2_rec_iop': 'enabled',
+      'pcsx2_rec_vu0': 'enabled',
+      'pcsx2_rec_vu1': 'enabled',
+      'pcsx2_mtvu': 'enabled',
+      'pcsx2_instant_vu1': 'enabled',
+      'pcsx2_frame_limiter': 'frontend',
+      'pcsx2_upscale_multiplier': '1',
+      'pcsx2_ee_cycle_rate': '-1',
+      'pcsx2_ee_cycle_skip': '1',
+      'pcsx2_frame_handover': 'previous',
+      'pcsx2_skip_duplicate_frames': 'enabled',
+      'pcsx2_hw_download_mode': 'unsynchronized',
+      'pcsx2_blending_accuracy': 'minimum',
+      'pcsx2_texture_filtering': 'nearest',
+      'pcsx2_trilinear_filtering': 'off',
+      'pcsx2_anisotropic_filtering': '0',
+      'pcsx2_mipmapping': 'enabled',
+      'pcsx2_deinterlace_mode': '1',
+      'pcsx2_audio_buffer_ms': '100',
+    },
+    'auto': {
+      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_cpu_recompiler': 'enabled',
+      'pcsx2_rec_ee': 'enabled',
+      'pcsx2_rec_iop': 'enabled',
+      'pcsx2_rec_vu0': 'enabled',
+      'pcsx2_rec_vu1': 'enabled',
+      'pcsx2_mtvu': 'enabled',
+      'pcsx2_instant_vu1': 'enabled',
+      'pcsx2_frame_limiter': 'frontend',
+      'pcsx2_upscale_multiplier': '1',
+      'pcsx2_ee_cycle_rate': '0',
+      'pcsx2_ee_cycle_skip': '0',
+      'pcsx2_frame_handover': 'in_step',
+      'pcsx2_skip_duplicate_frames': 'enabled',
+      'pcsx2_hw_download_mode': 'unsynchronized',
+      'pcsx2_blending_accuracy': 'basic',
+      'pcsx2_texture_filtering': 'bilinear_ps2',
+      'pcsx2_trilinear_filtering': 'auto',
+      'pcsx2_anisotropic_filtering': '2',
+      'pcsx2_mipmapping': 'enabled',
+      'pcsx2_deinterlace_mode': '1',
+      'pcsx2_audio_buffer_ms': '100',
+    },
+    'quality': {
+      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_cpu_recompiler': 'enabled',
+      'pcsx2_rec_ee': 'enabled',
+      'pcsx2_rec_iop': 'enabled',
+      'pcsx2_rec_vu0': 'enabled',
+      'pcsx2_rec_vu1': 'enabled',
+      'pcsx2_mtvu': 'enabled',
+      'pcsx2_instant_vu1': 'enabled',
+      'pcsx2_frame_limiter': 'frontend',
+      'pcsx2_upscale_multiplier': '2',
+      'pcsx2_ee_cycle_rate': '0',
+      'pcsx2_ee_cycle_skip': '0',
+      'pcsx2_frame_handover': 'in_step',
+      'pcsx2_skip_duplicate_frames': 'disabled',
+      'pcsx2_hw_download_mode': 'accurate',
+      'pcsx2_blending_accuracy': 'medium',
+      'pcsx2_texture_filtering': 'bilinear_forced',
+      'pcsx2_trilinear_filtering': 'ps2',
+      'pcsx2_anisotropic_filtering': '4',
+      'pcsx2_mipmapping': 'enabled',
+      'pcsx2_deinterlace_mode': '0',
+      'pcsx2_audio_buffer_ms': '75',
+    },
   };
 
   final List<int> _slotMasks = [0, 0, 0, 0];
@@ -206,7 +454,8 @@ class ArcadeNativeRetroService {
         // GGPO rollback (que sincroniza máscara digital en PS1/N64/PSP sin desync).
         final is3dAnalogConsole = _activeConsoleId == 'n64' ||
             _activeConsoleId == 'ps1' ||
-            _activeConsoleId == 'psp';
+            _activeConsoleId == 'psp' ||
+            _activeConsoleId == 'ps2';
         if (!is3dAnalogConsole || _rollbackActive) {
           if (idx == 16) {
             mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
@@ -504,6 +753,46 @@ class ArcadeNativeRetroService {
         'multiplier': multiplier.clamp(1.25, 3.5),
       });
     } catch (_) {}
+  }
+
+  /// Ajusta en caliente el tier de rendimiento nativo (`ultra_low`, `performance`,
+  /// `auto`, `quality`) sin reiniciar la sesión.
+  Future<void> setPerfTier(String tier) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setPerfTier', {'tier': tier});
+    } catch (_) {}
+  }
+
+  /// Envía banderas de mods PS2 / GTA San Andreas al motor C++ (`pcsx2_*`).
+  Future<void> setPs2Mods({
+    required bool widescreen,
+    required bool hdTextures,
+    required bool drawDistance,
+    required bool fastBoot,
+  }) async {
+    if (!_isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setPs2Mods', {
+        'widescreen': widescreen,
+        'hdTextures': hdTextures,
+        'drawDistance': drawDistance,
+        'fastBoot': fastBoot,
+      });
+    } catch (_) {}
+  }
+
+  /// Consulta RAM, núcleos CPU, renderer GPU, batería y estado térmico real.
+  Future<ArcadeDeviceTier> getDeviceTier() async {
+    if (!_isAndroid) return const ArcadeDeviceTier();
+    try {
+      final res =
+          await _ch.invokeMethod<Map<Object?, Object?>>('getDeviceTier');
+      if (res == null) return const ArcadeDeviceTier();
+      return ArcadeDeviceTier.fromMap(res);
+    } catch (_) {
+      return const ArcadeDeviceTier();
+    }
   }
 
   /// Aplica un mapa personalizado de botones físicos (Android KeyEvent keyCode -> Libretro bit 0..15).

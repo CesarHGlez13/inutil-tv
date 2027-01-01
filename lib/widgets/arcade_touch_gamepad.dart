@@ -647,6 +647,7 @@ class ArcadeTouchGamepad extends StatefulWidget {
           ),
         ];
       case 'ps1':
+      case 'ps2':
       case 'psp':
         return const [
           ArcadeFaceButtonDef(
@@ -807,10 +808,12 @@ class ArcadeTouchGamepad extends StatefulWidget {
       consoleId == 'gba' ||
       consoleId == 'n64' ||
       consoleId == 'ps1' ||
+      consoleId == 'ps2' ||
       consoleId == 'psp' ||
       consoleId == 'nds';
 
-  static bool hasDualTriggers(String consoleId) => consoleId == 'ps1';
+  static bool hasDualTriggers(String consoleId) =>
+      consoleId == 'ps1' || consoleId == 'ps2';
 
   static bool hasZTrigger(String consoleId) => consoleId == 'n64';
 

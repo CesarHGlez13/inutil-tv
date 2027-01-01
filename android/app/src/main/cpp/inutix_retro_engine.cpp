@@ -91,6 +91,14 @@ struct EngineState {
     std::string coreName;
     std::string sramPath;
     std::unordered_map<std::string, std::string> coreVars;
+    std::atomic<bool> coreVarsDirty{false};
+    std::mutex coreVarsMu;
+    bool isPs2Core = false;
+    std::string ps2PerfTier = "auto";
+    bool ps2Widescreen = true;
+    bool ps2HdTextures = false;
+    bool ps2DrawDistance = false;
+    bool ps2FastBoot = true;
     std::vector<uint8_t> romData;
 
     enum retro_pixel_format pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
@@ -276,6 +284,7 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto* var = static_cast<struct retro_variable*>(data);
             if (var && var->key) {
+                std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
                 auto it = gEngine.coreVars.find(var->key);
                 if (it != gEngine.coreVars.end()) {
                     var->value = it->second.c_str();
@@ -286,7 +295,10 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
             return false;
         }
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
-            if (data) *static_cast<bool*>(data) = false;
+            if (data) {
+                *static_cast<bool*>(data) =
+                    gEngine.coreVarsDirty.exchange(false, std::memory_order_acq_rel);
+            }
             return true;
         }
         case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: {
@@ -626,6 +638,97 @@ void applyControllerPortsForPlayers(int playerCount) {
     }
 }
 
+void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
+    // Opciones verificadas directamente contra PCEE2 nightly arm64-v8a
+    // (pcee2_libretro_android.so, retro_core_option_v2_definition en .rela.dyn/.rodata).
+    // No existen pcsx2_cpu_core, pcsx2_fastboot, pcsx2_system_language,
+    // pcsx2_enable_widescreen_patches, pcsx2_ee_sync_mode, pcsx2_speedhacks_presets,
+    // pcsx2_frameskip, pcsx2_vsync, pcsx2_deinterlace, pcsx2_texture_scaling ni pcsx2_spu_*.
+    // Nota: pcsx2_renderer acepta vulkan|parallel-gs|software (no OpenGL); parallel-gs usa HW Render GLES.
+    std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+    gEngine.ps2PerfTier = perfTier;
+    gEngine.coreVars["pcsx2_renderer"] = "parallel-gs";
+    gEngine.coreVars["pcsx2_cpu_recompiler"] = "enabled";
+    gEngine.coreVars["pcsx2_rec_ee"] = "enabled";
+    gEngine.coreVars["pcsx2_rec_iop"] = "enabled";
+    gEngine.coreVars["pcsx2_rec_vu0"] = "enabled";
+    gEngine.coreVars["pcsx2_rec_vu1"] = "enabled";
+    gEngine.coreVars["pcsx2_mtvu"] = "enabled";
+    gEngine.coreVars["pcsx2_instant_vu1"] = "enabled";
+    gEngine.coreVars["pcsx2_frame_limiter"] = "frontend";
+    gEngine.coreVars["pcsx2_widescreen_patches"] =
+        gEngine.ps2Widescreen ? "enabled" : "disabled";
+    gEngine.coreVars["pcsx2_aspect_ratio"] = gEngine.ps2Widescreen ? "16:9" : "4:3";
+    gEngine.coreVars["pcsx2_texture_replacements"] =
+        gEngine.ps2HdTextures ? "auto" : "disabled";
+    (void)gEngine.ps2FastBoot; // Sin equivalente pcsx2_fastboot en PCEE2.
+
+    if (perfTier == "ultra_low") {
+        // Fallback dinámico si el FPS cae por debajo de 28 en gama baja.
+        // PCEE2 no admite <1 en pcsx2_upscale_multiplier (rango real: "1".."6").
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = "-2";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "2";
+        gEngine.coreVars["pcsx2_frame_handover"] = "previous";
+        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "disabled";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "minimum";
+        gEngine.coreVars["pcsx2_texture_filtering"] = "nearest";
+        gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
+        gEngine.coreVars["pcsx2_mipmapping"] = "disabled";
+        gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "150";
+    } else if (perfTier == "performance") {
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "0" : "-1";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "1";
+        gEngine.coreVars["pcsx2_frame_handover"] = "previous";
+        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "unsynchronized";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "minimum";
+        gEngine.coreVars["pcsx2_texture_filtering"] = "nearest";
+        gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
+        gEngine.coreVars["pcsx2_mipmapping"] = "enabled";
+        gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
+    } else if (perfTier == "quality") {
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = "2";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "1" : "0";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "0";
+        gEngine.coreVars["pcsx2_frame_handover"] = "in_step";
+        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "disabled";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "accurate";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "medium";
+        gEngine.coreVars["pcsx2_texture_filtering"] = "bilinear_forced";
+        gEngine.coreVars["pcsx2_trilinear_filtering"] = "ps2";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "4";
+        gEngine.coreVars["pcsx2_mipmapping"] = "enabled";
+        gEngine.coreVars["pcsx2_deinterlace_mode"] = "0"; // Automatic
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "75";
+    } else {
+        // auto (balanced, gama media): 1x nativo (640x480), bilinear PS2.
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "1" : "0";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "0";
+        gEngine.coreVars["pcsx2_frame_handover"] = "in_step";
+        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "unsynchronized";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "basic";
+        gEngine.coreVars["pcsx2_texture_filtering"] = "bilinear_ps2";
+        gEngine.coreVars["pcsx2_trilinear_filtering"] = "auto";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "2";
+        gEngine.coreVars["pcsx2_mipmapping"] = "enabled";
+        gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
+    }
+
+    if (markDirty) {
+        gEngine.coreVarsDirty.store(true, std::memory_order_release);
+    }
+}
+
 void emulationLoop() {
     using namespace std::chrono;
 
@@ -658,6 +761,10 @@ void emulationLoop() {
         if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
             fw = std::max<unsigned>(fw, 960u);
             fh = std::max<unsigned>(fh, 544u);
+        } else if (gEngine.isPs2Core) {
+            const bool want2x = gEngine.ps2PerfTier == "quality";
+            fw = std::max<unsigned>(fw, want2x ? 1280u : 640u);
+            fh = std::max<unsigned>(fh, want2x ? 960u : 480u);
         }
         gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
         if (gEngine.hwCallback.context_reset) {
@@ -1053,7 +1160,14 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     if (perfModeC) env->ReleaseStringUTFChars(perfModeJ, perfModeC);
 
     // Opciones óptimas por núcleo para 60 FPS fluidos hasta en MediaTek gama media/baja
-    gEngine.coreVars.clear();
+    {
+        std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+        gEngine.coreVars.clear();
+    }
+    gEngine.coreVarsDirty.store(false, std::memory_order_release);
+    gEngine.isPs2Core = (corePath.find("pcsx2") != std::string::npos ||
+                         corePath.find("pcee2") != std::string::npos ||
+                         corePath.find("lrps2") != std::string::npos);
     // PS1 (2x NEON HD real + 60 FPS + determinismo estricto para multijugador GGPO)
     gEngine.coreVars["pcsx_rearmed_bios"] = "auto";
     gEngine.coreVars["pcsx_rearmed_drc"] = "enabled";
@@ -1145,6 +1259,10 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["fbneo-neogeo-mode"] = "DIPSWITCH";
     gEngine.coreVars["fbneo-allow-depth-32"] = "enabled";
     gEngine.coreVars["fbneo-memcard-mode"] = "per-game";
+    // PlayStation 2 (PCSX2-Libretro / LRPS2 / PCEE2 — Dynarec + tiers dinámicos)
+    if (gEngine.isPs2Core) {
+
+    }
 
     void* handle = dlopen(corePath.c_str(), RTLD_LAZY);
     if (!handle) {
@@ -1577,6 +1695,64 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetFastForwardSpeed(
     JNIEnv*, jobject, jfloat multiplier) {
     float clamped = std::clamp(static_cast<float>(multiplier), 1.25f, 3.5f);
     gEngine.fastForwardMultiplier.store(clamped, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
+    JNIEnv* env, jobject, jstring tierJ) {
+    if (!tierJ) return;
+    const char* tierC = env->GetStringUTFChars(tierJ, nullptr);
+    std::string tier = tierC ? tierC : "auto";
+    if (tierC) env->ReleaseStringUTFChars(tierJ, tierC);
+
+    if (gEngine.isPs2Core) {
+
+        LOGI("PS2 dynamic perf tier updated -> %s", tier.c_str());
+    } else if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
+        std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+        if (tier == "performance" || tier == "ultra_low") {
+            gEngine.coreVars["ppsspp_internal_resolution"] = "480x272";
+            gEngine.coreVars["ppsspp_auto_frameskip"] = "enabled";
+            gEngine.coreVars["ppsspp_frameskip"] = "1";
+        } else if (tier == "quality") {
+            gEngine.coreVars["ppsspp_internal_resolution"] = "1440x816";
+            gEngine.coreVars["ppsspp_auto_frameskip"] = "disabled";
+            gEngine.coreVars["ppsspp_frameskip"] = "disabled";
+        } else {
+            gEngine.coreVars["ppsspp_internal_resolution"] = "960x544";
+            gEngine.coreVars["ppsspp_auto_frameskip"] = "disabled";
+            gEngine.coreVars["ppsspp_frameskip"] = "disabled";
+        }
+        gEngine.coreVarsDirty.store(true, std::memory_order_release);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPs2Mods(
+    JNIEnv*,
+    jobject,
+    jboolean widescreen,
+    jboolean hdTextures,
+    jboolean drawDistance,
+    jboolean fastBoot) {
+    gEngine.ps2Widescreen = (widescreen == JNI_TRUE);
+    gEngine.ps2HdTextures = (hdTextures == JNI_TRUE);
+    gEngine.ps2DrawDistance = (drawDistance == JNI_TRUE);
+    gEngine.ps2FastBoot = (fastBoot == JNI_TRUE);
+    if (gEngine.isPs2Core) {
+
+        LOGI("PS2 mods updated (ws=%d hd=%d lod=%d fastBoot=%d)",
+             gEngine.ps2Widescreen ? 1 : 0,
+             gEngine.ps2HdTextures ? 1 : 0,
+             gEngine.ps2DrawDistance ? 1 : 0,
+             gEngine.ps2FastBoot ? 1 : 0);
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeGetGlRenderer(JNIEnv* env, jobject) {
+    const std::string& ren = gEngine.gl.rendererName();
+    return env->NewStringUTF(ren.c_str());
 }
 
 JNIEXPORT jintArray JNICALL

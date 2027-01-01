@@ -224,6 +224,7 @@ void main() {
 
       const nativeCoreByConsole = {
         'psp': 'libretro_ppsspp.so',
+        'ps2': 'libretro_pcsx2.so',
         'arcade': 'libretro_fbneo.so',
         'ps1': 'libretro_pcsx_rearmed.so',
         'n64': 'libretro_parallel_n64.so',

@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "libretro.h"
@@ -33,6 +34,7 @@ public:
     bool isReady() const { return ready_; }
     bool isGles3() const { return isGles3_; }
     bool needsSurfaceRecovery() const { return surfaceLost_; }
+    const std::string& rendererName() const { return rendererName_; }
 
     /// Configura/redimensiona el FBO offscreen para núcleos `HW_RENDER` (PSP / N64).
     bool ensureHwFramebuffer(unsigned width, unsigned height, bool depth, bool stencil);
@@ -117,6 +119,7 @@ private:
     unsigned hwH_ = 0;
     unsigned surfaceW_ = 0;
     unsigned surfaceH_ = 0;
+    std::string rendererName_;
 };
 
 } // namespace inutix
