@@ -14,3 +14,20 @@ Verificado contra el motor nativo (`inutix_retro_engine.cpp`, `inutix_gl_rendere
 | Xbox One | — (sin core libretro) | — | — | — | — | — | **`unsupported`** (sin core ni emulador móvil) |
 | Wii U | `cemu_libretro_android.so` (HTTP 200) | **28** | 23,992,664 B | Vulkan (3 refs) / GLES (1) | `keys.txt`, `seeprom.bin` | `Nintendo_-_Wii_U` (HTTP 200, no indexado) | **`unsupported`** (API 28 > `minSdk` 24 + sin presenter Vulkan) |
 | Switch | — (`yuzu`/`ryujinx`/`eden`/`skyline` HTTP 404) | — | — | — | `prod.keys` | `Nintendo_-_Switch` (HTTP 404) | **`unsupported`** (sin core arm64 ni repo boxarts) |
+
+## Separación automática TV vs Android (teléfono)
+
+Sin selector manual. La app detecta el hardware vía `MethodChannel('inutix_arcade/native_retro').invokeMethod('getDeviceKind')` (`isTv`, `totalRamGb`, `supportsVulkan`, `apiLevel`):
+
+- **TV / TV Box:** SOLO consolas retro que corren en 1–2 GB RAM (`NES`, `SNES`, `GB`, `GBC`, `MD`, `GBA`, `N64`, `Arcade`, `PS1`, `NDS`, `PSP`, `PS2`). `Wii` (Dolphin) solo aparece en TV si `totalRamGb >= 4`. `Xbox`, `Xbox 360`, `Xbox One`, `Wii U` y `Switch` siempre se ocultan en TV.
+- **Android teléfono:** muestra TODAS las consolas (retro + pesadas) con badge honesto (`Soportada`, `Requiere Vulkan`, `Sin core estable`) y RAM recomendada (`Wii` 4 GB en TV, `Xbox`/`Xbox 360`/`Wii U`/`Switch` 8 GB, `Xbox One` 12 GB).
+
+## Cores pesados bajo demanda (no incluidos en el APK por defecto)
+
+Para no inflar el APK base (~77 MB extra en `.so`), `libretro_xemu.so`, `libretro_xenia_edge.so` y `libretro_cemu.so` **NO** se empaquetan por defecto. Si en runtime el `.so` no existe (`getCoreExists`), la UI muestra **«Core no instalado»** en lugar de crashear.
+
+Descarga opcional solo para `arm64-v8a`:
+
+```bash
+FETCH_HEAVY_CORES=1 bash tool/fetch_libretro_cores.sh
+```

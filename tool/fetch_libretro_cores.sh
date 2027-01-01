@@ -47,3 +47,19 @@ unzip -qo "${TMP_DL}/arm64_dolphin.zip" -d "${TMP_DL}/arm64_dolphin"
 cp "$(find "${TMP_DL}/arm64_dolphin" -name '*.so' | head -n 1)" \
   "${JNI_BASE}/arm64-v8a/libretro_dolphin.so"
 echo "[libretro] OK: Dolphin (Wii) listo en ${JNI_BASE}/arm64-v8a/libretro_dolphin.so"
+
+# Cores pesados opcionales (NO se incluyen en el APK por defecto para no inflarlo).
+# Activar manualmente con: FETCH_HEAVY_CORES=1 bash tool/fetch_libretro_cores.sh
+if [[ "${FETCH_HEAVY_CORES:-0}" == "1" ]]; then
+  HEAVY_CORES=(xemu xenia_edge cemu)
+  for core in "${HEAVY_CORES[@]}"; do
+    url="https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/${core}_libretro_android.so.zip"
+    zipf="${TMP_DL}/arm64_${core}.zip"
+    echo "[libretro] Descargando core pesado arm64-v8a/${core}..."
+    curl -sSL --fail --retry 2 "$url" -o "$zipf"
+    unzip -qo "$zipf" -d "${TMP_DL}/arm64_${core}"
+    cp "$(find "${TMP_DL}/arm64_${core}" -name '*.so' | head -n 1)" \
+      "${JNI_BASE}/arm64-v8a/libretro_${core}.so"
+  done
+  echo "[libretro] OK: cores pesados (xemu, xenia_edge, cemu) listos en ${JNI_BASE}/arm64-v8a/"
+fi

@@ -264,7 +264,9 @@ class ArcadeBoxartIndex extends ChangeNotifier {
       fileName: game.fileName,
       title: game.title,
     );
-    if (exact == null) return '';
+    if (exact == null) {
+      return _exact.containsKey(game.consoleId) ? '' : game.boxartUrl;
+    }
     final repo = ArcadeCatalogService.consoleById(game.consoleId).libretroRepo;
     return 'https://raw.githubusercontent.com/libretro-thumbnails/'
         '$repo/master/Named_Boxarts/${Uri.encodeComponent(exact)}.png';

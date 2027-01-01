@@ -2,8 +2,11 @@ package dev.cesar.tubotv
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.hardware.input.InputManager
 import android.net.Uri
@@ -120,6 +123,7 @@ class InutixRetroPlugin(
         private const val MAX_PS2_BIOS_BYTES = 16L * 1024L * 1024L
 
         private val CONSOLE_CORES = mapOf(
+            "wii" to "libretro_dolphin.so",
             "snes" to "libretro_snes9x.so",
             "nes" to "libretro_fceumm.so",
             "md" to "libretro_genesis_plus_gx.so",
@@ -132,6 +136,10 @@ class InutixRetroPlugin(
             "nds" to "libretro_melonds.so",
             "n64" to "libretro_parallel_n64.so",
             "psp" to "libretro_ppsspp.so",
+            // Cores pesados opcionales (solo presentes si se compilaron bajo demanda).
+            "xbox" to "libretro_xemu.so",
+            "xbox360" to "libretro_xenia_edge.so",
+            "wiiu" to "libretro_cemu.so",
         )
 
         private val ROM_EXTENSIONS = setOf(
@@ -506,6 +514,50 @@ class InutixRetroPlugin(
         return if (file.exists() && file.canRead()) file else null
     }
 
+    private fun detectDeviceIsTv(): Boolean {
+        val uiModeMgr = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiModeMgr?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        val uiModeType = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        if (uiModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        val pm = context.packageManager
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            pm.hasSystemFeature("android.software.live_tv") ||
+            pm.hasSystemFeature("android.hardware.hdmi.cec") ||
+            pm.hasSystemFeature("amazon.hardware.fire_tv")
+        ) {
+            return true
+        }
+        if (!pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
+            return true
+        }
+        if (!pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) {
+            val sig = listOf(
+                Build.HARDWARE,
+                Build.BOARD,
+                Build.BRAND,
+                Build.MODEL,
+                Build.DEVICE,
+                Build.PRODUCT,
+                Build.MANUFACTURER,
+            ).joinToString(" ").lowercase()
+            val tvBoxTokens = listOf(
+                "amlogic", "meson", "gxl", "g12a", "g12b", "sc2", "s905", "s912", "s922",
+                "rk322", "rk3318", "rk3328", "rk3528", "rk356", "allwinner", "h616", "h618", "h313",
+                "androidtv", "googletv", "chromecast", "sabrina", "boreal", "onn_4k", "onn 4k",
+                "mibox", "mibx", "fire tv", "aft", "shield", "bravia", "hisense", "skyworth",
+                "mecool", "tanix", "beelink", "h96", "x96", "mxq", "tx3", "tx6", "tvbox", "tv_box",
+            )
+            if (tvBoxTokens.any { sig.contains(it) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun prepareRomPath(consoleId: String, rawRomPath: String): String {
         val src = File(rawRomPath)
         if (!src.exists()) return rawRomPath
@@ -558,6 +610,27 @@ class InutixRetroPlugin(
                 val consoleId = call.argument<String>("consoleId") ?: ""
                 val ok = InutixRetroNative.ensureLoaded() && resolveCoreFile(consoleId) != null
                 result.success(ok)
+            }
+            "getCoreExists" -> {
+                val consoleId = call.argument<String>("consoleId") ?: ""
+                result.success(resolveCoreFile(consoleId) != null)
+            }
+            "getDeviceKind" -> {
+                val isTv = detectDeviceIsTv()
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val totalRamGb = memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                val supportsVulkan = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    context.packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION)
+                result.success(
+                    mapOf(
+                        "isTv" to isTv,
+                        "totalRamGb" to totalRamGb,
+                        "supportsVulkan" to supportsVulkan,
+                        "apiLevel" to Build.VERSION.SDK_INT,
+                    ),
+                )
             }
             "startSession" -> {
                 val consoleId = call.argument<String>("consoleId") ?: ""

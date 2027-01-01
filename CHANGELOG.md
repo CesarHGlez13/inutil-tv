@@ -1,3 +1,7 @@
+## 3.3.115
+
+- Separacion automatica TV vs Android: TV solo retro arcade 1-2 GB (Wii solo >=4 GB RAM); telefono muestra todas las consolas con badge honesto y cores pesados bajo demanda.
+
 ## 3.3.114
 
 - Caratulas Wii (6.349) en el indice de boxarts y boxart exacto para Wii Sports Resort y Mario Kart Wii.

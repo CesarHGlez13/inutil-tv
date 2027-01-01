@@ -823,6 +823,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       }
 
       if (!mounted) return;
+      if (console.isHeavyPlatform) {
+        setState(() {
+          _bootError = console.coreFile.isEmpty
+              ? 'Core no instalado — ${console.shortName} aún no tiene core libretro arm64 estable.'
+              : 'Core no instalado (${console.coreFile}). ${console.capacityNote}';
+        });
+        return;
+      }
       final accentCss = _colorToHexCss(AppColors.accentFor(context));
 
       await _nativeRetro.stopSession();

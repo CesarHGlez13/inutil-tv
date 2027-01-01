@@ -55,7 +55,7 @@ void main() {
     test('perfMode (auto / performance / quality) está conectado de Dart -> Kotlin -> C++', () {
       expect(serviceDart, contains("String perfMode = 'auto'"));
       expect(serviceDart, contains("'perfMode': perfMode"));
-      expect(screenDart, contains('perfMode: _perfMode.id'));
+      expect(screenDart, contains('effectivePerfMode'));
       expect(pluginKt, contains('perfMode: String'));
       expect(pluginKt, contains('surfaceBufferSizeFor'));
       expect(pluginKt, contains('"quality" -> 1440 to 816'));

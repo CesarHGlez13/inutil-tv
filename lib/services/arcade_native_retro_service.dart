@@ -414,6 +414,30 @@ class ArcadeNativeRetroService {
     }
   }
 
+  /// Verifica en runtime si el archivo `.so` de una consola existe en `nativeLibraryDir`
+  /// (incluye cores pesados opcionales: `xbox`, `xbox360`, `wiiu`).
+  static Future<bool> getCoreExists(String consoleId) async {
+    if (!_isAndroid) return false;
+    try {
+      return (await _ch.invokeMethod<bool>('getCoreExists', {
+            'consoleId': consoleId.toLowerCase().trim(),
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Obtiene `{isTv, totalRamGb, supportsVulkan, apiLevel}` desde `InutixRetroPlugin`.
+  static Future<Map<Object?, Object?>?> getDeviceKindRaw() async {
+    if (!_isAndroid) return null;
+    try {
+      return await _ch.invokeMethod<Map<Object?, Object?>>('getDeviceKind');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<ArcadeNativeSessionInfo?> startSession({
     required String consoleId,
     required String romPath,

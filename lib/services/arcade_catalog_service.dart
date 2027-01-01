@@ -9,10 +9,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'arcade_boxart_index.dart';
 import 'arcade_console_profiles.dart';
+import 'arcade_device_kind_service.dart';
 import 'background_download_service.dart';
 import 'profile_service.dart';
 
-/// Consola retro soportada por Inutix Arcade (EmulatorJS + Archive.org).
+/// Consola soportada o listada por Inutix Arcade.
 class ArcadeConsole {
   final String id;
   final String shortName;
@@ -26,6 +27,12 @@ class ArcadeConsole {
   final bool isRetroOnly;
   final String capacityNote;
   final String recommendedPerfMode;
+  final bool isHeavyPlatform;
+  final int minRamGb;
+  final bool requiresVulkan;
+  final String statusBadge;
+  final String coreFile;
+  final int minApi;
 
   const ArcadeConsole({
     required this.id,
@@ -40,6 +47,12 @@ class ArcadeConsole {
     this.isRetroOnly = true,
     this.capacityNote = '',
     this.recommendedPerfMode = 'auto',
+    this.isHeavyPlatform = false,
+    this.minRamGb = 1,
+    this.requiresVulkan = false,
+    this.statusBadge = 'Soportada',
+    this.coreFile = '',
+    this.minApi = 21,
   });
 }
 
@@ -61,6 +74,7 @@ class ArcadeGame {
   final double rating;
   final int maxPlayers;
   final String multiplayerNote;
+  final String sourceUrl;
 
   const ArcadeGame({
     required this.id,
@@ -80,10 +94,12 @@ class ArcadeGame {
     this.rating = 0.0,
     this.maxPlayers = 1,
     this.multiplayerNote = '',
+    this.sourceUrl = '',
   });
 
   bool get isMultiplayer => maxPlayers >= 2;
   bool get isSpanish => region == 'Español';
+  bool get isPendingRom => downloadUrl.isEmpty;
 
   String get playersBadge => maxPlayers >= 2 ? '${maxPlayers}J' : '1J';
 
@@ -91,6 +107,8 @@ class ArcadeGame {
       maxPlayers >= 2 ? 'Hasta $maxPlayers jugadores' : '1 jugador';
 
   String get downloadUrl {
+    if (sourceUrl.isNotEmpty) return sourceUrl;
+    if (archiveId.isEmpty || fileName.isEmpty) return '';
     final encodedPath =
         fileName.split('/').map(Uri.encodeComponent).join('/');
     return 'https://archive.org/download/$archiveId/$encodedPath';
@@ -136,6 +154,7 @@ class ArcadeGame {
         'rating': rating,
         'maxPlayers': maxPlayers,
         'multiplayerNote': multiplayerNote,
+        'sourceUrl': sourceUrl,
       };
 
   factory ArcadeGame.fromJson(Map<String, dynamic> j) {
@@ -173,6 +192,7 @@ class ArcadeGame {
       rating: (j['rating'] as num?)?.toDouble() ?? 0.0,
       maxPlayers: maxPlayers,
       multiplayerNote: multiplayerNote,
+      sourceUrl: (j['sourceUrl'] ?? '').toString(),
     );
   }
 }
@@ -253,6 +273,16 @@ class ArcadeCatalogService extends ChangeNotifier {
       case 'gbc':
       case 'gb':
         return 'Gambatte';
+      case 'xbox':
+        return 'xemu (Vulkan)';
+      case 'xbox360':
+        return 'xenia_edge (Vulkan)';
+      case 'xbox_one':
+        return 'Sin core estable';
+      case 'wiiu':
+        return 'Cemu (Vulkan)';
+      case 'switch':
+        return 'Sin core estable';
       default:
         return 'Libretro';
     }
@@ -298,6 +328,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       isRetroOnly: true,
       capacityNote: 'Wii: hasta 4 jugadores (Dolphin), ROM ~650 MB–4.5 GB',
       recommendedPerfMode: 'auto',
+      minRamGb: 4,
+      coreFile: 'libretro_dolphin.so',
+      statusBadge: 'Soportada',
     ),
     ArcadeConsole(
       id: 'psp',
@@ -471,10 +504,134 @@ class ArcadeCatalogService extends ChangeNotifier {
     ),
   ];
 
-  static ArcadeConsole consoleById(String id) => consoles.firstWhere(
-        (c) => c.id == id,
-        orElse: () => consoles.first,
-      );
+  /// Consolas pesadas de nueva generación mostradas **solo en Android teléfono**
+  /// (nunca en TV / TV Box). Los perfiles viven en `ArcadeConsoleProfiles.unsupported`
+  /// con notas honestas de RAM, Vulkan y API mínima.
+  static const List<ArcadeConsole> heavyConsoles = [
+    ArcadeConsole(
+      id: 'xbox',
+      shortName: 'Xbox',
+      fullName: 'Xbox clásico',
+      ejsCore: 'xemu',
+      archiveId: '',
+      libretroRepo: 'Microsoft_-_Xbox',
+      extensions: ['.iso', '.xiso'],
+      accentHex: 0xFF107C10,
+      yearRange: '2001–2009',
+      isRetroOnly: false,
+      isHeavyPlatform: true,
+      minRamGb: 8,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Requiere Vulkan',
+      coreFile: 'libretro_xemu.so',
+      capacityNote:
+          'xemu libretro arm64 (bajo demanda) · 8 GB RAM recomendados · API 29 + Vulkan + BIOS/HDD',
+      recommendedPerfMode: 'performance',
+    ),
+    ArcadeConsole(
+      id: 'xbox360',
+      shortName: 'Xbox 360',
+      fullName: 'Xbox 360',
+      ejsCore: 'xenia_edge',
+      archiveId: '',
+      libretroRepo: 'Microsoft_-_Xbox_360',
+      extensions: ['.iso', '.xex'],
+      accentHex: 0xFF22C55E,
+      yearRange: '2005–2016',
+      isRetroOnly: false,
+      isHeavyPlatform: true,
+      minRamGb: 8,
+      requiresVulkan: true,
+      minApi: 28,
+      statusBadge: 'Requiere Vulkan',
+      coreFile: 'libretro_xenia_edge.so',
+      capacityNote:
+          'xenia_edge libretro arm64 (bajo demanda) · 8 GB RAM recomendados · API 28 + solo Vulkan',
+      recommendedPerfMode: 'performance',
+    ),
+    ArcadeConsole(
+      id: 'xbox_one',
+      shortName: 'Xbox One',
+      fullName: 'Xbox One',
+      ejsCore: '',
+      archiveId: '',
+      libretroRepo: '',
+      extensions: [],
+      accentHex: 0xFF16A34A,
+      yearRange: '2013–2020',
+      isRetroOnly: false,
+      isHeavyPlatform: true,
+      minRamGb: 12,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Sin core estable',
+      coreFile: '',
+      capacityNote:
+          'Sin core libretro arm64 ni emulador móvil estable · 12 GB RAM estimados',
+      recommendedPerfMode: 'performance',
+    ),
+    ArcadeConsole(
+      id: 'wiiu',
+      shortName: 'Wii U',
+      fullName: 'Nintendo Wii U',
+      ejsCore: 'cemu',
+      archiveId: '',
+      libretroRepo: 'Nintendo_-_Wii_U',
+      extensions: ['.wua', '.wud', '.wux'],
+      accentHex: 0xFF0EA5E9,
+      yearRange: '2012–2017',
+      isRetroOnly: false,
+      isHeavyPlatform: true,
+      minRamGb: 8,
+      requiresVulkan: true,
+      minApi: 28,
+      statusBadge: 'Requiere Vulkan',
+      coreFile: 'libretro_cemu.so',
+      capacityNote:
+          'cemu libretro arm64 (bajo demanda) · 8 GB RAM recomendados · API 28 + Vulkan + keys.txt',
+      recommendedPerfMode: 'performance',
+    ),
+    ArcadeConsole(
+      id: 'switch',
+      shortName: 'Switch',
+      fullName: 'Nintendo Switch',
+      ejsCore: '',
+      archiveId: '',
+      libretroRepo: '',
+      extensions: ['.nsp', '.xci'],
+      accentHex: 0xFFEF4444,
+      yearRange: '2017–2026',
+      isRetroOnly: false,
+      isHeavyPlatform: true,
+      minRamGb: 8,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Sin core estable',
+      coreFile: '',
+      capacityNote:
+          'Sin core libretro arm64 estable (yuzu/ryujinx/eden/skyline 404) · 8 GB RAM estimados + prod.keys',
+      recommendedPerfMode: 'performance',
+    ),
+  ];
+
+  /// Todas las consolas (13 retro + 5 pesadas de teléfono Android).
+  static List<ArcadeConsole> get allConsoles => [...consoles, ...heavyConsoles];
+
+  /// Consolas visibles según hardware real detectado (`TV` vs `Android teléfono`).
+  static List<ArcadeConsole> consolesForDevice(ArcadeDeviceKind kind) =>
+      allConsoles.where((c) => kind.isConsoleVisible(c.id)).toList();
+
+  static ArcadeConsole consoleById(String id) {
+    final key = id.toLowerCase().trim();
+    for (final c in consoles) {
+      if (c.id == key) return c;
+    }
+    for (final c in heavyConsoles) {
+      if (c.id == key) return c;
+    }
+    return consoles.first;
+  }
 
   /// Construye la URL oficial de carátula HD en Libretro Thumbnails.
   static String buildLibretroBoxartUrl(String libretroRepo, String rawName) {
@@ -553,6 +710,204 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   /// Clásicos legendarios pre-verificados en Archive.org para carga en 0 ms.
   static final List<ArcadeGame> featuredClassics = _buildFeaturedClassics();
+
+  /// Catálogo de consolas pesadas (solo visible en Android teléfono).
+  /// - URLs de Archive.org verificadas con HTTP HEAD 200.
+  /// - Los títulos sin ROM pública verificada llevan `sourceUrl: ''` y badge `'ROM pendiente'`.
+  static final List<ArcadeGame> heavyClassics = _buildHeavyClassics();
+
+  /// Clásicos visibles según hardware real (`TV` vs `Android teléfono`).
+  static List<ArcadeGame> catalogClassicsForDevice(ArcadeDeviceKind kind) => [
+        ...featuredClassics,
+        ...heavyClassics,
+      ].where((g) => kind.isConsoleVisible(g.consoleId)).toList();
+
+  static List<ArcadeGame> _buildHeavyClassics() => const [
+        ArcadeGame(
+          id: 'xbox_halo2',
+          title: 'Halo 2',
+          consoleId: 'xbox',
+          archiveId: 'halo-2-usa-europe-en-ja-fr-de-es-it-zh-ko.-7z',
+          fileName: 'Halo 2 (USA, Europe) (En,Ja,Fr,De,Es,It,Zh,Ko).7z',
+          sourceUrl:
+              'https://archive.org/download/halo-2-usa-europe-en-ja-fr-de-es-it-zh-ko.-7z/Halo%202%20%28USA%2C%20Europe%29%20%28En%2CJa%2CFr%2CDe%2CEs%2CIt%2CZh%2CKo%29.7z',
+          sizeBytes: 2754531409,
+          genre: 'Acción',
+          year: '2004',
+          region: 'Español',
+          description:
+              'Shooter icónico de Xbox clásico. Requiere 8 GB RAM, Vulkan, API 29 y core xemu bajo demanda.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Halo%202%20(Spain%2C%20Mexico)%20(En%2CJa%2CFr%2CDe%2CEs%2CIt%2CZh%2CKo).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · Core xemu opcional',
+        ),
+        ArcadeGame(
+          id: 'xbox_fable',
+          title: 'Fable: The Lost Chapters',
+          consoleId: 'xbox',
+          archiveId: '',
+          fileName: '',
+          sourceUrl: '',
+          sizeBytes: 0,
+          genre: 'Aventura / RPG',
+          year: '2005',
+          region: 'Español',
+          description:
+              'RPG de acción de Xbox clásico. ROM verificada pendiente y requiere core xemu (Vulkan, 8 GB RAM).',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Microsoft_-_Xbox/master/Named_Boxarts/Fable%20-%20The%20Lost%20Chapters%20(USA)%20(En%2CEs).png',
+          badge: 'ROM pendiente',
+          rating: 4.7,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · ROM pendiente',
+        ),
+        ArcadeGame(
+          id: 'xbox360_gta4',
+          title: 'Grand Theft Auto IV',
+          consoleId: 'xbox360',
+          archiveId: '20261108_20261108_1938',
+          fileName: 'Grand Theft Auto 4.zip',
+          sourceUrl:
+              'https://archive.org/download/20261108_20261108_1938/Grand%20Theft%20Auto%204.zip',
+          sizeBytes: 10470075579,
+          genre: 'Acción',
+          year: '2008',
+          region: 'USA',
+          description:
+              'Liberty City en Xbox 360. Requiere 8 GB RAM, solo Vulkan (API 28+) y core xenia_edge bajo demanda.',
+          boxartUrl: '',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge opcional',
+        ),
+        ArcadeGame(
+          id: 'xbox360_halo3_odst',
+          title: 'Halo 3: ODST',
+          consoleId: 'xbox360',
+          archiveId: 'halo3odst.7z',
+          fileName: 'halo 3 odst.7z',
+          sourceUrl:
+              'https://archive.org/download/halo3odst.7z/halo%203%20odst.7z',
+          sizeBytes: 3685826577,
+          genre: 'Acción',
+          year: '2009',
+          region: 'USA',
+          description:
+              'Campaña táctica de Halo en Nueva Mombasa (Xbox 360). Requiere 8 GB RAM, solo Vulkan y xenia_edge.',
+          boxartUrl: '',
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.8,
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · Core xenia_edge opcional',
+        ),
+        ArcadeGame(
+          id: 'xbox_one_pending',
+          title: 'Xbox One (próximamente)',
+          consoleId: 'xbox_one',
+          archiveId: '',
+          fileName: '',
+          sourceUrl: '',
+          sizeBytes: 0,
+          genre: 'Clásico',
+          year: '2013',
+          region: 'Global',
+          description:
+              'Plataforma listada por transparencia: sin core libretro arm64 ni emulador móvil estable (12 GB RAM estimados).',
+          boxartUrl: '',
+          badge: 'ROM pendiente',
+          rating: 0.0,
+          maxPlayers: 1,
+          multiplayerNote: 'Sin core estable',
+        ),
+        ArcadeGame(
+          id: 'wiiu_sm3dw',
+          title: 'Super Mario 3D World',
+          consoleId: 'wiiu',
+          archiveId: 'supermario3dworldwiiu',
+          fileName: 'GM0005000010145C00000000000000.zip',
+          sourceUrl:
+              'https://archive.org/download/supermario3dworldwiiu/GM0005000010145C00000000000000.zip',
+          sizeBytes: 1752408393,
+          genre: 'Plataformas',
+          year: '2013',
+          region: 'USA',
+          description:
+              'Plataformas cooperativo de Wii U. Requiere 8 GB RAM, Vulkan (API 28+), keys.txt y core Cemu bajo demanda.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Super%20Mario%203D%20World%20(USA)%20(En%2CFr%2CEs).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 4,
+          multiplayerNote: 'Solo teléfono · Core Cemu opcional',
+        ),
+        ArcadeGame(
+          id: 'wiiu_wind_waker_hd',
+          title: 'The Legend of Zelda: The Wind Waker HD',
+          consoleId: 'wiiu',
+          archiveId: 'the-wind-waker-hd-us',
+          fileName: 'The Wind Waker HD (US).wua',
+          sourceUrl:
+              'https://archive.org/download/the-wind-waker-hd-us/The%20Wind%20Waker%20HD%20%28US%29.wua',
+          sizeBytes: 1489625503,
+          genre: 'Aventura / RPG',
+          year: '2013',
+          region: 'USA',
+          description:
+              'Aventura en alta definición para Wii U (formato .wua). Requiere 8 GB RAM, Vulkan y core Cemu bajo demanda.',
+          boxartUrl:
+              'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Legend%20of%20Zelda%2C%20The%20-%20The%20Wind%20Waker%20HD%20(USA%2C%20Asia)%20(En%2CFr%2CEs).png',
+          isFeatured: true,
+          badge: 'Requiere Vulkan · 8 GB RAM',
+          rating: 4.9,
+          maxPlayers: 1,
+          multiplayerNote: 'Solo teléfono · Core Cemu opcional',
+        ),
+        ArcadeGame(
+          id: 'switch_botw',
+          title: 'The Legend of Zelda: Breath of the Wild',
+          consoleId: 'switch',
+          archiveId: '',
+          fileName: '',
+          sourceUrl: '',
+          sizeBytes: 0,
+          genre: 'Aventura / RPG',
+          year: '2017',
+          region: 'Global',
+          description:
+              'Nintendo Switch: sin core libretro arm64 estable ni ROM pública verificada (8 GB RAM estimados + prod.keys).',
+          boxartUrl: '',
+          badge: 'ROM pendiente',
+          rating: 4.9,
+          maxPlayers: 1,
+          multiplayerNote: 'Sin core estable',
+        ),
+        ArcadeGame(
+          id: 'switch_mk8d',
+          title: 'Mario Kart 8 Deluxe',
+          consoleId: 'switch',
+          archiveId: '',
+          fileName: '',
+          sourceUrl: '',
+          sizeBytes: 0,
+          genre: 'Carreras',
+          year: '2017',
+          region: 'Global',
+          description:
+              'Nintendo Switch: sin core libretro arm64 estable ni ROM pública verificada (8 GB RAM estimados + prod.keys).',
+          boxartUrl: '',
+          badge: 'ROM pendiente',
+          rating: 4.8,
+          maxPlayers: 4,
+          multiplayerNote: 'Sin core estable',
+        ),
+      ];
 
   static List<ArcadeGame> _buildFeaturedClassics() {
     ArcadeGame g({
@@ -2102,6 +2457,13 @@ class ArcadeCatalogService extends ChangeNotifier {
     bool forceRefresh = false,
   }) async {
     await initialize();
+    if (ArcadeDeviceKind.heavyConsoleIds.contains(consoleId.toLowerCase())) {
+      final list = heavyClassics
+          .where((g) => g.consoleId == consoleId.toLowerCase())
+          .toList();
+      _consoleCatalogs[consoleId] = list;
+      return list;
+    }
     if (!forceRefresh && _consoleCatalogs.containsKey(consoleId)) {
       return _consoleCatalogs[consoleId]!;
     }
@@ -3112,6 +3474,10 @@ class ArcadeCatalogService extends ChangeNotifier {
   // ── Descarga real de ROMs con progreso y offline ───────────────────────────
 
   Future<File?> downloadRom(ArcadeGame game) async {
+    if (game.downloadUrl.isEmpty) {
+      debugPrint('[Arcade] downloadRom(${game.title}) omitted: ROM pendiente');
+      return null;
+    }
     await initialize();
     final target = await localRomFile(game);
     if (await target.exists() && await target.length() > 1024) {
@@ -3271,6 +3637,7 @@ class ArcadeCatalogService extends ChangeNotifier {
             rating: game.rating,
             maxPlayers: game.maxPlayers,
             multiplayerNote: game.multiplayerNote,
+            sourceUrl: game.sourceUrl,
           );
           await _persistDownloadedMeta();
           notifyListeners();
@@ -3369,8 +3736,9 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   List<ArcadeGame> findSimilarGames(ArcadeGame game, {int limit = 10}) {
     final isKids = ProfileService.instance.isKidsMode;
+    final kind = ArcadeDeviceKindService.instance.current;
     final pool = <ArcadeGame>[
-      ...featuredClassics,
+      ...catalogClassicsForDevice(kind),
       ...cachedGamesForConsole(game.consoleId),
     ].where((g) => !isKids || isAllowedForKids(g));
     final stopWords = <String>{

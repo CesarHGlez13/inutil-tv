@@ -22,6 +22,12 @@ class ArcadeConsoleProfile {
   final String capacityNote;
   final bool isHeavy3d;
   final bool supported;
+  final String coreFile;
+  final int minRamGb;
+  final int recommendedRamGb;
+  final bool requiresVulkan;
+  final int minApi;
+  final String statusBadge;
 
   const ArcadeConsoleProfile({
     required this.consoleId,
@@ -38,7 +44,15 @@ class ArcadeConsoleProfile {
     required this.capacityNote,
     this.isHeavy3d = false,
     this.supported = true,
+    this.coreFile = '',
+    this.minRamGb = 1,
+    this.recommendedRamGb = 1,
+    this.requiresVulkan = false,
+    this.minApi = 21,
+    this.statusBadge = 'Soportada',
   });
+
+  String get effectiveCoreFile => coreFile.isNotEmpty ? coreFile : coreSo;
 
   /// Calcula el tier inicial de rendimiento a partir de la gama del equipo,
   /// batería (<20%) y estado térmico.
@@ -150,6 +164,9 @@ class ArcadeConsoleProfiles {
       needsAnalogSticks: true,
       capacityNote: 'Wii: hasta 4 jugadores (Dolphin), ROM ~650 MB–4.5 GB',
       isHeavy3d: true,
+      minRamGb: 4,
+      recommendedRamGb: 4,
+      statusBadge: 'Soportada',
     ),
     'ps2': ArcadeConsoleProfile(
       consoleId: 'ps2',
@@ -169,6 +186,9 @@ class ArcadeConsoleProfiles {
       defaultModsPreset: 'balanced',
       capacityNote: 'PS2: hasta 2 jugadores, ROM ~2.5 GB',
       isHeavy3d: true,
+      minRamGb: 2,
+      recommendedRamGb: 4,
+      statusBadge: 'Soportada',
     ),
     'psp': ArcadeConsoleProfile(
       consoleId: 'psp',
@@ -440,6 +460,12 @@ class ArcadeConsoleProfiles {
     'xbox': ArcadeConsoleProfile(
       consoleId: 'xbox',
       coreSo: '',
+      coreFile: 'libretro_xemu.so',
+      minRamGb: 8,
+      recommendedRamGb: 8,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Requiere Vulkan',
       perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
       coreOptions: {},
       biosRequired: true,
@@ -448,13 +474,19 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'No soportada aún — xemu libretro arm64 (22.0 MB) requiere Android API 29 (app minSdk 24), BIOS/HDD propios y presentación Vulkan — pendiente',
+          'No soportada aún — xemu libretro arm64 (22.0 MB) requiere Android API 29 (app minSdk 24), 8 GB RAM, BIOS/HDD propios y presentación Vulkan — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
     'xbox360': ArcadeConsoleProfile(
       consoleId: 'xbox360',
       coreSo: '',
+      coreFile: 'libretro_xenia_edge.so',
+      minRamGb: 8,
+      recommendedRamGb: 8,
+      requiresVulkan: true,
+      minApi: 28,
+      statusBadge: 'Requiere Vulkan',
       perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
       coreOptions: {},
       biosRequired: false,
@@ -462,26 +494,39 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 usable — xenia 404; xenia_edge nightly (32.6 MB) requiere API 28 (minSdk 24) y solo Vulkan (0 refs GLES) — pendiente',
+          'Sin core libretro arm64 usable — xenia 404; xenia_edge nightly (32.6 MB) requiere API 28 (minSdk 24), 8 GB RAM y solo Vulkan (0 refs GLES) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
     'xbox_one': ArcadeConsoleProfile(
       consoleId: 'xbox_one',
       coreSo: '',
+      coreFile: '',
+      minRamGb: 12,
+      recommendedRamGb: 12,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Sin core estable',
       perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
       coreOptions: {},
       biosRequired: false,
       romExtensions: [],
       maxPlayers: 4,
       needsAnalogSticks: true,
-      capacityNote: 'Sin core libretro arm64 ni emulador móvil real — pendiente',
+      capacityNote:
+          'Sin core libretro arm64 ni emulador móvil real (12 GB RAM estimados) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
     'wiiu': ArcadeConsoleProfile(
       consoleId: 'wiiu',
       coreSo: '',
+      coreFile: 'libretro_cemu.so',
+      minRamGb: 8,
+      recommendedRamGb: 8,
+      requiresVulkan: true,
+      minApi: 28,
+      statusBadge: 'Requiere Vulkan',
       perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
       coreOptions: {},
       biosRequired: true,
@@ -490,13 +535,19 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin soporte aún — cemu libretro arm64 (22.9 MB) requiere API 28 (minSdk 24), keys.txt y Vulkan (motor solo GLES 3.0) — pendiente',
+          'Sin soporte aún — cemu libretro arm64 (22.9 MB) requiere API 28 (minSdk 24), 8 GB RAM, keys.txt y Vulkan (motor solo GLES 3.0) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
     'switch': ArcadeConsoleProfile(
       consoleId: 'switch',
       coreSo: '',
+      coreFile: '',
+      minRamGb: 8,
+      recommendedRamGb: 8,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Sin core estable',
       perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
       coreOptions: {},
       biosRequired: true,
@@ -505,7 +556,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404) — pendiente',
+          'Sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404), 8 GB RAM estimados — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -514,6 +565,12 @@ class ArcadeConsoleProfiles {
   static ArcadeConsoleProfile byId(String consoleId) {
     final key = consoleId.toLowerCase().trim();
     return all[key] ?? all['snes']!;
+  }
+
+  /// Busca el perfil tanto en consolas retro soportadas como en consolas pesadas `unsupported`.
+  static ArcadeConsoleProfile? findAny(String consoleId) {
+    final key = consoleId.toLowerCase().trim();
+    return all[key] ?? unsupported[key];
   }
 
   static String perfTierForConsole(String consoleId, ArcadeDeviceTier device) =>

@@ -506,7 +506,8 @@ class _ArcadePosterCardState extends State<ArcadePosterCard> {
                 ),
               ),
 
-            // Indicador discreto Offline arriba-derecha si ya está descargada
+            // Indicador discreto Offline arriba-derecha si ya está descargada,
+            // o badge honesto en consolas pesadas / ROM pendiente.
             if (widget.downloaded)
               Positioned(
                 top: 6,
@@ -544,6 +545,44 @@ class _ArcadePosterCardState extends State<ArcadePosterCard> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+              )
+            else if (widget.game.isPendingRom || widget.game.badge.isNotEmpty)
+              Positioned(
+                top: 6,
+                right: 6,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5.5,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: widget.game.isPendingRom
+                        ? const Color(0xE078350F)
+                        : const Color(0xE01E293B),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: widget.game.isPendingRom
+                          ? const Color(0xB3F59E0B)
+                          : const Color(0x66FFFFFF),
+                      width: 0.7,
+                    ),
+                  ),
+                  child: Text(
+                    widget.game.isPendingRom
+                        ? 'ROM pendiente'
+                        : widget.game.badge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 7.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.15,
+                      height: 1.0,
+                    ),
                   ),
                 ),
               ),

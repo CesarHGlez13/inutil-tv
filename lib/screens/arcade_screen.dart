@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
+import '../services/arcade_device_kind_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/artwork_cache_service.dart';
@@ -51,6 +53,7 @@ enum ArcadeSortMode {
 
 class _ArcadeScreenState extends State<ArcadeScreen> {
   final _service = ArcadeCatalogService.instance;
+  final _deviceKindService = ArcadeDeviceKindService.instance;
   final _searchCtrl = TextEditingController();
   late final FocusNode _searchFocus = TvFocusable.createTextFieldFocusNode(
     controller: _searchCtrl,
@@ -98,8 +101,16 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       _selectedConsole == 'all' ||
       ArcadeCatalogService.consoleSupportsMultiplayer(_selectedConsole);
 
+  ArcadeDeviceKind get _deviceKind => _deviceKindService.current;
+
+  List<ArcadeConsole> get _visibleConsoles =>
+      ArcadeCatalogService.consolesForDevice(_deviceKind);
+
+  List<ArcadeGame> get _visibleClassics =>
+      ArcadeCatalogService.catalogClassicsForDevice(_deviceKind);
+
   List<ArcadeGame> get _heroGames {
-    final all = ArcadeCatalogService.featuredClassics;
+    final all = _visibleClassics.where((g) => !g.isPendingRom).toList();
     final picked = <ArcadeGame>[];
     final preferred = [
       'Dragon Ball Z: Tenkaichi Tag Team',
@@ -125,15 +136,29 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 
   List<ArcadeGame> get _top10Games =>
-      ArcadeCatalogService.featuredClassics.take(10).toList();
+      ArcadeCatalogService.featuredClassics
+          .where((g) => _deviceKind.isConsoleVisible(g.consoleId))
+          .take(10)
+          .toList();
 
   @override
   void initState() {
     super.initState();
     unawaited(_gateArcadeTrial());
     _service.addListener(_onServiceChanged);
+    _deviceKindService.addListener(_onDeviceKindChanged);
     _scrollCtrl.addListener(_onScroll);
     unawaited(_bootstrap());
+  }
+
+  void _onDeviceKindChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_selectedConsole != 'all' &&
+          !_deviceKind.isConsoleVisible(_selectedConsole)) {
+        _selectedConsole = 'all';
+      }
+    });
   }
 
   /// Arcade es extra de alto valor: tras 2 dias de prueba (primera
@@ -175,6 +200,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 
   Future<void> _bootstrap() async {
+    unawaited(_deviceKindService.getDeviceKind());
     await _service.initialize();
     unawaited(_service.loadConsoleCatalog('arcade'));
     unawaited(_service.loadConsoleCatalog('ps1'));
@@ -197,6 +223,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   @override
   void dispose() {
     _service.removeListener(_onServiceChanged);
+    _deviceKindService.removeListener(_onDeviceKindChanged);
     _searchCtrl.dispose();
     _searchFocus.dispose();
     _scrollCtrl.dispose();
@@ -309,20 +336,22 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       if (_selectedConsole != 'all') {
         unawaited(_service.loadConsoleCatalog(_selectedConsole));
       } else {
-        for (final c in ArcadeCatalogService.consoles) {
+        for (final c in _visibleConsoles) {
           unawaited(_service.loadConsoleCatalog(c.id));
         }
       }
     }
   }
 
-  /// Pool deduplicado de la consola seleccionada (o todas) respetando Perfil Niños y búsqueda.
+  /// Pool deduplicado de la consola seleccionada (o todas) respetando Perfil Niños,
+  /// hardware (`TV` vs teléfono Android) y búsqueda.
   List<ArcadeGame> _consoleBasePool() {
     final isKids = ProfileService.instance.isKidsMode;
     final out = <ArcadeGame>[];
     final seen = <String>{};
 
     void add(ArcadeGame g) {
+      if (!_deviceKind.isConsoleVisible(g.consoleId)) return;
       if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) return;
       if (_selectedConsole != 'all' && g.consoleId != _selectedConsole) return;
       if (!_matchesQuery(g)) return;
@@ -330,7 +359,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       if (seen.add(key)) out.add(g);
     }
 
-    for (final g in ArcadeCatalogService.featuredClassics) {
+    for (final g in _visibleClassics) {
       add(g);
     }
     for (final g in _service.favoriteGames) {
@@ -340,7 +369,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       add(g);
     }
     final consoleIds = _selectedConsole == 'all'
-        ? ArcadeCatalogService.consoles.map((c) => c.id)
+        ? _visibleConsoles.map((c) => c.id)
         : [_selectedConsole];
     for (final cid in consoleIds) {
       for (final g in _service.cachedGamesForConsole(cid)) {
@@ -406,7 +435,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final isKids = ProfileService.instance.isKidsMode;
     final seen = <String>{};
     final out = <ArcadeGame>[];
-    for (final g in ArcadeCatalogService.featuredClassics) {
+    for (final g in _visibleClassics) {
       if (!g.isMultiplayer) continue;
       if (consoleId != null && g.consoleId != consoleId) continue;
       if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
@@ -440,7 +469,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final isKids = ProfileService.instance.isKidsMode;
     final seen = <String>{};
     final out = <ArcadeGame>[];
-    for (final g in ArcadeCatalogService.featuredClassics) {
+    for (final g in _visibleClassics) {
       if (!consoleIds.contains(g.consoleId)) continue;
       if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
       final key = '${g.consoleId}|${g.title.toLowerCase()}';
@@ -473,6 +502,36 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     bool autoOpenMultiplayer = false,
   }) async {
     HapticFeedback.mediumImpact();
+    final console = ArcadeCatalogService.consoleById(game.consoleId);
+    if (game.isPendingRom) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'ROM pendiente para ${game.title}. Aún no hay enlace verificado.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (console.isHeavyPlatform) {
+      final hasCore =
+          await ArcadeNativeRetroService.getCoreExists(game.consoleId);
+      if (!hasCore) {
+        if (!mounted) return;
+        final profile = ArcadeConsoleProfiles.findAny(game.consoleId);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              profile?.coreFile.isEmpty == true
+                  ? '${console.shortName}: Sin core estable aún (${console.minRamGb} GB RAM estimados).'
+                  : 'Core no instalado para ${console.shortName} (${profile?.coreFile ?? console.coreFile}).',
+            ),
+          ),
+        );
+        return;
+      }
+    }
     var romFile = await _service.localRomFile(game);
     if (!await romFile.exists() || await romFile.length() <= 1024) {
       final downloaded = await _service.downloadRom(game);
@@ -990,7 +1049,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         selected: _selectedConsole == 'all',
                         onTap: () => _selectConsole('all'),
                       ),
-                      for (final c in ArcadeCatalogService.consoles)
+                      for (final c in _visibleConsoles)
                         _editorialChip(
                           context,
                           label: c.shortName,
@@ -1210,6 +1269,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     child: ArcadeConsoleShowcase(
                       selectedConsoleId: _selectedConsole,
                       onSelectConsole: _selectConsole,
+                      consoles: _visibleConsoles,
                     ),
                   ),
                 ),
@@ -1245,7 +1305,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         _selectedSaga = sagaId;
                         _visibleLimit = 60;
                       });
-                      for (final c in ArcadeCatalogService.consoles) {
+                      for (final c in _visibleConsoles) {
                         unawaited(_service.loadConsoleCatalog(c.id));
                       }
                       _scrollToTop();
@@ -1286,6 +1346,28 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     onMore: () => _selectConsole('ps2'),
                   ),
                 ),
+                if (_deviceKind.canShowWii)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Nintendo Wii · Dolphin (4 GB+ RAM)',
+                      games: _railGamesForConsoles(const ['wii']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('wii'),
+                    ),
+                  ),
+                if (!_deviceKind.isTv)
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Xbox, Wii U y Switch (Solo teléfono · Vulkan / 8 GB RAM)',
+                      games: _railGamesForConsoles(
+                        const ['xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch'],
+                        limit: 16,
+                      ),
+                      service: _service,
+                      onTap: _showGameDetails,
+                    ),
+                  ),
                 SliverToBoxAdapter(
                   child: _ArcadeContentRail(
                     title: 'PlayStation Portable (PSP · 2× HD)',
@@ -1745,9 +1827,11 @@ class _ConsoleHubBanner extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    loading
-                        ? 'Cargando biblioteca completa…'
-                        : '$totalGames juegos${supportsMp ? ' · $mpCount multijugador' : ' · Portátil 1J'}${espCount > 0 ? ' · $espCount en español' : ''}${dlCount > 0 ? ' · $dlCount offline' : ''}',
+                    console.isHeavyPlatform
+                        ? '${console.statusBadge} · ${console.minRamGb} GB RAM recomendada\n${console.capacityNote}'
+                        : loading
+                            ? 'Cargando biblioteca completa…'
+                            : '$totalGames juegos${supportsMp ? ' · $mpCount multijugador' : ' · Portátil 1J'}${espCount > 0 ? ' · $espCount en español' : ''}${dlCount > 0 ? ' · $dlCount offline' : ''}',
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.78),
                       fontSize: 12,

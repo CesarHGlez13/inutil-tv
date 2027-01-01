@@ -13,15 +13,26 @@ import '../tv_focusable.dart';
 class ArcadeConsoleShowcase extends StatelessWidget {
   final String selectedConsoleId;
   final ValueChanged<String> onSelectConsole;
+  final List<ArcadeConsole>? consoles;
 
   const ArcadeConsoleShowcase({
     super.key,
     required this.selectedConsoleId,
     required this.onSelectConsole,
+    this.consoles,
   });
 
   static IconData _iconFor(String id) {
     switch (id) {
+      case 'wii':
+      case 'wiiu':
+        return Icons.sports_tennis_rounded;
+      case 'switch':
+        return Icons.gamepad_rounded;
+      case 'xbox':
+      case 'xbox360':
+      case 'xbox_one':
+        return Icons.power_settings_new_rounded;
       case 'ps2':
         return Icons.album_rounded;
       case 'psp':
@@ -43,8 +54,15 @@ class ArcadeConsoleShowcase extends StatelessWidget {
     }
   }
 
-  static String? _badgeFor(String id) {
-    switch (id) {
+  static String? _badgeFor(ArcadeConsole c) {
+    if (c.isHeavyPlatform) {
+      return c.requiresVulkan && c.coreFile.isNotEmpty
+          ? 'Requiere Vulkan'
+          : 'Sin core estable';
+    }
+    switch (c.id) {
+      case 'wii':
+        return 'Dolphin';
       case 'ps2':
         return 'AÑO NUEVO';
       case 'psp':
@@ -65,6 +83,9 @@ class ArcadeConsoleShowcase extends StatelessWidget {
   /// Nombres Libretro verificados (HTTP 200 en Named_Boxarts y Named_Snaps)
   /// por consola para garantizar arte real en todas las tarjetas y Hubs.
   static const Map<String, (String repo, String name)> _verifiedConsoleArt = {
+    'wii': ('Nintendo_-_Wii', 'Mario Kart Wii (USA)'),
+    'wiiu': ('Nintendo_-_Wii_U', 'Super Mario 3D World (USA) (En,Fr,Es)'),
+    'xbox': ('Microsoft_-_Xbox', 'Halo 2 (Spain, Mexico) (En,Ja,Fr,De,Es,It,Zh,Ko)'),
     'ps2': ('Sony_-_PlayStation_2', 'Grand Theft Auto - San Andreas (USA) (v3.00)'),
     'psp': ('Sony_-_PlayStation_Portable', 'God of War - Chains of Olympus (USA)'),
     'arcade': ('FBNeo_-_Arcade_Games', 'Metal Slug - Super Vehicle-001'),
@@ -120,6 +141,7 @@ class ArcadeConsoleShowcase extends StatelessWidget {
     final cardBg = AppColors.cardSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
     final radius = AppColors.cardRadiusFor(context);
+    final items = consoles ?? ArcadeCatalogService.consoles;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -146,7 +168,7 @@ class ArcadeConsoleShowcase extends StatelessWidget {
                   border: Border.all(color: border, width: 0.8),
                 ),
                 child: Text(
-                  '${ArcadeCatalogService.consoles.length} sistemas',
+                  '${items.length} sistemas',
                   style: TextStyle(
                     color: sub,
                     fontSize: 11,
@@ -158,17 +180,20 @@ class ArcadeConsoleShowcase extends StatelessWidget {
           ),
         ),
         SizedBox(
-          height: 92,
+          height: 98,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: ArcadeCatalogService.consoles.length,
+            itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, index) {
-              final c = ArcadeCatalogService.consoles[index];
+              final c = items[index];
               final selected = selectedConsoleId == c.id;
-              final badge = _badgeFor(c.id);
+              final badge = _badgeFor(c);
               final artUrl = artworkUrlForConsole(c.id);
+              final metaLine = c.isHeavyPlatform
+                  ? '${c.minRamGb} GB RAM · ${c.yearRange}'
+                  : c.yearRange;
 
               return TvFocusable(
                 borderRadius: BorderRadius.circular(radius),
@@ -180,7 +205,7 @@ class ArcadeConsoleShowcase extends StatelessWidget {
                   borderRadius: BorderRadius.circular(radius),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
-                    width: 152,
+                    width: c.isHeavyPlatform ? 172 : 152,
                     decoration: BoxDecoration(
                       color: cardBg,
                       borderRadius: BorderRadius.circular(radius),
@@ -272,27 +297,40 @@ class ArcadeConsoleShowcase extends StatelessWidget {
                                   ),
                                   const Spacer(),
                                   if (badge != null)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black
-                                            .withValues(alpha: isDark ? 0.62 : 0.72),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.14),
-                                          width: 0.6,
+                                    Flexible(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
                                         ),
-                                      ),
-                                      child: Text(
-                                        badge,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w800,
+                                        decoration: BoxDecoration(
+                                          color: c.isHeavyPlatform
+                                              ? (c.coreFile.isNotEmpty
+                                                  ? const Color(0xCC78350F)
+                                                  : const Color(0xCC7F1D1D))
+                                              : Colors.black.withValues(
+                                                  alpha: isDark ? 0.62 : 0.72),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                          border: Border.all(
+                                            color: c.isHeavyPlatform
+                                                ? (c.coreFile.isNotEmpty
+                                                    ? const Color(0x99F59E0B)
+                                                    : const Color(0x99EF4444))
+                                                : Colors.white
+                                                    .withValues(alpha: 0.14),
+                                            width: 0.6,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          badge,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 9.0,
+                                            fontWeight: FontWeight.w800,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -313,8 +351,9 @@ class ArcadeConsoleShowcase extends StatelessWidget {
                                     ),
                                   ),
                                   Text(
-                                    c.yearRange,
+                                    metaLine,
                                     maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: sub,
                                       fontSize: 10,

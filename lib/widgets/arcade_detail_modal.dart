@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_console_profiles.dart';
+import '../services/arcade_native_retro_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
@@ -76,6 +78,7 @@ class ArcadeDetailModal extends StatefulWidget {
 class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
   final _service = ArcadeCatalogService.instance;
   bool _hasSave = false;
+  bool? _coreInstalled;
   late List<ArcadeGame> _similar;
 
   @override
@@ -83,11 +86,20 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
     super.initState();
     _similar = _service.findSimilarGames(widget.game, limit: 10);
     unawaited(_checkSaveState());
+    unawaited(_checkCoreInstalled());
   }
 
   Future<void> _checkSaveState() async {
     final exists = await _service.hasSaveState(widget.game.id);
     if (mounted) setState(() => _hasSave = exists);
+  }
+
+  Future<void> _checkCoreInstalled() async {
+    final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
+    if (!console.isHeavyPlatform) return;
+    final exists =
+        await ArcadeNativeRetroService.getCoreExists(widget.game.consoleId);
+    if (mounted) setState(() => _coreInstalled = exists);
   }
 
   @override
@@ -279,6 +291,34 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                   bg: accent.withValues(alpha: 0.16),
                                   fg: accent,
                                   border: accent.withValues(alpha: 0.35),
+                                ),
+                              if (console.isHeavyPlatform) ...[
+                                _MetaPill(
+                                  label: console.statusBadge,
+                                  bg: const Color(0x28F59E0B),
+                                  fg: const Color(0xFFFCD34D),
+                                  border: const Color(0x66F59E0B),
+                                ),
+                                _MetaPill(
+                                  label: '${console.minRamGb} GB RAM rec.',
+                                  bg: elevated,
+                                  fg: subtitle,
+                                  border: border,
+                                ),
+                                if (_coreInstalled == false)
+                                  const _MetaPill(
+                                    label: 'Core no instalado',
+                                    bg: Color(0x28EF4444),
+                                    fg: Color(0xFFFCA5A5),
+                                    border: Color(0x66EF4444),
+                                  ),
+                              ],
+                              if (game.isPendingRom)
+                                const _MetaPill(
+                                  label: 'ROM pendiente',
+                                  bg: Color(0x28F59E0B),
+                                  fg: Color(0xFFFCD34D),
+                                  border: Color(0x66F59E0B),
                                 ),
                             ],
                           ),
@@ -640,57 +680,85 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                       child: Row(
                         children: [
                           Expanded(
-                            child: TvFocusable(
-                              borderRadius: BorderRadius.circular(28),
-                              onTap: dl.isDownloading
-                                  ? null
-                                  : () async {
-                                      Navigator.of(context).pop();
-                                      await widget.onPlay(game);
-                                    },
-                              child: Container(
-                                height: 50,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 14),
-                                decoration: BoxDecoration(
-                                  color: AppColors.playbackPrimaryBackground,
-                                  borderRadius: BorderRadius.circular(28),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      dl.isDownloading
-                                          ? Icons.downloading_rounded
-                                          : Icons.play_arrow_rounded,
-                                      size: 22,
-                                      color:
-                                          AppColors.playbackPrimaryForeground,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text(
-                                        dl.isDownloading
-                                            ? 'Descargando ${(dl.progress * 100).round()}%'
+                            child: Builder(
+                              builder: (_) {
+                                final profile =
+                                    ArcadeConsoleProfiles.findAny(game.consoleId);
+                                final blockedHeavy = console.isHeavyPlatform &&
+                                    _coreInstalled != true;
+                                final blocked = game.isPendingRom || blockedHeavy;
+                                final label = dl.isDownloading
+                                    ? 'Descargando ${(dl.progress * 100).round()}%'
+                                    : (game.isPendingRom
+                                        ? 'ROM pendiente'
+                                        : (blockedHeavy
+                                            ? (profile?.coreFile.isEmpty == true
+                                                ? 'Sin core estable'
+                                                : 'Core no instalado')
                                             : (_hasSave
                                                 ? 'Continuar partida'
                                                 : (downloaded
                                                     ? 'Jugar ahora'
-                                                    : 'Descargar y jugar')),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: AppColors
-                                              .playbackPrimaryForeground,
-                                          fontSize: 14.5,
-                                          fontWeight: FontWeight.w900,
-                                          letterSpacing: -0.2,
-                                        ),
-                                      ),
+                                                    : 'Descargar y jugar'))));
+                                return TvFocusable(
+                                  borderRadius: BorderRadius.circular(28),
+                                  onTap: (dl.isDownloading || blocked)
+                                      ? null
+                                      : () async {
+                                          Navigator.of(context).pop();
+                                          await widget.onPlay(game);
+                                        },
+                                  child: Container(
+                                    height: 50,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14),
+                                    decoration: BoxDecoration(
+                                      color: blocked
+                                          ? elevated
+                                          : AppColors.playbackPrimaryBackground,
+                                      borderRadius: BorderRadius.circular(28),
+                                      border: blocked
+                                          ? Border.all(color: border)
+                                          : null,
                                     ),
-                                  ],
-                                ),
-                              ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          dl.isDownloading
+                                              ? Icons.downloading_rounded
+                                              : (blocked
+                                                  ? Icons.info_outline_rounded
+                                                  : Icons.play_arrow_rounded),
+                                          size: 22,
+                                          color: blocked
+                                              ? subtitle
+                                              : AppColors
+                                                  .playbackPrimaryForeground,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: blocked
+                                                  ? subtitle
+                                                  : AppColors
+                                                      .playbackPrimaryForeground,
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: -0.2,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
                           if (game.isMultiplayer &&
@@ -729,7 +797,7 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                           const SizedBox(width: 10),
                           TvFocusable(
                             borderRadius: BorderRadius.circular(25),
-                            onTap: dl.isDownloading
+                            onTap: (dl.isDownloading || game.isPendingRom)
                                 ? null
                                 : () async {
                                     HapticFeedback.selectionClick();
