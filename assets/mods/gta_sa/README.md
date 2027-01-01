@@ -19,6 +19,8 @@ assets/mods/gta_sa/          (o directorio descargado de mods en app filesDir)
     └── gta_sa.ini
 ```
 
+Mods declarados en `manifest.json` (14): `hd_textures`, `widescreen_16x9`, `realistic_handling`, `ped_density`, `draw_distance`, `no_loading_screens`, `spanish_audio_text`, `high_fps_patch`, `cleo_asi_loader`, `reshade_color`, `weather_overhaul`, `traffic_chaos`, `cutscene_skip` y `low_latency_audio`.
+
 ## Notas técnicas
 - Los archivos binarios pesados de mods (texturas HD, audio modificado, `handling.cfg` de terceros) **no** se incluyen en este repositorio por tamaño de APK y licenciamiento.
 - Al activar toggles en el panel **Mods GTA SA**, `ArcadePs2ModsService`:

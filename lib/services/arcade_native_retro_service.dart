@@ -100,6 +100,7 @@ class ArcadeDeviceTier {
   final int thermalStatus;
   final bool isThermalThrottled;
   final String recommendedPerfMode; // 'quality' | 'auto' | 'performance'
+  final String ps2RecommendedPerfMode; // 'auto' | 'performance'
 
   const ArcadeDeviceTier({
     this.tier = 'mid',
@@ -110,10 +111,23 @@ class ArcadeDeviceTier {
     this.thermalStatus = 0,
     this.isThermalThrottled = false,
     this.recommendedPerfMode = 'auto',
+    this.ps2RecommendedPerfMode = 'performance',
   });
 
   bool get isBatteryLow => batteryPct > 0 && batteryPct < 20;
   bool get shouldForcePerformance => isBatteryLow || isThermalThrottled;
+
+  /// En PS2 sin Vulkan (`software` CPU renderer), gama media/baja arrancan en
+  /// `performance` y gama alta en `auto` (1x nativo), nunca en `quality` (2x).
+  String recommendedPerfModeForConsole(String consoleId) {
+    if (shouldForcePerformance) return 'performance';
+    if (consoleId.toLowerCase() == 'ps2') {
+      return (tier == 'high' && ps2RecommendedPerfMode != 'performance')
+          ? 'auto'
+          : 'performance';
+    }
+    return recommendedPerfMode;
+  }
 
   factory ArcadeDeviceTier.fromMap(Map<Object?, Object?> map) {
     final totalRamMb = (map['totalRamMb'] as num?)?.toInt() ?? 0;
@@ -126,6 +140,9 @@ class ArcadeDeviceTier {
     final tier = (map['tier'] ?? 'mid').toString();
     final rawRecommended = (map['recommendedPerfMode'] ?? 'auto').toString();
     final forcePerf = (batteryPct > 0 && batteryPct < 20) || isThermalThrottled;
+    final rawPs2Rec = (map['ps2RecommendedPerfMode'] ??
+            (tier == 'high' ? 'auto' : 'performance'))
+        .toString();
     return ArcadeDeviceTier(
       tier: tier,
       totalRamMb: totalRamMb,
@@ -135,6 +152,8 @@ class ArcadeDeviceTier {
       thermalStatus: thermalStatus,
       isThermalThrottled: isThermalThrottled,
       recommendedPerfMode: forcePerf ? 'performance' : rawRecommended,
+      ps2RecommendedPerfMode:
+          (forcePerf || tier != 'high') ? 'performance' : rawPs2Rec,
     );
   }
 }
@@ -157,10 +176,14 @@ class ArcadeFpsGovernor {
   int _lowSamples = 0;
   int _highSamples = 0;
   bool forcePerformance;
+  final int lowSamplesRequired;
+  final int lowFpsThreshold;
 
   ArcadeFpsGovernor({
     String initialTier = 'auto',
     this.forcePerformance = false,
+    this.lowSamplesRequired = 2,
+    this.lowFpsThreshold = 28,
   }) : _currentTier =
             orderedTiers.contains(initialTier) ? initialTier : 'auto';
 
@@ -184,10 +207,10 @@ class ArcadeFpsGovernor {
       return _currentTier;
     }
 
-    if (fps < 28) {
+    if (fps < lowFpsThreshold) {
       _lowSamples++;
       _highSamples = 0;
-      if (_lowSamples >= 2) {
+      if (_lowSamples >= lowSamplesRequired) {
         _lowSamples = 0;
         final idx = orderedTiers.indexOf(_currentTier);
         if (idx > 0) {
@@ -295,9 +318,33 @@ class ArcadeNativeRetroService {
       'pcsx2_anisotropic_filtering': '0',
       'pcsx2_mipmapping': 'disabled',
       'pcsx2_deinterlace_mode': '1',
-      'pcsx2_audio_buffer_ms': '150',
+      'pcsx2_audio_buffer_ms': '200',
     },
     'performance': {
+      'pcsx2_renderer': 'software',
+      'pcsx2_cpu_recompiler': 'enabled',
+      'pcsx2_rec_ee': 'enabled',
+      'pcsx2_rec_iop': 'enabled',
+      'pcsx2_rec_vu0': 'enabled',
+      'pcsx2_rec_vu1': 'enabled',
+      'pcsx2_mtvu': 'enabled',
+      'pcsx2_instant_vu1': 'enabled',
+      'pcsx2_frame_limiter': 'frontend',
+      'pcsx2_upscale_multiplier': '1',
+      'pcsx2_ee_cycle_rate': '-1',
+      'pcsx2_ee_cycle_skip': '2',
+      'pcsx2_frame_handover': 'previous',
+      'pcsx2_skip_duplicate_frames': 'enabled',
+      'pcsx2_hw_download_mode': 'disabled',
+      'pcsx2_blending_accuracy': 'minimum',
+      'pcsx2_texture_filtering': 'nearest',
+      'pcsx2_trilinear_filtering': 'off',
+      'pcsx2_anisotropic_filtering': '0',
+      'pcsx2_mipmapping': 'disabled',
+      'pcsx2_deinterlace_mode': '1',
+      'pcsx2_audio_buffer_ms': '150',
+    },
+    'auto': {
       'pcsx2_renderer': 'software',
       'pcsx2_cpu_recompiler': 'enabled',
       'pcsx2_rec_ee': 'enabled',
@@ -313,34 +360,10 @@ class ArcadeNativeRetroService {
       'pcsx2_frame_handover': 'previous',
       'pcsx2_skip_duplicate_frames': 'enabled',
       'pcsx2_hw_download_mode': 'unsynchronized',
-      'pcsx2_blending_accuracy': 'minimum',
-      'pcsx2_texture_filtering': 'nearest',
-      'pcsx2_trilinear_filtering': 'off',
-      'pcsx2_anisotropic_filtering': '0',
-      'pcsx2_mipmapping': 'enabled',
-      'pcsx2_deinterlace_mode': '1',
-      'pcsx2_audio_buffer_ms': '100',
-    },
-    'auto': {
-      'pcsx2_renderer': 'software',
-      'pcsx2_cpu_recompiler': 'enabled',
-      'pcsx2_rec_ee': 'enabled',
-      'pcsx2_rec_iop': 'enabled',
-      'pcsx2_rec_vu0': 'enabled',
-      'pcsx2_rec_vu1': 'enabled',
-      'pcsx2_mtvu': 'enabled',
-      'pcsx2_instant_vu1': 'enabled',
-      'pcsx2_frame_limiter': 'frontend',
-      'pcsx2_upscale_multiplier': '1',
-      'pcsx2_ee_cycle_rate': '0',
-      'pcsx2_ee_cycle_skip': '0',
-      'pcsx2_frame_handover': 'in_step',
-      'pcsx2_skip_duplicate_frames': 'enabled',
-      'pcsx2_hw_download_mode': 'unsynchronized',
       'pcsx2_blending_accuracy': 'basic',
       'pcsx2_texture_filtering': 'bilinear_ps2',
-      'pcsx2_trilinear_filtering': 'auto',
-      'pcsx2_anisotropic_filtering': '2',
+      'pcsx2_trilinear_filtering': 'off',
+      'pcsx2_anisotropic_filtering': '0',
       'pcsx2_mipmapping': 'enabled',
       'pcsx2_deinterlace_mode': '1',
       'pcsx2_audio_buffer_ms': '100',
@@ -359,7 +382,7 @@ class ArcadeNativeRetroService {
       'pcsx2_ee_cycle_rate': '0',
       'pcsx2_ee_cycle_skip': '0',
       'pcsx2_frame_handover': 'in_step',
-      'pcsx2_skip_duplicate_frames': 'disabled',
+      'pcsx2_skip_duplicate_frames': 'enabled',
       'pcsx2_hw_download_mode': 'accurate',
       'pcsx2_blending_accuracy': 'medium',
       'pcsx2_texture_filtering': 'bilinear_forced',
@@ -479,25 +502,64 @@ class ArcadeNativeRetroService {
       }));
     }
     if (analogDirty) {
-      final lx = (raw[0] - raw[1]).clamp(-32767, 32767);
-      final ly = (raw[2] - raw[3]).clamp(-32767, 32767);
-      final rx = (raw[4] - raw[5]).clamp(-32767, 32767);
-      final ry = (raw[6] - raw[7]).clamp(-32767, 32767);
+      final axes = computeAnalogAxes(raw);
       final prev = _slotAxes[slot];
-      if (prev[0] != lx || prev[1] != ly || prev[2] != rx || prev[3] != ry) {
-        prev[0] = lx;
-        prev[1] = ly;
-        prev[2] = rx;
-        prev[3] = ry;
-        unawaited(_ch.invokeMethod<bool>('setAnalog', {
-          'slot': slot,
-          'lx': lx,
-          'ly': ly,
-          'rx': rx,
-          'ry': ry,
-        }));
+      if (prev[0] != axes.lx ||
+          prev[1] != axes.ly ||
+          prev[2] != axes.rx ||
+          prev[3] != axes.ry) {
+        prev[0] = axes.lx;
+        prev[1] = axes.ly;
+        prev[2] = axes.rx;
+        prev[3] = axes.ry;
+        setAnalog(
+          slot: slot,
+          lx: axes.lx,
+          ly: axes.ly,
+          rx: axes.rx,
+          ry: axes.ry,
+        );
       }
     }
+  }
+
+  /// Convierte el arreglo `[16:+LX, 17:-LX, 18:+LY, 19:-LY, 20:+RX, 21:-RX, 22:+RY, 23:-RY]`
+  /// al contrato Libretro (`Y arriba = -32767`, `Y abajo = +32767`, `X izq = -32767`, `X der = +32767`).
+  static ({int lx, int ly, int rx, int ry}) computeAnalogAxes(List<int> raw) {
+    final lx = (raw[0] - raw[1]).clamp(-32767, 32767);
+    final ly = (raw[2] - raw[3]).clamp(-32767, 32767);
+    final rx = (raw[4] - raw[5]).clamp(-32767, 32767);
+    final ry = (raw[6] - raw[7]).clamp(-32767, 32767);
+    return (lx: lx, ly: ly, rx: rx, ry: ry);
+  }
+
+  /// Envía ejes analógicos explícitos al motor C++ (`RETRO_DEVICE_ANALOG`).
+  void setAnalog({
+    required int slot,
+    required int lx,
+    required int ly,
+    required int rx,
+    required int ry,
+  }) {
+    if (!_isAndroid || slot < 0 || slot >= 4) return;
+    unawaited(_ch.invokeMethod<bool>('setAnalog', {
+      'slot': slot,
+      'lx': lx.clamp(-32767, 32767),
+      'ly': ly.clamp(-32767, 32767),
+      'rx': rx.clamp(-32767, 32767),
+      'ry': ry.clamp(-32767, 32767),
+    }));
+  }
+
+  /// Configura el tipo de mando Libretro en un puerto (ej. `5 = RETRO_DEVICE_ANALOG` en PS2).
+  Future<void> setControllerPortDevice(int port, int device) async {
+    if (!_isAndroid || port < 0 || port >= 4) return;
+    try {
+      await _ch.invokeMethod<bool>('setControllerPortDevice', {
+        'port': port,
+        'device': device,
+      });
+    } catch (_) {}
   }
 
   /// Envía toque directo sobre la pantalla del emulador (ideal para Nintendo DS).

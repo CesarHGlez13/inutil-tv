@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +12,7 @@ import 'package:tubotv/services/arcade_boxart_index.dart';
 import 'package:tubotv/services/arcade_catalog_service.dart';
 import 'package:tubotv/services/arcade_native_retro_service.dart';
 import 'package:tubotv/services/arcade_ps2_mods_service.dart';
+import 'package:tubotv/widgets/arcade_touch_gamepad.dart';
 
 Uint8List _buildStoredZip(String entryName, List<int> content) {
   final nameBytes = utf8.encode(entryName);
@@ -166,19 +168,66 @@ void main() {
       expect(cfg['quality']?['pcsx2_renderer'], 'software');
       expect(cfg['ultra_low']?['pcsx2_upscale_multiplier'], '1');
       expect(cfg['ultra_low']?['pcsx2_ee_cycle_rate'], '-2');
+      expect(cfg['ultra_low']?['pcsx2_ee_cycle_skip'], '2');
       expect(cfg['ultra_low']?['pcsx2_hw_download_mode'], 'disabled');
+      expect(cfg['ultra_low']?['pcsx2_audio_buffer_ms'], '200');
       expect(cfg['performance']?['pcsx2_upscale_multiplier'], '1');
       expect(cfg['performance']?['pcsx2_cpu_recompiler'], 'enabled');
       expect(cfg['performance']?['pcsx2_mtvu'], 'enabled');
+      expect(cfg['performance']?['pcsx2_ee_cycle_skip'], '2');
+      expect(cfg['performance']?['pcsx2_hw_download_mode'], 'disabled');
+      expect(cfg['performance']?['pcsx2_mipmapping'], 'disabled');
       expect(cfg['performance']?['pcsx2_texture_filtering'], 'nearest');
       expect(cfg['performance']?['pcsx2_deinterlace_mode'], '1');
+      expect(cfg['performance']?['pcsx2_audio_buffer_ms'], '150');
       expect(cfg['auto']?['pcsx2_upscale_multiplier'], '1');
+      expect(cfg['auto']?['pcsx2_ee_cycle_rate'], '-1');
+      expect(cfg['auto']?['pcsx2_ee_cycle_skip'], '1');
+      expect(cfg['auto']?['pcsx2_frame_handover'], 'previous');
       expect(cfg['auto']?['pcsx2_texture_filtering'], 'bilinear_ps2');
       expect(cfg['auto']?['pcsx2_blending_accuracy'], 'basic');
+      expect(cfg['auto']?['pcsx2_trilinear_filtering'], 'off');
+      expect(cfg['auto']?['pcsx2_anisotropic_filtering'], '0');
       expect(cfg['quality']?['pcsx2_upscale_multiplier'], '2');
+      expect(cfg['quality']?['pcsx2_skip_duplicate_frames'], 'enabled');
       expect(cfg['quality']?['pcsx2_hw_download_mode'], 'accurate');
       expect(cfg['quality']?['pcsx2_texture_filtering'], 'bilinear_forced');
       expect(cfg['quality']?['pcsx2_deinterlace_mode'], '0');
+
+      // Por defecto PS2 en gama media/baja usa 'performance'; en alta 'auto' (nunca 'quality').
+      final midTier = ArcadeDeviceTier.fromMap(const {
+        'tier': 'mid',
+        'totalRamMb': 6144,
+        'cpuCores': 8,
+        'batteryPct': 80,
+        'recommendedPerfMode': 'auto',
+      });
+      expect(midTier.recommendedPerfModeForConsole('ps2'), 'performance');
+      final lowTier = ArcadeDeviceTier.fromMap(const {
+        'tier': 'low',
+        'totalRamMb': 3072,
+        'cpuCores': 4,
+        'batteryPct': 80,
+        'recommendedPerfMode': 'performance',
+      });
+      expect(lowTier.recommendedPerfModeForConsole('ps2'), 'performance');
+      final highTier = ArcadeDeviceTier.fromMap(const {
+        'tier': 'high',
+        'totalRamMb': 12288,
+        'cpuCores': 8,
+        'batteryPct': 80,
+        'recommendedPerfMode': 'quality',
+      });
+      expect(highTier.recommendedPerfModeForConsole('ps2'), 'auto');
+
+      // Gobernador rápido PS2 (baja en 1 sola muestra < 32 FPS).
+      final fastPs2Gov = ArcadeFpsGovernor(
+        initialTier: 'auto',
+        lowSamplesRequired: 1,
+        lowFpsThreshold: 32,
+      );
+      expect(fastPs2Gov.recordSample(29), 'performance');
+      expect(fastPs2Gov.recordSample(25), 'ultra_low');
 
       final gov = ArcadeFpsGovernor(initialTier: 'quality');
       expect(gov.recordSample(24), isNull); // 1a muestra baja
@@ -270,7 +319,32 @@ void main() {
       }
 
       expect(manifestJson['serial'], 'SLUS-20946');
-      expect((manifestJson['mods'] as List).length, 7);
+      final manifestMods = manifestJson['mods'] as List;
+      expect(manifestMods.length, greaterThanOrEqualTo(12));
+      final seenIds = <String>{};
+      for (final raw in manifestMods) {
+        final m = raw as Map<String, dynamic>;
+        final id = (m['id'] ?? '').toString();
+        expect(id, isNotEmpty);
+        expect(seenIds.add(id), isTrue, reason: 'ID duplicado en manifest: $id');
+        expect((m['title'] ?? '').toString(), isNotEmpty);
+        expect((m['description'] ?? '').toString(), isNotEmpty);
+        expect(m['defaultEnabled'], isA<bool>());
+        expect(m['relativePaths'], isA<List>());
+        expect(m['iniSettings'], isA<Map>());
+        expect(m['coreOptions'], isA<Map>());
+        for (final key in (m['coreOptions'] as Map).keys) {
+          expect(
+            ArcadePs2ModsService.validCoreOptionKeys,
+            contains(key.toString()),
+            reason: 'Clave coreOptions inválida en $id: $key',
+          );
+        }
+      }
+      expect(
+        ArcadePs2ModsService.defaultMods.map((m) => m.id).toList(),
+        manifestMods.map((m) => (m as Map)['id'].toString()).toList(),
+      );
     });
 
     test('Motor C++ declara claves pcsx2_*, setpriority, HW_RENDER y rendererName', () {
@@ -538,6 +612,126 @@ void main() {
       expect(bundledIdx, greaterThan(0));
       expect(pickerIdx, greaterThan(bundledIdx));
       expect(startIdx, greaterThan(pickerIdx));
+    });
+
+    test('Cadena analógica PS2 completa (Gamepad → Dart → Kotlin → C++ RETRO_DEVICE_ANALOG) y signos Y', () {
+      final gamepadDart =
+          File('lib/widgets/arcade_touch_gamepad.dart').readAsStringSync();
+      final nativeDart =
+          File('lib/services/arcade_native_retro_service.dart').readAsStringSync();
+      final screenDart =
+          File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
+
+      // Dart gamepad soporta PS2 con ambos sticks (izq. movimiento 16..19, der. cámara 20..23).
+      expect(gamepadDart, contains("widget.consoleId == 'ps2'"));
+      expect(gamepadDart, contains("id: 'stick_r'"));
+      expect(gamepadDart, contains('widget.isRightStick ? 20 : 16'));
+
+      // Signos Libretro: arriba (19 / 23) = -32767, abajo (18 / 22) = +32767.
+      final upLeft = ArcadeNativeRetroService.computeAnalogAxes(
+        const [0, 0, 0, 32767, 0, 0, 0, 0],
+      );
+      expect(upLeft.lx, 0);
+      expect(upLeft.ly, -32767);
+      final downRightCam = ArcadeNativeRetroService.computeAnalogAxes(
+        const [0, 0, 0, 0, 32767, 0, 32767, 0],
+      );
+      expect(downRightCam.rx, 32767);
+      expect(downRightCam.ry, 32767);
+      final leftMove = ArcadeNativeRetroService.computeAnalogAxes(
+        const [0, 32767, 0, 0, 0, 32767, 0, 0],
+      );
+      expect(leftMove.lx, -32767);
+      expect(leftMove.rx, -32767);
+
+      // Servicio Dart expone setAnalog y setControllerPortDevice.
+      expect(nativeDart, contains("'setAnalog'"));
+      expect(nativeDart, contains('setControllerPortDevice('));
+
+      // Pantalla emulador no pisa _useAnalogStick en PS2 y configura RETRO_DEVICE_ANALOG (5).
+      expect(
+        screenDart,
+        contains("widget.game.consoleId != 'n64' && widget.game.consoleId != 'ps2'"),
+      );
+      expect(screenDart, contains('setControllerPortDevice(0, 5)'));
+
+      // Kotlin y C++ propagan nativeSetAnalog + setControllerPortDevice + RETRO_DEVICE_ANALOG.
+      expect(pluginKt, contains('nativeSetAnalog('));
+      expect(pluginKt, contains('nativeSetControllerPortDevice('));
+      expect(pluginKt, contains('"setControllerPortDevice"'));
+      expect(engineCpp, contains('RETRO_DEVICE_ANALOG'));
+      expect(engineCpp, contains('RETRO_DEVICE_ID_ANALOG_X'));
+      expect(engineCpp, contains('RETRO_DEVICE_ID_ANALOG_Y'));
+      expect(engineCpp, contains('gEngine.analogLX[port]'));
+      expect(engineCpp, contains('gEngine.analogLY[port]'));
+      expect(engineCpp, contains('gEngine.analogRX[port]'));
+      expect(engineCpp, contains('gEngine.analogRY[port]'));
+      expect(engineCpp, contains('nativeSetControllerPortDevice'));
+      expect(engineCpp, contains('computeHwFboSize'));
+    });
+
+    testWidgets('Gamepad PS2 muestra AMBOS sticks analógicos (L y R) y envía ejes con signo correcto', (tester) async {
+      final batches = <List<List<int>>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 840,
+              height: 410,
+              child: ArcadeTouchGamepad(
+                consoleId: 'ps2',
+                accent: const Color(0xFF3B82F6),
+                landscape: true,
+                useAnalogStick: true,
+                controlScale: 1.0,
+                opacity: 0.85,
+                hapticsEnabled: false,
+                onInputBatch: batches.add,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final leftFinder = find.text('L');
+      final rightFinder = find.text('R');
+      expect(leftFinder, findsOneWidget);
+      expect(rightFinder, findsOneWidget);
+
+      // Arrastrar stick izquierdo hacia ARRIBA debe enviar eje 19 (-LY) positivo -> ly negativo.
+      await tester.drag(leftFinder, const Offset(0, -60));
+      await tester.pump();
+      expect(
+        batches.any((b) => b.any((p) => p[0] == 19 && p[1] > 0)),
+        isTrue,
+        reason: 'Stick izquierdo arriba debe emitir índice 19 > 0 (LY negativo)',
+      );
+
+      batches.clear();
+      // Arrastrar stick derecho hacia la DERECHA debe enviar eje 20 (+RX) positivo.
+      await tester.drag(rightFinder, const Offset(50, 0));
+      await tester.pump();
+      expect(
+        batches.any((b) => b.any((p) => p[0] == 20 && p[1] > 0)),
+        isTrue,
+        reason: 'Stick derecho derecha debe emitir índice 20 > 0 (RX positivo)',
+      );
+    });
+
+    test('Overlay y sheet de mods muestran logo Inutix (assets/logo.png + INUTIX)', () {
+      final screenDart =
+          File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
+      expect(
+        File('assets/logo.png').existsSync(),
+        isTrue,
+      );
+      expect(
+        RegExp(r"Image\.asset\(\s*'assets/logo\.png'").allMatches(screenDart).length,
+        greaterThanOrEqualTo(3), // Mods sheet + loading canvas + boot PS2 overlay
+      );
+      expect(screenDart, contains("'INUTIX'"));
+      expect(screenDart, contains('_showPs2BootOverlay'));
+      expect(screenDart, contains("'INICIANDO PS2…'"));
     });
   });
 }

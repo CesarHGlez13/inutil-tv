@@ -59,6 +59,7 @@ object InutixRetroNative {
     external fun nativeStop()
     external fun nativeSetInputMask(slot: Int, bitmask: Int)
     external fun nativeSetAnalog(slot: Int, lx: Int, ly: Int, rx: Int, ry: Int)
+    external fun nativeSetControllerPortDevice(port: Int, device: Int)
     external fun nativeSetPointer(x: Int, y: Int, pressed: Boolean)
     external fun nativeSetCrtFilter(enabled: Boolean)
     external fun nativeSetPaused(paused: Boolean)
@@ -578,6 +579,11 @@ class InutixRetroPlugin(
                     result.error("boot_failed", "No se pudo arrancar el núcleo nativo $consoleId", null)
                     return
                 }
+                if (lastConsoleId == "ps2" && InutixRetroNative.ensureLoaded()) {
+                    // DualShock 2 (RETRO_DEVICE_ANALOG = 5): stick izq. movimiento + der. cámara.
+                    InutixRetroNative.nativeSetControllerPortDevice(0, 5)
+                    InutixRetroNative.nativeSetControllerPortDevice(1, 5)
+                }
                 sessionActive = true
                 captureHardwareInput = true
                 rollbackLocalSlot = -1
@@ -758,6 +764,11 @@ class InutixRetroPlugin(
                 }
                 val lowBattery = batteryPct in 1..19
                 val recommended = if (lowBattery || isThermalThrottled) "performance" else baseRecommended
+                val ps2Recommended = if (lowBattery || isThermalThrottled || tier != "high") {
+                    "performance"
+                } else {
+                    "auto"
+                }
                 result.success(
                     mapOf(
                         "tier" to tier,
@@ -768,17 +779,26 @@ class InutixRetroPlugin(
                         "thermalStatus" to thermalStatus,
                         "isThermalThrottled" to isThermalThrottled,
                         "recommendedPerfMode" to recommended,
+                        "ps2RecommendedPerfMode" to ps2Recommended,
                     ),
                 )
             }
             "setAnalog" -> {
-                val slot = call.argument<Int>("slot") ?: 0
-                val lx = call.argument<Int>("lx") ?: 0
-                val ly = call.argument<Int>("ly") ?: 0
-                val rx = call.argument<Int>("rx") ?: 0
-                val ry = call.argument<Int>("ry") ?: 0
+                val slot = (call.argument<Int>("slot") ?: 0).coerceIn(0, 3)
+                val lx = (call.argument<Int>("lx") ?: 0).coerceIn(-32767, 32767)
+                val ly = (call.argument<Int>("ly") ?: 0).coerceIn(-32767, 32767)
+                val rx = (call.argument<Int>("rx") ?: 0).coerceIn(-32767, 32767)
+                val ry = (call.argument<Int>("ry") ?: 0).coerceIn(-32767, 32767)
                 if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetAnalog(slot, lx, ly, rx, ry)
+                }
+                result.success(true)
+            }
+            "setControllerPortDevice" -> {
+                val port = (call.argument<Int>("port") ?: 0).coerceIn(0, 3)
+                val device = call.argument<Int>("device") ?: 5 // RETRO_DEVICE_ANALOG
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetControllerPortDevice(port, device)
                 }
                 result.success(true)
             }

@@ -94,7 +94,7 @@ struct EngineState {
     std::atomic<bool> coreVarsDirty{false};
     std::mutex coreVarsMu;
     bool isPs2Core = false;
-    std::string ps2PerfTier = "auto";
+    std::string ps2PerfTier = "performance";
     bool ps2Widescreen = true;
     bool ps2HdTextures = false;
     bool ps2DrawDistance = false;
@@ -500,9 +500,17 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
                                         gEngine.aspectRatio);
         // Si el núcleo escaló por encima del FBO inicial (ej. 3x 1440x816), crecer para el siguiente frame
         if (width > gEngine.gl.hwWidth() || height > gEngine.gl.hwHeight()) {
-            const unsigned nw = std::clamp(width, 480u, 1920u);
-            const unsigned nh = std::clamp(height, 272u, 1088u);
-            gEngine.gl.ensureHwFramebuffer(nw, nh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+            const unsigned maxCapW = gEngine.isPs2Core
+                ? (gEngine.ps2PerfTier == "ultra_low" ? 480u : (gEngine.ps2PerfTier == "quality" ? 1280u : 640u))
+                : 1920u;
+            const unsigned maxCapH = gEngine.isPs2Core
+                ? (gEngine.ps2PerfTier == "ultra_low" ? 360u : (gEngine.ps2PerfTier == "quality" ? 960u : 480u))
+                : 1088u;
+            const unsigned nw = std::clamp(width, 320u, maxCapW);
+            const unsigned nh = std::clamp(height, 240u, maxCapH);
+            if (nw != gEngine.gl.hwWidth() || nh != gEngine.gl.hwHeight()) {
+                gEngine.gl.ensureHwFramebuffer(nw, nh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+            }
         }
         return;
     }
@@ -562,14 +570,22 @@ int16_t retroInputStateCb(unsigned port, unsigned device, unsigned index, unsign
             return 0;
         }
         if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
-            return (id == RETRO_DEVICE_ID_ANALOG_X)
-                ? gEngine.analogLX[port].load(std::memory_order_relaxed)
-                : gEngine.analogLY[port].load(std::memory_order_relaxed);
+            if (id == RETRO_DEVICE_ID_ANALOG_X) {
+                return gEngine.analogLX[port].load(std::memory_order_relaxed);
+            }
+            if (id == RETRO_DEVICE_ID_ANALOG_Y) {
+                return gEngine.analogLY[port].load(std::memory_order_relaxed);
+            }
+            return 0;
         }
         if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
-            return (id == RETRO_DEVICE_ID_ANALOG_X)
-                ? gEngine.analogRX[port].load(std::memory_order_relaxed)
-                : gEngine.analogRY[port].load(std::memory_order_relaxed);
+            if (id == RETRO_DEVICE_ID_ANALOG_X) {
+                return gEngine.analogRX[port].load(std::memory_order_relaxed);
+            }
+            if (id == RETRO_DEVICE_ID_ANALOG_Y) {
+                return gEngine.analogRY[port].load(std::memory_order_relaxed);
+            }
+            return 0;
         }
         return 0;
     }
@@ -631,10 +647,37 @@ void applyControllerPortsForPlayers(int playerCount) {
         gEngine.core.set_controller_port_device(1, playerCount >= 3 ? kSnesMultitap : RETRO_DEVICE_JOYPAD);
         gEngine.core.set_controller_port_device(2, RETRO_DEVICE_JOYPAD);
         gEngine.core.set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
+    } else if (gEngine.isPs2Core) {
+        // PS2 (DualShock 2): habilitar RETRO_DEVICE_ANALOG para sticks izq. (mov.) y der. (cámara).
+        for (unsigned p = 0; p < 4; ++p) {
+            gEngine.core.set_controller_port_device(p, RETRO_DEVICE_ANALOG);
+        }
     } else {
         for (unsigned p = 0; p < 4; ++p) {
             gEngine.core.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
         }
+    }
+}
+
+void computeHwFboSize(unsigned& fw, unsigned& fh) {
+    fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920u));
+    fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088u));
+    if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
+        fw = std::max<unsigned>(fw, 960u);
+        fh = std::max<unsigned>(fh, 544u);
+    } else if (gEngine.isPs2Core) {
+        // Acotar el FBO PS2 al tier activo para evitar sobre-dimensionarlo a 1920x1088 en software GS.
+        unsigned maxW = 640u;
+        unsigned maxH = 480u;
+        if (gEngine.ps2PerfTier == "ultra_low") {
+            maxW = 480u;
+            maxH = 360u;
+        } else if (gEngine.ps2PerfTier == "quality") {
+            maxW = 1280u;
+            maxH = 960u;
+        }
+        fw = std::clamp(gEngine.videoWidth > 0 ? gEngine.videoWidth : maxW, 320u, maxW);
+        fh = std::clamp(gEngine.videoHeight > 0 ? gEngine.videoHeight : maxH, 240u, maxH);
     }
 }
 
@@ -680,27 +723,27 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
         gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
         gEngine.coreVars["pcsx2_mipmapping"] = "disabled";
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
-        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "150";
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "200";
     } else if (perfTier == "performance") {
         gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
         gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "0" : "-1";
-        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "1";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "2";
         gEngine.coreVars["pcsx2_frame_handover"] = "previous";
         gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
-        gEngine.coreVars["pcsx2_hw_download_mode"] = "unsynchronized";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "disabled";
         gEngine.coreVars["pcsx2_blending_accuracy"] = "minimum";
         gEngine.coreVars["pcsx2_texture_filtering"] = "nearest";
         gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
         gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
-        gEngine.coreVars["pcsx2_mipmapping"] = "enabled";
+        gEngine.coreVars["pcsx2_mipmapping"] = "disabled";
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
-        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "150";
     } else if (perfTier == "quality") {
         gEngine.coreVars["pcsx2_upscale_multiplier"] = "2";
         gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "1" : "0";
         gEngine.coreVars["pcsx2_ee_cycle_skip"] = "0";
         gEngine.coreVars["pcsx2_frame_handover"] = "in_step";
-        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "disabled";
+        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
         gEngine.coreVars["pcsx2_hw_download_mode"] = "accurate";
         gEngine.coreVars["pcsx2_blending_accuracy"] = "medium";
         gEngine.coreVars["pcsx2_texture_filtering"] = "bilinear_forced";
@@ -710,17 +753,17 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "0"; // Automatic
         gEngine.coreVars["pcsx2_audio_buffer_ms"] = "75";
     } else {
-        // auto (balanced, gama media): 1x nativo (640x480), bilinear PS2.
+        // auto (balanced, gama alta sin Vulkan): 1x nativo (640x480), skip 1, bilinear PS2.
         gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
-        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "1" : "0";
-        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "0";
-        gEngine.coreVars["pcsx2_frame_handover"] = "in_step";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "0" : "-1";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "1";
+        gEngine.coreVars["pcsx2_frame_handover"] = "previous";
         gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
         gEngine.coreVars["pcsx2_hw_download_mode"] = "unsynchronized";
         gEngine.coreVars["pcsx2_blending_accuracy"] = "basic";
         gEngine.coreVars["pcsx2_texture_filtering"] = "bilinear_ps2";
-        gEngine.coreVars["pcsx2_trilinear_filtering"] = "auto";
-        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "2";
+        gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
         gEngine.coreVars["pcsx2_mipmapping"] = "enabled";
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
         gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
@@ -758,16 +801,8 @@ void emulationLoop() {
         return;
     }
     if (gEngine.hwRenderEnabled) {
-        unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920));
-        unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088));
-        if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
-            fw = std::max<unsigned>(fw, 960u);
-            fh = std::max<unsigned>(fh, 544u);
-        } else if (gEngine.isPs2Core) {
-            const bool want2x = gEngine.ps2PerfTier == "quality";
-            fw = std::max<unsigned>(fw, want2x ? 1280u : 640u);
-            fh = std::max<unsigned>(fh, want2x ? 960u : 480u);
-        }
+        unsigned fw = 0, fh = 0;
+        computeHwFboSize(fw, fh);
         gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
         if (gEngine.hwCallback.context_reset) {
             gEngine.hwCallback.context_reset();
@@ -831,12 +866,8 @@ void emulationLoop() {
                 gEngine.window = nextWin;
                 int rec = gEngine.gl.recoverSurface(gEngine.window);
                 if (rec == 2 && gEngine.hwRenderEnabled) {
-                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920));
-                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088));
-                    if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
-                        fw = std::max<unsigned>(fw, 960u);
-                        fh = std::max<unsigned>(fh, 544u);
-                    }
+                    unsigned fw = 0, fh = 0;
+                    computeHwFboSize(fw, fh);
                     gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
                     if (gEngine.hwCallback.context_reset) {
                         gEngine.hwCallback.context_reset();
@@ -859,12 +890,8 @@ void emulationLoop() {
             if (gEngine.gl.needsSurfaceRecovery() && gEngine.window != nullptr) {
                 int rec = gEngine.gl.recoverSurface(gEngine.window);
                 if (rec == 2 && gEngine.hwRenderEnabled) {
-                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920));
-                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088));
-                    if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
-                        fw = std::max<unsigned>(fw, 960u);
-                        fh = std::max<unsigned>(fh, 544u);
-                    }
+                    unsigned fw = 0, fh = 0;
+                    computeHwFboSize(fw, fh);
                     gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
                     if (gEngine.hwCallback.context_reset) {
                         gEngine.hwCallback.context_reset();
@@ -1372,8 +1399,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
                              gEngine.videoHeight > gEngine.videoWidth);
 
     if (api.set_controller_port_device) {
+        const unsigned portDev = gEngine.isPs2Core ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD;
         for (unsigned p = 0; p < 4; ++p) {
-            api.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+            api.set_controller_port_device(p, portDev);
         }
     }
 
@@ -1425,6 +1453,16 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetAnalog(
                                      std::memory_order_relaxed);
         gEngine.analogRY[slot].store(static_cast<int16_t>(std::clamp(ry, -32767, 32767)),
                                      std::memory_order_relaxed);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSetControllerPortDevice(
+    JNIEnv*, jobject, jint port, jint device) {
+    if (port >= 0 && port < 4 && gEngine.gameLoaded && gEngine.core.set_controller_port_device) {
+        gEngine.core.set_controller_port_device(
+            static_cast<unsigned>(port),
+            static_cast<unsigned>(device));
     }
 }
 

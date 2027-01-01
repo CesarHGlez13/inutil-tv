@@ -78,7 +78,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   Timer? _nativeMetricsTimer;
   Timer? _rollbackPumpTimer;
   ArcadeFpsGovernor? _fpsGovernor;
-  int _nativeMetricTick = 0;
   String _activePerfTier = 'auto';
   StreamSubscription<Uint8List>? _rbOutboundSub;
   StreamSubscription<Uint8List>? _rbPacketSub;
@@ -116,6 +115,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   final ValueNotifier<String?> _toastNotifier = ValueNotifier<String?>(null);
   final ValueNotifier<String?> _perfBadgeNotifier = ValueNotifier<String?>(null);
   Timer? _toastTimer;
+  Timer? _ps2BootOverlayTimer;
+  bool _showPs2BootOverlay = false;
   String? _bootError;
   bool _ps2BiosMissing = false;
   bool _pickingPs2Bios = false;
@@ -462,7 +463,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         _controlOpacity = loaded.opacity;
         _hapticsEnabled = loaded.hapticsEnabled;
         _perfMode = ArcadePerfMode.fromId(sp.getString(_kPerfModeKey));
-        if (widget.game.consoleId != 'n64') {
+        if (widget.game.consoleId != 'n64' && widget.game.consoleId != 'ps2') {
           _useAnalogStick = sp.getBool(_kAnalogKey) ?? false;
         }
       });
@@ -489,7 +490,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       await sp.setDouble(_kOpacityKey, _ctrlCfg.opacity);
       await sp.setBool(_kHapticsKey, _ctrlCfg.hapticsEnabled);
       await sp.setString(_kPerfModeKey, _perfMode.id);
-      if (widget.game.consoleId != 'n64') {
+      if (widget.game.consoleId != 'n64' && widget.game.consoleId != 'ps2') {
         await sp.setBool(_kAnalogKey, _useAnalogStick);
       }
       _syncNativeGamepadConfig();
@@ -668,12 +669,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           final tierInfo = await _nativeRetro.getDeviceTier();
           if (tierInfo.shouldForcePerformance ||
               _perfMode == ArcadePerfMode.auto) {
-            effectivePerfMode = tierInfo.recommendedPerfMode;
+            effectivePerfMode = tierInfo.recommendedPerfModeForConsole('ps2');
           }
           _activePerfTier = effectivePerfMode;
           _fpsGovernor = ArcadeFpsGovernor(
             initialTier: effectivePerfMode,
             forcePerformance: tierInfo.shouldForcePerformance,
+            lowSamplesRequired: 1,
+            lowFpsThreshold: 32,
           );
           final mods = ArcadePs2ModsService.instance;
           await mods.ensureLoaded();
@@ -733,6 +736,15 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 perfMode: _perfMode.id,
               );
         if (session != null && mounted) {
+          if (_isPs2) {
+            // DualShock 2 (5 = RETRO_DEVICE_ANALOG): habilita movimiento + cámara.
+            unawaited(_nativeRetro.setControllerPortDevice(0, 5));
+            _ps2BootOverlayTimer?.cancel();
+            _showPs2BootOverlay = true;
+            _ps2BootOverlayTimer = Timer(const Duration(seconds: 6), () {
+              if (mounted) setState(() => _showPs2BootOverlay = false);
+            });
+          }
           setState(() {
             _nativeSession = session;
             _controller = null;
@@ -876,16 +888,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
 
   void _startNativeMetricsLoop() {
     _nativeMetricsTimer?.cancel();
-    _nativeMetricTick = 0;
     _nativeMetricsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (!mounted || !_isNativeActive || _lifecyclePaused) return;
-      _nativeMetricTick++;
       final m = await _nativeRetro.getMetrics();
       if (!mounted || _lifecyclePaused) return;
       if (m.surfaceLost) {
         unawaited(_recoverNativeSurface());
       }
-      if (_isPs2 && !_paused && _nativeMetricTick % 2 == 0) {
+      if (_isPs2 && !_paused) {
         final nextTier = _fpsGovernor?.recordSample(m.fps);
         if (nextTier != null && nextTier != _activePerfTier) {
           _activePerfTier = nextTier;
@@ -1526,16 +1536,79 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.extension_rounded, color: Color(0xFF3B82F6)),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Mods GTA San Andreas (PS2)',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
+                        Container(
+                          width: 34,
+                          height: 34,
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: const Color(0xFF3B82F6)
+                                  .withValues(alpha: 0.45),
                             ),
+                          ),
+                          child: Image.asset(
+                            'assets/logo.png',
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text(
+                                    'INUTIX',
+                                    style: TextStyle(
+                                      color: Color(0xFF60A5FA),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 1.8,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF3B82F6)
+                                          .withValues(alpha: 0.2),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '${mods.mods.where((m) => mods.isEnabled(m.id)).length}/${mods.mods.length} activos',
+                                      style: const TextStyle(
+                                        color: Color(0xFF93C5FD),
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const Text(
+                                'Mods GTA San Andreas (PS2)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Restablecer mods',
+                          onPressed: () => unawaited(mods.resetDefaults()),
+                          icon: const Icon(
+                            Icons.restart_alt_rounded,
+                            color: Colors.white70,
+                            size: 20,
                           ),
                         ),
                         IconButton(
@@ -1547,7 +1620,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                     const SizedBox(height: 6),
                     ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxHeight: MediaQuery.of(context).size.height * 0.45,
+                        maxHeight: MediaQuery.of(context).size.height * 0.50,
                       ),
                       child: ListView(
                         shrinkWrap: true,
@@ -1557,13 +1630,41 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                               dense: true,
                               contentPadding: EdgeInsets.zero,
                               activeTrackColor: const Color(0xFF3B82F6),
-                              title: Text(
-                                mod.title,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13.5,
-                                ),
+                              title: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      mod.title,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                  ),
+                                  if (mod.coreOptions.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF10B981)
+                                            .withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: const Text(
+                                        'PCSX2',
+                                        style: TextStyle(
+                                          color: Color(0xFF6EE7B7),
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                               subtitle: Text(
                                 mod.description,
@@ -2656,6 +2757,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _toastTimer?.cancel();
+    _ps2BootOverlayTimer?.cancel();
     _nativeMetricsTimer?.cancel();
     _stopRollbackTimers();
     _toastNotifier.dispose();
@@ -2944,14 +3046,63 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     if (_controller != null) {
       return RepaintBoundary(child: WebViewWidget(controller: _controller!));
     }
-    return Center(
+    return Container(
+      color: AppColors.carbonScaffold,
+      alignment: Alignment.center,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CircularProgressIndicator(color: accent, strokeWidth: 2.6),
-          const SizedBox(height: 14),
+          Container(
+            width: _isPs2 ? 96 : 76,
+            height: _isPs2 ? 96 : 76,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.45),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.25),
+                  blurRadius: 24,
+                  spreadRadius: 2,
+                ),
+              ],
+            ),
+            child: Image.asset('assets/logo.png', fit: BoxFit.contain),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'INUTIX',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: _isPs2 ? 28 : 22,
+              fontWeight: FontWeight.w900,
+              letterSpacing: _isPs2 ? 6.5 : 5.0,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'ARCADE · ${console.fullName.toUpperCase()}',
+            style: TextStyle(
+              color: accent,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 2.0,
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(color: accent, strokeWidth: 2.4),
+          ),
+          const SizedBox(height: 12),
           Text(
             widget.game.title,
+            textAlign: TextAlign.center,
             style: const TextStyle(
               color: Colors.white,
               fontSize: 16,
@@ -3003,6 +3154,75 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                   bottom: portraitDeck ? deckHeight : 0,
                   child: _buildGameCanvas(accent, console),
                 ),
+
+                // ── Overlay de marca INUTIX durante carga inicial PS2 (BIOS / loading screens) ──
+                if (_isPs2 &&
+                    _nativeSession != null &&
+                    _showPs2BootOverlay &&
+                    _bootError == null)
+                  Positioned(
+                    top: portraitDeck ? safeTop + 12 : 12,
+                    right: 14,
+                    child: IgnorePointer(
+                      child: SafeArea(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.55),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: accent.withValues(alpha: 0.25),
+                                blurRadius: 16,
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Image.asset(
+                                'assets/logo.png',
+                                width: 26,
+                                height: 26,
+                                fit: BoxFit.contain,
+                              ),
+                              const SizedBox(width: 8),
+                              const Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'INUTIX',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 3.0,
+                                    ),
+                                  ),
+                                  Text(
+                                    'INICIANDO PS2…',
+                                    style: TextStyle(
+                                      color: Color(0xFF93C5FD),
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.0,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
 
                 // ── Modo Portátil Vertical (consola abajo sin tapar el juego) ──
                 if (portraitDeck)

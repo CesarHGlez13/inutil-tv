@@ -499,7 +499,10 @@ class ArcadeTouchGamepad extends StatefulWidget {
   /// Nombre humano legible para la barra flotante del Editor Visual.
   static String displayNameForElement(String id, {String consoleId = ''}) {
     if (id == 'dpad') return 'Cruceta (D-Pad)';
-    if (id == 'stick') return 'Stick Analógico';
+    if (id == 'stick') {
+      return consoleId == 'ps2' ? 'Stick Izquierdo (Mov.)' : 'Stick Analógico';
+    }
+    if (id == 'stick_r') return 'Stick Derecho (Cámara)';
     if (id == 'SELECT') {
       if (consoleId == 'arcade') return 'Ficha';
       if (consoleId == 'md') return 'Mode';
@@ -1045,7 +1048,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
 
     final items = <_PlacedControl>[];
 
-    // ── 1. D-Pad y/o Stick Analógico ──────────────────────────────────────
+    // ── 1. D-Pad y/o Stick Analógico (+ Stick Derecho cámara en PS2) ─────
+    final bool isPs2 = widget.consoleId == 'ps2';
     final bool dualPad = cfg.showBothDpadAndStick;
     final rawPad = (land
             ? math.min(W * 0.28, H * 0.50)
@@ -1097,7 +1101,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
         hidden: cfg.isElementHidden('stick'),
       ));
     } else {
-      final padId = widget.useAnalogStick ? 'stick' : 'dpad';
+      final useLeftStick = widget.useAnalogStick || isPs2;
+      final padId = useLeftStick ? 'stick' : 'dpad';
       final maxPad = math.max(78.0, math.min(W * 0.48, H * 0.74));
       final padSize = (rawPad * cfg.scaleForElement(padId))
           .clamp(78.0, maxPad)
@@ -1109,12 +1114,35 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       final defY = land ? (H - margin - padSize / 2 - 6) : H * 0.50;
       items.add(_PlacedControl(
         id: padId,
-        label: widget.useAnalogStick ? 'Stick' : 'D-Pad',
-        kind: widget.useAnalogStick ? _ControlKind.stick : _ControlKind.dpad,
+        label: useLeftStick ? 'Stick' : 'D-Pad',
+        kind: useLeftStick ? _ControlKind.stick : _ControlKind.dpad,
         center: resolveCenter(padId, Offset(defX, defY), pSz),
         size: pSz,
         tint: widget.accent,
         hidden: cfg.isElementHidden(padId),
+      ));
+    }
+
+    // En PS2 (GTA San Andreas, etc.) mostrar siempre el stick derecho para cámara.
+    if (isPs2) {
+      final rStickSize = (rawPad * 0.68 * cfg.scaleForElement('stick_r'))
+          .clamp(72.0, math.max(72.0, math.min(W * 0.26, 112.0)))
+          .toDouble();
+      final rSz = Size(rStickSize, rStickSize);
+      final defRX = land
+          ? (leftHanded ? W * 0.34 : W * 0.66)
+          : (leftHanded ? W * 0.28 : W * 0.72);
+      final defRY = land
+          ? (H - margin - 42 - rStickSize / 2)
+          : (H - 42 - rStickSize / 2);
+      items.add(_PlacedControl(
+        id: 'stick_r',
+        label: 'Cámara',
+        kind: _ControlKind.stick,
+        center: resolveCenter('stick_r', Offset(defRX, defRY), rSz),
+        size: rSz,
+        tint: const Color(0xFF38BDF8),
+        hidden: cfg.isElementHidden('stick_r'),
       ));
     }
 
@@ -1428,10 +1456,13 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           onBatch: widget.onInputBatch,
         );
       case _ControlKind.stick:
+        final isRight = item.id == 'stick_r';
         return _DirectionalPadPro(
           size: item.size.width,
           consoleId: widget.consoleId,
           useAnalog: true,
+          isRightStick: isRight,
+          badgeLabel: isRight ? 'R' : (widget.consoleId == 'ps2' ? 'L' : null),
           accent: item.tint,
           hapticsEnabled: _cfg.hapticsEnabled,
           deadzone: _cfg.deadzone,
@@ -2069,6 +2100,8 @@ class _DirectionalPadPro extends StatefulWidget {
   final double size;
   final String consoleId;
   final bool useAnalog;
+  final bool isRightStick;
+  final String? badgeLabel;
   final Color accent;
   final bool hapticsEnabled;
   final double deadzone;
@@ -2082,6 +2115,8 @@ class _DirectionalPadPro extends StatefulWidget {
     required this.accent,
     required this.hapticsEnabled,
     required this.onBatch,
+    this.isRightStick = false,
+    this.badgeLabel,
     this.deadzone = 0.16,
     this.interactive = true,
   });
@@ -2115,11 +2150,13 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
 
     final dz = widget.deadzone.clamp(0.08, 0.35);
 
-    if ((widget.consoleId == 'n64' ||
-            widget.consoleId == 'psp' ||
-            widget.consoleId == 'ps1') &&
-        widget.useAnalog) {
-      final dead = dist < (dz * 0.75);
+    final isAnalogConsole = widget.consoleId == 'n64' ||
+        widget.consoleId == 'psp' ||
+        widget.consoleId == 'ps1' ||
+        widget.consoleId == 'ps2';
+    if ((isAnalogConsole || widget.isRightStick) && widget.useAnalog) {
+      // Zona muerta suave para no comerse movimientos finos de caminata o cámara.
+      final dead = dist < (dz * 0.55);
       final axR =
           (!dead && nx > 0) ? (nx * 32767).round().clamp(0, 32767) : 0;
       final axL =
@@ -2129,22 +2166,23 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
       final axU =
           (!dead && ny < 0) ? (-ny * 32767).round().clamp(0, 32767) : 0;
 
+      final baseIdx = widget.isRightStick ? 20 : 16;
       final batch = <List<int>>[];
-      if ((axR - _lastAxR).abs() > 700 || (axR == 0 && _lastAxR != 0)) {
+      if ((axR - _lastAxR).abs() > 256 || (axR == 0 && _lastAxR != 0)) {
         _lastAxR = axR;
-        batch.add([16, axR]);
+        batch.add([baseIdx, axR]);
       }
-      if ((axL - _lastAxL).abs() > 700 || (axL == 0 && _lastAxL != 0)) {
+      if ((axL - _lastAxL).abs() > 256 || (axL == 0 && _lastAxL != 0)) {
         _lastAxL = axL;
-        batch.add([17, axL]);
+        batch.add([baseIdx + 1, axL]);
       }
-      if ((axD - _lastAxD).abs() > 700 || (axD == 0 && _lastAxD != 0)) {
+      if ((axD - _lastAxD).abs() > 256 || (axD == 0 && _lastAxD != 0)) {
         _lastAxD = axD;
-        batch.add([18, axD]);
+        batch.add([baseIdx + 2, axD]);
       }
-      if ((axU - _lastAxU).abs() > 700 || (axU == 0 && _lastAxU != 0)) {
+      if ((axU - _lastAxU).abs() > 256 || (axU == 0 && _lastAxU != 0)) {
         _lastAxU = axU;
-        batch.add([19, axU]);
+        batch.add([baseIdx + 3, axU]);
       }
       if (batch.isNotEmpty) widget.onBatch(batch);
       return;
@@ -2205,21 +2243,22 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
       _right = false;
       batch.add([7, 0]);
     }
+    final baseIdx = widget.isRightStick ? 20 : 16;
     if (_lastAxR != 0) {
       _lastAxR = 0;
-      batch.add([16, 0]);
+      batch.add([baseIdx, 0]);
     }
     if (_lastAxL != 0) {
       _lastAxL = 0;
-      batch.add([17, 0]);
+      batch.add([baseIdx + 1, 0]);
     }
     if (_lastAxD != 0) {
       _lastAxD = 0;
-      batch.add([18, 0]);
+      batch.add([baseIdx + 2, 0]);
     }
     if (_lastAxU != 0) {
       _lastAxU = 0;
-      batch.add([19, 0]);
+      batch.add([baseIdx + 3, 0]);
     }
     if (batch.isNotEmpty) widget.onBatch(batch);
   }
@@ -2350,6 +2389,21 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
                     width: 1,
                   ),
                 ),
+                child: widget.badgeLabel == null
+                    ? null
+                    : Center(
+                        child: Text(
+                          widget.badgeLabel!,
+                          style: TextStyle(
+                            color: active
+                                ? Colors.black
+                                : Colors.white.withValues(alpha: 0.78),
+                            fontSize: (knobSize * 0.28).clamp(10.0, 16.0),
+                            fontWeight: FontWeight.w900,
+                            height: 1.0,
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),

@@ -95,20 +95,51 @@ class ArcadePs2ModsService extends ChangeNotifier {
       'https://archive.org/download/gta_sa_mods_pack/gta_sa_mods.zip';
   static const String manifestAssetPath = 'assets/mods/gta_sa/manifest.json';
 
+  /// Claves `pcsx2_*` verificadas directamente contra `libretro_pcsx2.so` (PCEE2 arm64-v8a).
+  static const Set<String> validCoreOptionKeys = {
+    'pcsx2_renderer',
+    'pcsx2_cpu_recompiler',
+    'pcsx2_rec_ee',
+    'pcsx2_rec_iop',
+    'pcsx2_rec_vu0',
+    'pcsx2_rec_vu1',
+    'pcsx2_mtvu',
+    'pcsx2_instant_vu1',
+    'pcsx2_frame_limiter',
+    'pcsx2_widescreen_patches',
+    'pcsx2_aspect_ratio',
+    'pcsx2_texture_replacements',
+    'pcsx2_upscale_multiplier',
+    'pcsx2_ee_cycle_rate',
+    'pcsx2_ee_cycle_skip',
+    'pcsx2_frame_handover',
+    'pcsx2_skip_duplicate_frames',
+    'pcsx2_hw_download_mode',
+    'pcsx2_blending_accuracy',
+    'pcsx2_texture_filtering',
+    'pcsx2_trilinear_filtering',
+    'pcsx2_anisotropic_filtering',
+    'pcsx2_mipmapping',
+    'pcsx2_deinterlace_mode',
+    'pcsx2_audio_buffer_ms',
+  };
+
   static const List<ArcadePs2ModItem> defaultMods = [
     ArcadePs2ModItem(
       id: 'hd_textures',
       title: 'Texturas HD',
       description:
-          'Reemplaza texturas en textures/ y pcsx2/textures/$gameSerial/replacements/.',
+          'Reemplaza texturas en textures/ y pcsx2/textures/$gameSerial/replacements/ con filtrado mejorado.',
       defaultEnabled: false,
       relativePaths: [
         'textures',
         'pcsx2/textures/$gameSerial/replacements',
       ],
+      iniSettings: {'hd_textures': '1'},
       coreOptions: {
         'pcsx2_texture_filtering': 'bilinear_ps2',
         'pcsx2_texture_replacements': 'auto',
+        'pcsx2_anisotropic_filtering': '4',
       },
     ),
     ArcadePs2ModItem(
@@ -118,6 +149,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
           'Activa parche panorámico 16:9 y relación de aspecto nativa en pantalla ancha.',
       defaultEnabled: true,
       relativePaths: ['patches/gta_sa_widescreen.pnach'],
+      iniSettings: {'widescreen': '1'},
       coreOptions: {
         'pcsx2_widescreen_patches': 'enabled',
         'pcsx2_aspect_ratio': '16:9',
@@ -126,39 +158,131 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ArcadePs2ModItem(
       id: 'realistic_handling',
       title: 'Handling realista',
-      description: 'Copia handling.cfg personalizado a data/ si está presente.',
+      description:
+          'Física de conducción y agarre mejorados copiando data/handling.cfg si está presente.',
       defaultEnabled: false,
       relativePaths: ['data/handling.cfg'],
+      iniSettings: {'realistic_handling': '1', 'grip_multiplier': '1.2'},
     ),
     ArcadePs2ModItem(
       id: 'ped_density',
-      title: 'Densidad peatonal',
-      description: 'Ajusta densidad peatonal y tráfico (1.5×) en gta_sa_mods.ini.',
+      title: 'Densidad peatonal y tráfico',
+      description:
+          'Incrementa peatones y vehículos en las calles (1.5× / 1.35×) vía popcycle.dat e INI.',
       defaultEnabled: false,
       relativePaths: ['data/popcycle.dat'],
       iniSettings: {'ped_density': '1.5', 'traffic_density': '1.35'},
     ),
     ArcadePs2ModItem(
       id: 'draw_distance',
-      title: 'Distancia de dibujo',
-      description: 'Incrementa LOD y distancia de dibujado en user.ini / gta_sa.ini.',
+      title: 'Distancia de dibujo mejorada',
+      description: 'Aumenta LOD y distancia de dibujado en user.ini / gta_sa.ini.',
       defaultEnabled: false,
       relativePaths: ['user.ini', 'gta_sa.ini'],
       iniSettings: {'draw_distance': '1.75', 'lod_scale': '2.0'},
+      coreOptions: {'pcsx2_ee_cycle_rate': '0'},
     ),
     ArcadePs2ModItem(
       id: 'no_loading_screens',
       title: 'Sin pantallas de carga',
-      description: 'Guarda bandera sin pantallas de carga en gta_sa_mods.ini.',
+      description:
+          'Reduce esperas al omitir fotogramas duplicados y activar bandera fast_boot.',
       defaultEnabled: true,
-      iniSettings: {'no_loading_screens': '1'},
+      iniSettings: {'no_loading_screens': '1', 'fast_boot': '1'},
+      coreOptions: {'pcsx2_skip_duplicate_frames': 'enabled'},
     ),
     ArcadePs2ModItem(
       id: 'spanish_audio_text',
-      title: 'Música / idioma ES',
-      description: 'Prioriza idioma Español en la configuración de mods.',
+      title: 'Idioma / subtítulos Español',
+      description:
+          'Prioriza textos, menús y subtítulos en español (spanish.gxt / INI).',
       defaultEnabled: true,
-      iniSettings: {'language': 'es'},
+      relativePaths: ['text/spanish.gxt'],
+      iniSettings: {'language': 'es', 'subtitles': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'high_fps_patch',
+      title: 'Parche 60 FPS / Fluidez',
+      description:
+          'Aplica ajustes de salto de ciclos EE y sincronía previa para mayor fluidez sin Vulkan.',
+      defaultEnabled: false,
+      relativePaths: ['patches/gta_sa_60fps.pnach'],
+      iniSettings: {'target_fps': '60', 'frame_limiter': 'off'},
+      coreOptions: {
+        'pcsx2_frame_limiter': 'frontend',
+        'pcsx2_ee_cycle_skip': '1',
+        'pcsx2_frame_handover': 'previous',
+        'pcsx2_skip_duplicate_frames': 'enabled',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'cleo_asi_loader',
+      title: 'Scripts CLEO / ASI',
+      description:
+          'Prepara carpetas cleo/ y scripts/cleo.ini para loaders y scripts externos.',
+      defaultEnabled: false,
+      relativePaths: ['cleo', 'scripts/cleo.ini'],
+      iniSettings: {'cleo_enabled': '1', 'asi_loader': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'reshade_color',
+      title: 'Color Reshade PS2 Vibrante',
+      description:
+          'Realza contraste y saturación estilo PS2 clásico con mipmapping y filtrado trilineal.',
+      defaultEnabled: false,
+      relativePaths: ['presets/reshade_sa.ini'],
+      iniSettings: {
+        'color_grading': 'vibrant',
+        'contrast': '1.12',
+        'saturation': '1.18',
+      },
+      coreOptions: {
+        'pcsx2_blending_accuracy': 'basic',
+        'pcsx2_trilinear_filtering': 'ps2',
+        'pcsx2_mipmapping': 'enabled',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'weather_overhaul',
+      title: 'Clima y atmósfera SkyGFX',
+      description:
+          'Carga data/timecyc.dat personalizado con iluminación y niebla mejoradas.',
+      defaultEnabled: false,
+      relativePaths: ['data/timecyc.dat'],
+      iniSettings: {'weather_overhaul': '1', 'ps2_sun_glare': '1'},
+      coreOptions: {
+        'pcsx2_blending_accuracy': 'medium',
+        'pcsx2_deinterlace_mode': '0',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'traffic_chaos',
+      title: 'Tráfico y variedad vehicular',
+      description:
+          'Amplía variedad de vehículos y comportamiento vial vía cargrp.dat y vehicles.ide.',
+      defaultEnabled: false,
+      relativePaths: ['data/cargrp.dat', 'data/vehicles.ide'],
+      iniSettings: {'traffic_ai': 'improved', 'vehicle_spawn_variety': '1.6'},
+    ),
+    ArcadePs2ModItem(
+      id: 'cutscene_skip',
+      title: 'Saltar cinemáticas rápido',
+      description:
+          'Parche .pnach opcional y VU1 instantáneo para acelerar intros y cinemáticas.',
+      defaultEnabled: false,
+      relativePaths: ['patches/gta_sa_skip_cutscene.pnach'],
+      iniSettings: {'cutscene_skip': '1'},
+      coreOptions: {'pcsx2_instant_vu1': 'enabled'},
+    ),
+    ArcadePs2ModItem(
+      id: 'low_latency_audio',
+      title: 'Audio baja latencia / Radio',
+      description:
+          'Reduce buffer de audio PCSX2 a 75 ms y aplica ecualizador de graves en gta_sa_mods.ini.',
+      defaultEnabled: false,
+      relativePaths: ['audio/streams'],
+      iniSettings: {'audio_mode': 'low_latency', 'radio_eq': 'bass_boost'},
+      coreOptions: {'pcsx2_audio_buffer_ms': '75'},
     ),
   ];
 
@@ -279,7 +403,11 @@ class ArcadePs2ModsService extends ChangeNotifier {
     for (final mod in _mods) {
       final active = flags[mod.id] ?? false;
       if (active) {
-        opts.addAll(mod.coreOptions);
+        for (final entry in mod.coreOptions.entries) {
+          if (validCoreOptionKeys.contains(entry.key)) {
+            opts[entry.key] = entry.value;
+          }
+        }
       } else if (mod.id == 'widescreen_16x9') {
         opts['pcsx2_widescreen_patches'] = 'disabled';
         opts['pcsx2_aspect_ratio'] = '4:3';
