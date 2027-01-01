@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tubotv/services/arcade_boxart_index.dart';
@@ -25,6 +28,27 @@ Uint8List _buildStoredZip(String entryName, List<int> content) {
   out.add(nameBytes);
   out.add(content);
   return out.takeBytes();
+}
+
+class _FakeAssetBundle extends CachingAssetBundle {
+  final Map<String, Uint8List> assets;
+  final bool shouldThrow;
+  int loadCalls = 0;
+
+  _FakeAssetBundle(this.assets, {this.shouldThrow = false});
+
+  @override
+  Future<ByteData> load(String key) async {
+    loadCalls++;
+    if (shouldThrow) {
+      throw FlutterError('Asset load failed: $key');
+    }
+    final bytes = assets[key];
+    if (bytes == null) {
+      throw FlutterError('Missing asset: $key');
+    }
+    return ByteData.view(bytes.buffer, bytes.offsetInBytes, bytes.length);
+  }
 }
 
 void main() {
@@ -420,6 +444,100 @@ void main() {
       final startIdx = bootSlice.indexOf('_nativeRetro.startSession(');
       expect(modsIdx, greaterThan(0));
       expect(startIdx, greaterThan(modsIdx));
+    });
+
+    test('BIOS PS2 incluida en pubspec.yaml y ensureBundledPs2BiosIfNeeded', () async {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(pubspec, contains('assets/bios/scph30001r.bin'));
+
+      final biosAsset = File('assets/bios/scph30001r.bin');
+      expect(biosAsset.existsSync(), isTrue);
+      final biosBytes = await biosAsset.readAsBytes();
+      expect(biosBytes.length, 4194304);
+      expect(biosBytes.sublist(0, 4), [0x00, 0x78, 0x1a, 0x40]);
+      expect(
+        md5.convert(biosBytes).toString(),
+        'b107b5710042abe887c0f6175f6e94bb',
+      );
+
+      final gta = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.id == 'ps2_gta_sa');
+      final tmp = await Directory.systemTemp.createTemp('inutix_ps2_bundled_');
+      try {
+        final sysDir = Directory('${tmp.path}/sys');
+        await sysDir.create(recursive: true);
+
+        // Si el asset falla, devuelve false para habilitar fallback manual.
+        final failingBundle = _FakeAssetBundle({}, shouldThrow: true);
+        expect(
+          await ArcadeCatalogService.instance.ensureBundledPs2BiosIfNeeded(
+            gta,
+            systemDir: sysDir,
+            bundle: failingBundle,
+          ),
+          isFalse,
+        );
+        expect(failingBundle.loadCalls, 1);
+
+        // Si existe una scph30001r.bin inválida (<=1 KB), la reemplaza.
+        final targetBios =
+            File('${sysDir.path}/pcsx2/bios/scph30001r.bin');
+        await targetBios.parent.create(recursive: true);
+        await targetBios.writeAsBytes(List<int>.filled(512, 0x00));
+        final fakePayload = Uint8List.fromList(List<int>.filled(2048, 0x3C));
+        final okBundle = _FakeAssetBundle({
+          ArcadeCatalogService.bundledPs2BiosAsset: fakePayload,
+        });
+        expect(
+          await ArcadeCatalogService.instance.ensureBundledPs2BiosIfNeeded(
+            gta,
+            systemDir: sysDir,
+            bundle: okBundle,
+          ),
+          isTrue,
+        );
+        expect(okBundle.loadCalls, 1);
+        expect(targetBios.existsSync(), isTrue);
+        expect(targetBios.lengthSync(), 2048);
+        expect(await targetBios.readAsBytes(), fakePayload);
+
+        // No sobrescribe una BIOS válida instalada previamente por el usuario.
+        final userSysDir = Directory('${tmp.path}/sys_user');
+        final userBios = File('${userSysDir.path}/pcsx2/bios/SCPH-70012.bin');
+        await userBios.parent.create(recursive: true);
+        final userPayload = List<int>.filled(4096, 0x7E);
+        await userBios.writeAsBytes(userPayload);
+        final untouchedBundle = _FakeAssetBundle({
+          ArcadeCatalogService.bundledPs2BiosAsset: fakePayload,
+        });
+        expect(
+          await ArcadeCatalogService.instance.ensureBundledPs2BiosIfNeeded(
+            gta,
+            systemDir: userSysDir,
+            bundle: untouchedBundle,
+          ),
+          isTrue,
+        );
+        expect(untouchedBundle.loadCalls, 0);
+        expect(await userBios.readAsBytes(), userPayload);
+        expect(
+          File('${userSysDir.path}/pcsx2/bios/scph30001r.bin').existsSync(),
+          isFalse,
+        );
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+
+      final screenDart =
+          File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
+      final bootIdx = screenDart.indexOf('Future<void> _bootEmulator()');
+      final bootSlice = screenDart.substring(bootIdx, bootIdx + 3500);
+      final bundledIdx = bootSlice.indexOf('ensureBundledPs2BiosIfNeeded(');
+      final pickerIdx = bootSlice.indexOf('_promptPs2BiosPicker()');
+      final startIdx = bootSlice.indexOf('_nativeRetro.startSession(');
+      expect(bundledIdx, greaterThan(0));
+      expect(pickerIdx, greaterThan(bundledIdx));
+      expect(startIdx, greaterThan(pickerIdx));
     });
   });
 }

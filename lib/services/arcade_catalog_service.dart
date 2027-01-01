@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -1673,6 +1674,75 @@ class ArcadeCatalogService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  static const String bundledPs2BiosAsset = 'assets/bios/scph30001r.bin';
+  static const String bundledPs2BiosFileName = 'scph30001r.bin';
+
+  bool _isValidPs2BiosEntity(FileSystemEntity entity) {
+    if (entity is! File) return false;
+    final lower = p.basename(entity.path).toLowerCase();
+    return lower.startsWith('scph') &&
+        lower.endsWith('.bin') &&
+        entity.lengthSync() > 1024;
+  }
+
+  /// Extrae la BIOS PS2 incluida (`assets/bios/scph30001r.bin`) hacia
+  /// `<systemDir>/pcsx2/bios/scph30001r.bin` únicamente si no existe ninguna
+  /// BIOS `scph*.bin` válida (>1 KB) en ese directorio. Nunca sobrescribe una
+  /// BIOS válida instalada previamente por el usuario.
+  Future<bool> ensureBundledPs2BiosIfNeeded(
+    ArcadeGame game, {
+    Directory? systemDir,
+    AssetBundle? bundle,
+    String assetPath = bundledPs2BiosAsset,
+    String fileName = bundledPs2BiosFileName,
+  }) async {
+    if (game.consoleId != 'ps2') return true;
+    final lowerName = fileName.toLowerCase();
+    if (!lowerName.startsWith('scph') || !lowerName.endsWith('.bin')) {
+      return false;
+    }
+    final targetSystemDir = systemDir ??
+        Directory(
+          p.join((await getApplicationSupportDirectory()).path, 'retro_system'),
+        );
+    final biosDir = Directory(p.join(targetSystemDir.path, 'pcsx2', 'bios'));
+    if (!await biosDir.exists()) {
+      await biosDir.create(recursive: true);
+    }
+    for (final entity in biosDir.listSync()) {
+      if (_isValidPs2BiosEntity(entity)) {
+        return true;
+      }
+    }
+    final targetFile = File(p.join(biosDir.path, fileName));
+    final tmpFile = File('${targetFile.path}.tmp');
+    try {
+      final data = await (bundle ?? rootBundle).load(assetPath);
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      if (bytes.length <= 1024) {
+        debugPrint(
+          '[ArcadePS2] BIOS incluida inválida (${bytes.length} B): $assetPath',
+        );
+        return false;
+      }
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      await tmpFile.rename(targetFile.path);
+      return _isValidPs2BiosEntity(targetFile);
+    } catch (e) {
+      debugPrint('[ArcadePS2] Error extrayendo BIOS incluida ($assetPath): $e');
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+      return false;
+    }
+  }
+
   /// Verifica y prepara BIOS PS2 (`scph*.bin`) y `GameIndex.yaml` siguiendo el
   /// patrón de [ensureArcadeBiosIfNeeded]. Si se indica [filePath], valida que
   /// sea una `scph*.bin` (>1 KB) y la copia a `<systemDir>/pcsx2/bios/`. No
@@ -1703,19 +1773,11 @@ class ArcadeCatalogService extends ChangeNotifier {
       if (!await resDir.exists()) await resDir.create(recursive: true);
     }
 
-    bool isValidBios(FileSystemEntity entity) {
-      if (entity is! File) return false;
-      final lower = p.basename(entity.path).toLowerCase();
-      return lower.startsWith('scph') &&
-          lower.endsWith('.bin') &&
-          entity.lengthSync() > 1024;
-    }
-
     var foundBios = false;
     final trimmedPath = filePath?.trim() ?? '';
     if (trimmedPath.isNotEmpty) {
       final picked = File(trimmedPath);
-      if (!picked.existsSync() || !isValidBios(picked)) {
+      if (!picked.existsSync() || !_isValidPs2BiosEntity(picked)) {
         return false;
       }
       foundBios = true;
@@ -1732,7 +1794,7 @@ class ArcadeCatalogService extends ChangeNotifier {
 
     if (!foundBios && biosDir != null && await biosDir.exists()) {
       for (final entity in biosDir.listSync()) {
-        if (isValidBios(entity)) {
+        if (_isValidPs2BiosEntity(entity)) {
           foundBios = true;
           break;
         }
@@ -1744,7 +1806,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
         final lower = name.toLowerCase();
-        if (isValidBios(entity)) {
+        if (_isValidPs2BiosEntity(entity)) {
           foundBios = true;
           if (biosDir != null) {
             final dst = File(p.join(biosDir.path, name));

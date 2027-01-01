@@ -679,12 +679,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           await mods.ensureLoaded();
           final supportDir = await getApplicationSupportDirectory();
           final systemDir = Directory('${supportDir.path}/retro_system');
-          final hasPs2Bios =
+          var hasPs2Bios =
               await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
             widget.game,
             romDir: widget.romFile.parent,
             systemDir: systemDir,
           );
+          if (!hasPs2Bios) {
+            hasPs2Bios = await ArcadeCatalogService.instance
+                .ensureBundledPs2BiosIfNeeded(
+              widget.game,
+              systemDir: systemDir,
+            );
+          }
           if (!hasPs2Bios) {
             if (mounted) {
               setState(() {
