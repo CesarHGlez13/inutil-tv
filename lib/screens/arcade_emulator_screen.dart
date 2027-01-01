@@ -1687,29 +1687,30 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       ),
                     ],
                     const SizedBox(height: 12),
-                    if (mods.modPackUrl.isNotEmpty)
-                      Row(
-                        children: [
+                    Row(
+                      children: [
+                        if (mods.modPackUrl.isNotEmpty) ...[
                           Expanded(
                             child: OutlinedButton.icon(
-                            onPressed: mods.isDownloading
-                                ? null
-                                : () => unawaited(mods.downloadModPack()),
-                            icon: mods.isDownloading
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.download_rounded, size: 18),
-                            label: Text(
-                              mods.isDownloading
-                                  ? '${(mods.downloadProgress * 100).round()}%'
-                                  : 'Descargar pack',
+                              onPressed: mods.isDownloading
+                                  ? null
+                                  : () => unawaited(mods.downloadModPack()),
+                              icon: mods.isDownloading
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.download_rounded, size: 18),
+                              label: Text(
+                                mods.isDownloading
+                                    ? '${(mods.downloadProgress * 100).round()}%'
+                                    : 'Descargar pack',
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
+                          const SizedBox(width: 10),
+                        ],
                         Expanded(
                           child: FilledButton.icon(
                             onPressed: () async {

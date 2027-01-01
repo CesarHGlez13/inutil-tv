@@ -435,6 +435,14 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
     final targetUrl = (url ?? _modPackUrl).trim();
     http.Client? client;
+    if (targetUrl.isEmpty) {
+      _lastError = 'Sin pack de mods (mods locales desde manifest).';
+      return false;
+    }
+    if (targetUrl.isEmpty) {
+      _lastError = 'Sin pack de mods (mods locales desde manifest).';
+      return false;
+    }
     try {
       client = http.Client();
       final req = http.Request('GET', Uri.parse(targetUrl));
