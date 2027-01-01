@@ -41,6 +41,8 @@ public:
     uintptr_t hwFramebufferId() const { return static_cast<uintptr_t>(hwFbo_); }
     unsigned hwWidth() const { return hwW_; }
     unsigned hwHeight() const { return hwH_; }
+    unsigned surfaceWidth() const { return surfaceW_; }
+    unsigned surfaceHeight() const { return surfaceH_; }
 
     /// Activa o desactiva filtro visual CRT retro (scanlines sutiles).
     void setCrtFilter(bool enabled) { crtFilter_ = enabled; }

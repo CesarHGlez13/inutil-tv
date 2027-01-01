@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -166,13 +167,16 @@ class InutixRetroPlugin(
     private var lastConsoleId: String = "snes"
     private var lastPerfMode: String = "auto"
 
-    private fun surfaceBufferSizeFor(consoleId: String, perfMode: String): Pair<Int, Int> =
-        when (consoleId) {
+    private fun surfaceBufferSizeFor(consoleId: String, perfMode: String): Pair<Int, Int> {
+        val dm = context.resources.displayMetrics
+        val screenW = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(320)
+        val screenH = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(240)
+        return when (consoleId) {
             "ps2" -> when (perfMode) {
-                "ultra_low" -> 480 to 360
-                "performance" -> 640 to 480
-                "quality" -> 1280 to 960
-                else -> 640 to 480
+                "ultra_low" -> minOf(480, screenW) to minOf(360, screenH)
+                "performance" -> minOf(640, screenW) to minOf(480, screenH)
+                "quality" -> minOf(1280, screenW) to minOf(960, screenH)
+                else -> minOf(640, screenW) to minOf(480, screenH)
             }
             "psp" -> when (perfMode) {
                 "performance" -> 480 to 272
@@ -182,6 +186,7 @@ class InutixRetroPlugin(
             "nds" -> 512 to 768
             else -> 960 to 720
         }
+    }
 
     // ── Soporte nativo multi-mando Bluetooth/USB (1–4J) + Control Remoto Android TV ──
     @Volatile
@@ -200,6 +205,75 @@ class InutixRetroPlugin(
     private val hwTriggerMasks = IntArray(4)
     private val deviceToSlot = linkedMapOf<Int, Int>()
     private var announcedGamepadConnected: Boolean = false
+    private val inputManager: InputManager? by lazy {
+        context.getSystemService(Context.INPUT_SERVICE) as? InputManager
+    }
+    private var deviceListenerRegistered: Boolean = false
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            syncConnectedGamepads(notifyIfZero = false)
+        }
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            val removedSlot = deviceToSlot.remove(deviceId)
+            if (removedSlot != null && removedSlot in 0..3) {
+                hwKeyMasks[removedSlot] = 0
+                hwHatMasks[removedSlot] = 0
+                hwTriggerMasks[removedSlot] = 0
+                pushMergedMask(removedSlot)
+                if (InutixRetroNative.ensureLoaded()) {
+                    InutixRetroNative.nativeSetAnalog(removedSlot, 0, 0, 0, 0)
+                }
+            }
+            syncConnectedGamepads(notifyIfZero = true)
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) {
+            syncConnectedGamepads(notifyIfZero = true)
+        }
+    }
+
+    private fun connectedGamepadIds(): List<Int> {
+        val ids = InputDevice.getDeviceIds() ?: return emptyList()
+        val out = mutableListOf<Int>()
+        for (id in ids) {
+            if (id <= 0) continue
+            val dev = InputDevice.getDevice(id) ?: continue
+            if (!dev.isVirtual && isGamepadSource(dev.sources)) {
+                out.add(id)
+            }
+        }
+        return out
+    }
+
+    private fun syncConnectedGamepads(notifyIfZero: Boolean) {
+        val count = connectedGamepadIds().size
+        if (count > 0) {
+            if (!announcedGamepadConnected) {
+                announcedGamepadConnected = true
+                emitGamepadEvent("connected", count)
+            }
+        } else if (announcedGamepadConnected || notifyIfZero) {
+            announcedGamepadConnected = false
+            emitGamepadEvent("disconnected", 0)
+        }
+    }
+
+    private fun registerInputDeviceListenerIfNeeded() {
+        if (deviceListenerRegistered) return
+        runCatching {
+            inputManager?.registerInputDeviceListener(inputDeviceListener, mainHandler)
+            deviceListenerRegistered = true
+        }
+    }
+
+    private fun unregisterInputDeviceListener() {
+        if (!deviceListenerRegistered) return
+        runCatching {
+            inputManager?.unregisterInputDeviceListener(inputDeviceListener)
+        }
+        deviceListenerRegistered = false
+    }
     private val customHwKeyMap = mutableMapOf<Int, Int>() // Android keyCode -> Libretro bit (0..15)
     @Volatile
     private var pendingKeyCaptureResult: MethodChannel.Result? = null
@@ -593,6 +667,12 @@ class InutixRetroPlugin(
                 hwKeyMasks.fill(0)
                 hwHatMasks.fill(0)
                 hwTriggerMasks.fill(0)
+                registerInputDeviceListenerIfNeeded()
+                val initialGamepads = connectedGamepadIds().size
+                if (initialGamepads > 0) {
+                    announcedGamepadConnected = true
+                    emitGamepadEvent("connected", initialGamepads)
+                }
                 val metrics = InutixRetroNative.nativeGetMetrics()
                 result.success(
                     mapOf(
@@ -601,6 +681,7 @@ class InutixRetroPlugin(
                         "height" to (metrics.getOrNull(2) ?: 224),
                         "coreFile" to coreFile.name,
                         "rollbackReady" to true,
+                        "connectedGamepads" to initialGamepads,
                     ),
                 )
             }
@@ -608,6 +689,8 @@ class InutixRetroPlugin(
                 sessionActive = false
                 captureHardwareInput = false
                 rollbackLocalSlot = -1
+                announcedGamepadConnected = false
+                unregisterInputDeviceListener()
                 deviceToSlot.clear()
                 touchMasks.fill(0)
                 hwKeyMasks.fill(0)
@@ -618,6 +701,9 @@ class InutixRetroPlugin(
                 }
                 releaseSurface()
                 result.success(true)
+            }
+            "getConnectedGamepads" -> {
+                result.success(connectedGamepadIds().size)
             }
             "setInputMask" -> {
                 val slot = call.argument<Int>("slot") ?: 0

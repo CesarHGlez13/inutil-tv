@@ -478,6 +478,13 @@ class ArcadeTouchGamepad extends StatefulWidget {
   final void Function(ArcadeControlConfig updated)? onEditConfigChanged;
   final void Function(List<List<int>> batchPairs) onInputBatch;
 
+  /// Habilita arrastre táctil sobre el área libre de video para mover la cámara
+  /// (`analogRX/RY`, índices 20..23). Se desactiva al conectar un mando físico.
+  final bool touchCameraEnabled;
+
+  /// Multiplicador de sensibilidad del arrastre táctil de cámara (por defecto 1.25).
+  final double touchCameraSensitivity;
+
   const ArcadeTouchGamepad({
     super.key,
     required this.consoleId,
@@ -494,7 +501,46 @@ class ArcadeTouchGamepad extends StatefulWidget {
     this.onSelectEditElement,
     this.onSelectedElementNormY,
     this.onEditConfigChanged,
+    this.touchCameraEnabled = false,
+    this.touchCameraSensitivity = 1.25,
   });
+
+  /// Convierte un desplazamiento táctil (px desde el punto de toque inicial) en
+  /// ejes Libretro de stick derecho (`RX`/`RY` en `-32767..32767`), respetando
+  /// deadzone y sensibilidad.
+  static ({int rx, int ry}) computeTouchCameraAxes(
+    Offset delta, {
+    double sensitivity = 1.25,
+    double deadzone = 0.16,
+    double maxRadius = 64.0,
+  }) {
+    if (maxRadius <= 0) return (rx: 0, ry: 0);
+    final dx = delta.dx / maxRadius;
+    final dy = delta.dy / maxRadius;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    final dz = deadzone.clamp(0.05, 0.45);
+    if (dist < dz) return (rx: 0, ry: 0);
+    final scaledDist = (dist * sensitivity.clamp(0.4, 3.0)).clamp(0.0, 1.0);
+    final scale = dist > 0.0001 ? scaledDist / dist : 0.0;
+    final rx = (dx * scale * 32767).round().clamp(-32767, 32767);
+    final ry = (dy * scale * 32767).round().clamp(-32767, 32767);
+    return (rx: rx, ry: ry);
+  }
+
+  /// Zona de exclusión del minimapa/radar de GTA San Andreas (esquina inferior
+  /// izquierda en modo normal, o inferior derecha en modo zurdo).
+  static bool isInMinimapExclusionZone(
+    Offset pos,
+    double width,
+    double height, {
+    required bool landscape,
+    required bool leftHanded,
+  }) {
+    if (width <= 0 || height <= 0) return false;
+    final inY = pos.dy >= height * (landscape ? 0.56 : 0.52);
+    if (!inY) return false;
+    return leftHanded ? pos.dx >= width * 0.76 : pos.dx <= width * 0.24;
+  }
 
   /// Nombre humano legible para la barra flotante del Editor Visual.
   static String displayNameForElement(String id, {String consoleId = ''}) {
@@ -844,6 +890,11 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
   double? _guideLineX;
   double? _guideLineY;
   List<_PlacedControl> _lastPlacedFace = const [];
+  // Arrastre táctil de cámara (stick derecho R / índices 20..23) sobre el área de video
+  int? _cameraPointer;
+  Offset? _cameraOrigin;
+  int _lastCamRx = 0;
+  int _lastCamRy = 0;
 
   ArcadeControlConfig get _cfg =>
       widget.config ??
@@ -855,9 +906,56 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       );
 
   @override
+  void didUpdateWidget(covariant ArcadeTouchGamepad oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.touchCameraEnabled && !widget.touchCameraEnabled) ||
+        (!oldWidget.editMode && widget.editMode)) {
+      _releaseTouchCamera();
+    }
+  }
+
+  @override
   void dispose() {
     _autofireTimer?.cancel();
+    _releaseTouchCamera();
     super.dispose();
+  }
+
+  void _emitTouchCamera(int rx, int ry) {
+    if (rx == _lastCamRx && ry == _lastCamRy) return;
+    _lastCamRx = rx;
+    _lastCamRy = ry;
+    widget.onInputBatch([
+      [20, rx > 0 ? rx : 0],
+      [21, rx < 0 ? -rx : 0],
+      [22, ry > 0 ? ry : 0],
+      [23, ry < 0 ? -ry : 0],
+    ]);
+  }
+
+  void _releaseTouchCamera() {
+    _cameraPointer = null;
+    _cameraOrigin = null;
+    if (_lastCamRx != 0 || _lastCamRy != 0) {
+      _emitTouchCamera(0, 0);
+    }
+  }
+
+  bool _hitsAnyVisibleControl(Offset pos, List<_PlacedControl> allItems) {
+    for (final it in allItems) {
+      if (it.hidden) continue;
+      if (it.isCircular) {
+        if ((pos - it.center).distance <= it.radius * 1.24) return true;
+      } else {
+        final rect = Rect.fromCenter(
+          center: it.center,
+          width: it.size.width,
+          height: it.size.height,
+        ).inflate(10.0);
+        if (rect.contains(pos)) return true;
+      }
+    }
+    return false;
   }
 
   void _haptic({bool strong = false}) {
@@ -1737,67 +1835,118 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           }
 
           // Modo Juego: Multi-touch con Roll-Over real para todos los botones de acción
+          // + arrastre táctil de cámara opcional (debajo de los controles, excluye botones/minimapa)
           // + controles individuales de D-Pad, Stick, Gatillos y Sistema.
-          return Opacity(
-            opacity: effectiveOpacity,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                // Capa de botones de acción con hit-test global multi-dedo y Roll-Over
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (widget.touchCameraEnabled)
                 Positioned.fill(
                   child: Listener(
                     behavior: HitTestBehavior.translucent,
                     onPointerDown: (e) {
-                      // Solo capturamos el puntero si cae cerca de algún botón de acción
-                      final hitAny = faceItems.any((it) =>
-                          !it.hidden &&
-                          (e.localPosition - it.center).distance <=
-                              it.radius * 1.24);
-                      if (!hitAny) return;
-                      _facePointers[e.pointer] = e.localPosition;
-                      _recomputeFacePointers();
+                      if (_cameraPointer != null) return;
+                      final pos = e.localPosition;
+                      if (widget.landscape && pos.dy <= 52.0) return;
+                      if (ArcadeTouchGamepad.isInMinimapExclusionZone(
+                        pos,
+                        W,
+                        H,
+                        landscape: widget.landscape,
+                        leftHanded: cfg.leftHanded,
+                      )) {
+                        return;
+                      }
+                      if (_hitsAnyVisibleControl(pos, allItems)) return;
+                      _cameraPointer = e.pointer;
+                      _cameraOrigin = pos;
                     },
                     onPointerMove: (e) {
-                      if (!_facePointers.containsKey(e.pointer)) return;
-                      _facePointers[e.pointer] = e.localPosition;
-                      _recomputeFacePointers();
+                      if (e.pointer != _cameraPointer || _cameraOrigin == null) {
+                        return;
+                      }
+                      final axes = ArcadeTouchGamepad.computeTouchCameraAxes(
+                        e.localPosition - _cameraOrigin!,
+                        sensitivity: widget.touchCameraSensitivity,
+                        deadzone: cfg.deadzone,
+                      );
+                      _emitTouchCamera(axes.rx, axes.ry);
                     },
                     onPointerUp: (e) {
-                      if (_facePointers.remove(e.pointer) != null) {
-                        _recomputeFacePointers();
+                      if (e.pointer == _cameraPointer) {
+                        _releaseTouchCamera();
                       }
                     },
                     onPointerCancel: (e) {
-                      if (_facePointers.remove(e.pointer) != null) {
-                        _recomputeFacePointers();
+                      if (e.pointer == _cameraPointer) {
+                        _releaseTouchCamera();
                       }
                     },
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        for (final item in faceItems)
-                          if (!item.hidden)
-                            Positioned(
-                              left: item.center.dx - item.size.width / 2,
-                              top: item.center.dy - item.size.height / 2,
-                              child: IgnorePointer(
-                                child: _buildControlVisual(item, isEdit: false),
-                              ),
-                            ),
-                      ],
-                    ),
+                    child: const SizedBox.expand(),
                   ),
                 ),
-                // D-Pad, Stick, Gatillos y Botones de sistema
-                for (final item in allItems)
-                  if (item.kind != _ControlKind.face && !item.hidden)
-                    Positioned(
-                      left: item.center.dx - item.size.width / 2,
-                      top: item.center.dy - item.size.height / 2,
-                      child: _buildControlVisual(item, isEdit: false),
+              Opacity(
+                opacity: effectiveOpacity,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    // Capa de botones de acción con hit-test global multi-dedo y Roll-Over
+                    Positioned.fill(
+                      child: Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: (e) {
+                          // Solo capturamos el puntero si cae cerca de algún botón de acción
+                          final hitAny = faceItems.any((it) =>
+                              !it.hidden &&
+                              (e.localPosition - it.center).distance <=
+                                  it.radius * 1.24);
+                          if (!hitAny) return;
+                          _facePointers[e.pointer] = e.localPosition;
+                          _recomputeFacePointers();
+                        },
+                        onPointerMove: (e) {
+                          if (!_facePointers.containsKey(e.pointer)) return;
+                          _facePointers[e.pointer] = e.localPosition;
+                          _recomputeFacePointers();
+                        },
+                        onPointerUp: (e) {
+                          if (_facePointers.remove(e.pointer) != null) {
+                            _recomputeFacePointers();
+                          }
+                        },
+                        onPointerCancel: (e) {
+                          if (_facePointers.remove(e.pointer) != null) {
+                            _recomputeFacePointers();
+                          }
+                        },
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            for (final item in faceItems)
+                              if (!item.hidden)
+                                Positioned(
+                                  left: item.center.dx - item.size.width / 2,
+                                  top: item.center.dy - item.size.height / 2,
+                                  child: IgnorePointer(
+                                    child: _buildControlVisual(item, isEdit: false),
+                                  ),
+                                ),
+                          ],
+                        ),
+                      ),
                     ),
-              ],
-            ),
+                    // D-Pad, Stick, Gatillos y Botones de sistema
+                    for (final item in allItems)
+                      if (item.kind != _ControlKind.face && !item.hidden)
+                        Positioned(
+                          left: item.center.dx - item.size.width / 2,
+                          top: item.center.dy - item.size.height / 2,
+                          child: _buildControlVisual(item, isEdit: false),
+                        ),
+                  ],
+                ),
+              ),
+            ],
           );
         },
       ),

@@ -507,12 +507,20 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
                 std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
                 tier = gEngine.ps2PerfTier;
             }
-            const unsigned maxCapW = gEngine.isPs2Core
+            unsigned maxCapW = gEngine.isPs2Core
                 ? (tier == "ultra_low" ? 480u : (tier == "quality" ? 1280u : 640u))
                 : 1920u;
-            const unsigned maxCapH = gEngine.isPs2Core
+            unsigned maxCapH = gEngine.isPs2Core
                 ? (tier == "ultra_low" ? 360u : (tier == "quality" ? 960u : 480u))
                 : 1088u;
+            if (gEngine.isPs2Core) {
+                const unsigned surfW = gEngine.gl.surfaceWidth();
+                const unsigned surfH = gEngine.gl.surfaceHeight();
+                if (surfW >= 320u && surfH >= 240u) {
+                    maxCapW = std::min(maxCapW, surfW);
+                    maxCapH = std::min(maxCapH, surfH);
+                }
+            }
             const unsigned nw = std::clamp(width, 320u, maxCapW);
             const unsigned nh = std::clamp(height, 240u, maxCapH);
             if (nw != gEngine.gl.hwWidth() || nh != gEngine.gl.hwHeight()) {
@@ -688,13 +696,17 @@ void computeHwFboSize(unsigned& fw, unsigned& fh) {
             maxW = 1280u;
             maxH = 960u;
         }
-        if (tier == "quality") {
-            fw = maxW;
-            fh = maxH;
-        } else {
-            fw = std::clamp(gEngine.videoWidth > 0 ? gEngine.videoWidth : maxW, 320u, maxW);
-            fh = std::clamp(gEngine.videoHeight > 0 ? gEngine.videoHeight : maxH, 240u, maxH);
+        // Nunca sobre-dimensionar el FBO por encima de la superficie/pantalla real.
+        const unsigned surfW = gEngine.gl.surfaceWidth();
+        const unsigned surfH = gEngine.gl.surfaceHeight();
+        if (surfW >= 320u && surfH >= 240u) {
+            maxW = std::min(maxW, surfW);
+            maxH = std::min(maxH, surfH);
         }
+        const unsigned baseW = gEngine.videoWidth > 0 ? gEngine.videoWidth : 640u;
+        const unsigned baseH = gEngine.videoHeight > 0 ? gEngine.videoHeight : 480u;
+        fw = std::clamp(baseW, 320u, maxW);
+        fh = std::clamp(baseH, 240u, maxH);
     }
 }
 
@@ -756,19 +768,24 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
         gEngine.coreVars["pcsx2_audio_buffer_ms"] = "150";
     } else if (perfTier == "quality") {
-        gEngine.coreVars["pcsx2_upscale_multiplier"] = "2";
-        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "1" : "0";
+        // Mejor calidad visual estable SIN audio lento/underruns en GS software (CPU):
+        // - 1x nativo (640x480 = 307K px vs 2x 1280x960 = 1.23M px, 4x menos carga CPU)
+        // - EE nominal (0) sin cycle skip (0) y handover/download no bloqueantes
+        // - bilinear_forced + trilinear ps2 + AF 2x + mipmapping + deinterlace Auto
+        // - audio_buffer_ms=100 (>= auto 100 ms; 75 ms provocaba underruns y audio lento)
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = "0";
         gEngine.coreVars["pcsx2_ee_cycle_skip"] = "0";
-        gEngine.coreVars["pcsx2_frame_handover"] = "in_step";
+        gEngine.coreVars["pcsx2_frame_handover"] = "previous";
         gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
-        gEngine.coreVars["pcsx2_hw_download_mode"] = "accurate";
-        gEngine.coreVars["pcsx2_blending_accuracy"] = "medium";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "unsynchronized";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "basic";
         gEngine.coreVars["pcsx2_texture_filtering"] = "bilinear_forced";
         gEngine.coreVars["pcsx2_trilinear_filtering"] = "ps2";
-        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "4";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "2";
         gEngine.coreVars["pcsx2_mipmapping"] = "enabled";
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "0"; // Automatic
-        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "75";
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
     } else {
         // auto (balanced, gama alta sin Vulkan): 1x nativo (640x480), skip 1, bilinear PS2.
         gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";

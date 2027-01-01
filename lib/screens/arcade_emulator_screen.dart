@@ -100,6 +100,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool _paused = false;
   bool _crtFilter = false;
   bool _showTouchControls = true;
+  bool _hasPhysicalGamepad = false;
+  int? _canvasCamPointer;
+  Offset? _canvasCamOrigin;
+  int _canvasLastCamRx = 0;
+  int _canvasLastCamRy = 0;
   bool _useAnalogStick = false;
   bool _hapticsEnabled = true;
   double _controlScale = 1.0;
@@ -183,19 +188,63 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) => _initAndBoot());
   }
 
+  void _releaseCanvasTouchCamera() {
+    _canvasCamPointer = null;
+    _canvasCamOrigin = null;
+    if (_canvasLastCamRx != 0 || _canvasLastCamRy != 0) {
+      _canvasLastCamRx = 0;
+      _canvasLastCamRy = 0;
+      if (_isNativeActive) {
+        final localSlot =
+            _isRollbackGuest ? widget.rollbackClient!.playerSlot : 0;
+        _nativeRetro.setRightAnalog(slot: localSlot, rx: 0, ry: 0);
+      }
+    }
+  }
+
+  Future<void> _syncPhysicalGamepadCount() async {
+    final gpCount = await _nativeRetro.getConnectedGamepadCount();
+    if (!mounted) return;
+    final hasGp = gpCount > 0;
+    if (hasGp != _hasPhysicalGamepad || (hasGp && _showTouchControls)) {
+      if (hasGp) _releaseCanvasTouchCamera();
+      setState(() {
+        _hasPhysicalGamepad = hasGp;
+        if (hasGp) {
+          _showTouchControls = false;
+        } else if (!TvModeService.instance.isTv) {
+          _showTouchControls = true;
+        }
+      });
+    }
+  }
+
   void _handleNativeGamepadEvent(String type, int count) {
     if (!mounted) return;
     if (type == 'connected') {
-      if (_showTouchControls) {
-        setState(() => _showTouchControls = false);
+      _releaseCanvasTouchCamera();
+      if (!_hasPhysicalGamepad || _showTouchControls) {
+        setState(() {
+          _hasPhysicalGamepad = true;
+          _showTouchControls = false;
+        });
       }
       _showToast(
         count > 1
-            ? '$count mandos físicos conectados'
-            : 'Mando físico conectado · Controles táctiles ocultos',
+            ? '$count mandos físicos conectados · Stick R físico activo'
+            : 'Mando físico conectado · Stick R físico activo',
       );
+    } else if (type == 'disconnected' && count <= 0) {
+      setState(() {
+        _hasPhysicalGamepad = false;
+        if (!TvModeService.instance.isTv) {
+          _showTouchControls = true;
+        }
+      });
+      _showToast('Mando desconectado · Controles y cámara táctil activos');
     } else if (type == 'menu_toggle') {
       final next = !_menuOpen;
+      if (next) _releaseCanvasTouchCamera();
       setState(() => _menuOpen = next);
       _syncNativeGamepadConfig();
     }
@@ -239,6 +288,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       final wasBackgrounded = _lifecyclePaused;
       _lifecyclePaused = false;
       unawaited(_applyImmersiveAndOrientation(landscape: _landscape));
+      unawaited(_syncPhysicalGamepadCount());
       if (_isNativeActive && wasBackgrounded) {
         if (!_paused) {
           unawaited(_nativeRetro.setPaused(false));
@@ -752,6 +802,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
             _bootError = null;
           });
           _syncNativeGamepadConfig();
+          unawaited(_syncPhysicalGamepadCount());
           _startNativeMetricsLoop();
           await ArcadeCatalogService.instance.markPlayed(widget.game);
           if (_isRollbackGuest) {
@@ -836,12 +887,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 }
               }
             } else if (m == 'gamepad:connected') {
-              setState(() => _showTouchControls = false);
-              _showToast('Mando físico conectado · Táctil oculto');
+              _releaseCanvasTouchCamera();
+              setState(() {
+                _hasPhysicalGamepad = true;
+                _showTouchControls = false;
+              });
+              _showToast('Mando físico conectado · Stick R físico activo');
             } else if (m == 'gamepad:disconnected' &&
                 !TvModeService.instance.isTv) {
-              setState(() => _showTouchControls = true);
-              _showToast('Mando desconectado · Controles táctiles activos');
+              setState(() {
+                _hasPhysicalGamepad = false;
+                _showTouchControls = true;
+              });
+              _showToast('Mando desconectado · Controles y cámara táctil activos');
             }
           },
         )
@@ -1625,57 +1683,100 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       child: ListView(
                         shrinkWrap: true,
                         children: [
-                          for (final mod in mods.mods)
-                            SwitchListTile.adaptive(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              activeTrackColor: const Color(0xFF3B82F6),
-                              title: Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      mod.title,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 13.5,
-                                      ),
+                          for (final mod in mods.mods) ...[
+                            Builder(
+                              builder: (_) {
+                                final st = mods.statusForMod(mod.id);
+                                final (badgeText, badgeBg, badgeFg) = switch (st) {
+                                  ArcadePs2ModStatus.appliedCore => (
+                                      'CORE ACTIVO',
+                                      const Color(0xFF10B981).withValues(alpha: 0.2),
+                                      const Color(0xFF6EE7B7),
                                     ),
-                                  ),
-                                  if (mod.coreOptions.isNotEmpty) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF10B981)
-                                            .withValues(alpha: 0.18),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: const Text(
-                                        'PCSX2',
-                                        style: TextStyle(
-                                          color: Color(0xFF6EE7B7),
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w800,
+                                  ArcadePs2ModStatus.appliedFile => (
+                                      'INSTALADO',
+                                      const Color(0xFF3B82F6).withValues(alpha: 0.22),
+                                      const Color(0xFF93C5FD),
+                                    ),
+                                  ArcadePs2ModStatus.coreActiveFilePending => (
+                                      'CORE · ARCHIVO PENDIENTE',
+                                      const Color(0xFFF59E0B).withValues(alpha: 0.2),
+                                      const Color(0xFFFCD34D),
+                                    ),
+                                  ArcadePs2ModStatus.pendingFile => (
+                                      'PENDIENTE ARCHIVO',
+                                      const Color(0xFFF59E0B).withValues(alpha: 0.2),
+                                      const Color(0xFFFCD34D),
+                                    ),
+                                  ArcadePs2ModStatus.disabled => mod.isCoreOnly
+                                      ? (
+                                          'CORE',
+                                          const Color(0xFF10B981).withValues(alpha: 0.14),
+                                          const Color(0xFF6EE7B7),
+                                        )
+                                      : mod.hasCoreOptions
+                                          ? (
+                                              'CORE + ARCHIVO',
+                                              Colors.white.withValues(alpha: 0.08),
+                                              Colors.white70,
+                                            )
+                                          : (
+                                              'ARCHIVO',
+                                              const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                                              const Color(0xFFFDE68A),
+                                            ),
+                                };
+                                return SwitchListTile.adaptive(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  activeTrackColor: const Color(0xFF3B82F6),
+                                  title: Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          mod.title,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13.5,
+                                          ),
                                         ),
                                       ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: badgeBg,
+                                          borderRadius: BorderRadius.circular(5),
+                                        ),
+                                        child: Text(
+                                          badgeText,
+                                          style: TextStyle(
+                                            color: badgeFg,
+                                            fontSize: 8.5,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  subtitle: Text(
+                                    mod.description,
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 11.5,
                                     ),
-                                  ],
-                                ],
-                              ),
-                              subtitle: Text(
-                                mod.description,
-                                style: const TextStyle(
-                                  color: Colors.white60,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                              value: mods.isEnabled(mod.id),
-                              onChanged: (v) => unawaited(mods.setModEnabled(mod.id, v)),
+                                  ),
+                                  value: mods.isEnabled(mod.id),
+                                  onChanged: (v) =>
+                                      unawaited(mods.setModEnabled(mod.id, v)),
+                                );
+                              },
                             ),
+                          ],
                         ],
                       ),
                     ),
@@ -3018,6 +3119,63 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
               },
               child: view,
             );
+          } else if (_isPs2 &&
+              !_hasPhysicalGamepad &&
+              !_editingControls &&
+              !_menuOpen &&
+              (!_landscape || !_showTouchControls)) {
+            // En PS2 vertical o con overlay oculto sin mando físico, arrastrar sobre
+            // el área de video (fuera del minimapa) controla la cámara (analogRX/RY).
+            view = Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (ev) {
+                if (_canvasCamPointer != null) return;
+                final w = constraints.maxWidth;
+                final h = constraints.maxHeight;
+                if (ArcadeTouchGamepad.isInMinimapExclusionZone(
+                  ev.localPosition,
+                  w,
+                  h,
+                  landscape: _landscape,
+                  leftHanded: _ctrlCfg.leftHanded,
+                )) {
+                  return;
+                }
+                _canvasCamPointer = ev.pointer;
+                _canvasCamOrigin = ev.localPosition;
+              },
+              onPointerMove: (ev) {
+                if (ev.pointer != _canvasCamPointer || _canvasCamOrigin == null) {
+                  return;
+                }
+                final axes = ArcadeTouchGamepad.computeTouchCameraAxes(
+                  ev.localPosition - _canvasCamOrigin!,
+                  deadzone: _ctrlCfg.deadzone,
+                );
+                if (axes.rx != _canvasLastCamRx || axes.ry != _canvasLastCamRy) {
+                  _canvasLastCamRx = axes.rx;
+                  _canvasLastCamRy = axes.ry;
+                  final localSlot =
+                      _isRollbackGuest ? widget.rollbackClient!.playerSlot : 0;
+                  _nativeRetro.setRightAnalog(
+                    slot: localSlot,
+                    rx: axes.rx,
+                    ry: axes.ry,
+                  );
+                }
+              },
+              onPointerUp: (ev) {
+                if (ev.pointer == _canvasCamPointer) {
+                  _releaseCanvasTouchCamera();
+                }
+              },
+              onPointerCancel: (ev) {
+                if (ev.pointer == _canvasCamPointer) {
+                  _releaseCanvasTouchCamera();
+                }
+              },
+              child: view,
+            );
           }
           return view;
         },
@@ -3290,6 +3448,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       },
                       onEditConfigChanged: (next) =>
                           _updateControlConfig(next, persist: false),
+                      touchCameraEnabled: _isPs2 &&
+                          _landscape &&
+                          !_hasPhysicalGamepad &&
+                          !_editingControls &&
+                          !_menuOpen,
                       onInputBatch: _sendInputBatch,
                     ),
                   ),

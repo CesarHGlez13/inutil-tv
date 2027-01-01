@@ -1,3 +1,9 @@
+## 3.3.109
+
+- PS2 GTA San Andreas: modo quality sin upscale 2x (audio 100 ms, FBO acotado a pantalla) para no perder FPS ni ralentizar el audio.
+- 22 mods profesionales sincronizados (core/hybrid/file) con estado real y 9 descargas verificadas.
+- Camara R por arrastre tactil en pantalla; al conectar un mando fisico se usa el stick R fisico.
+
 # Changelog — Inutix TV
 
 ## 3.3.108 — 2027-01-01

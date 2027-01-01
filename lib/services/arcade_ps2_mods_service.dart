@@ -9,13 +9,73 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Estado honesto de aplicación de un mod PS2.
+enum ArcadePs2ModStatus {
+  /// Desactivado por el usuario.
+  disabled,
+
+  /// Aplicado de inmediato mediante opciones `pcsx2_*` del núcleo.
+  appliedCore,
+
+  /// Opciones `pcsx2_*` activas, pero faltan archivos/parches externos locales.
+  coreActiveFilePending,
+
+  /// Mod basado en archivos que aún no tiene pack/archivo local instalado.
+  pendingFile,
+
+  /// Archivos locales verificados/copiados en `<romDir>/gta_sa_mods/` o `<systemDir>/pcsx2/`.
+  appliedFile,
+}
+
+/// Referencia verificada (HTTP 200) de descarga o repositorio comunitario.
+@immutable
+class ArcadePs2ModDownload {
+  final String id;
+  final String title;
+  final String url;
+  final String kind;
+  final List<String> modIds;
+  final int verifiedStatus;
+  final String verifiedAt;
+
+  const ArcadePs2ModDownload({
+    required this.id,
+    required this.title,
+    required this.url,
+    required this.kind,
+    this.modIds = const [],
+    this.verifiedStatus = 0,
+    this.verifiedAt = '',
+  });
+
+  factory ArcadePs2ModDownload.fromJson(Map<String, dynamic> j) {
+    final rawIds = j['modIds'];
+    return ArcadePs2ModDownload(
+      id: (j['id'] ?? '').toString(),
+      title: (j['title'] ?? '').toString(),
+      url: (j['url'] ?? '').toString(),
+      kind: (j['kind'] ?? 'reference_repo').toString(),
+      modIds: rawIds is List
+          ? rawIds.map((e) => e.toString()).toList()
+          : const [],
+      verifiedStatus: (j['verifiedStatus'] as num?)?.toInt() ?? 0,
+      verifiedAt: (j['verifiedAt'] ?? '').toString(),
+    );
+  }
+}
+
 /// Definición de un mod configurable para GTA San Andreas (PS2).
 @immutable
 class ArcadePs2ModItem {
   final String id;
   final String title;
   final String description;
+  final String category;
+  /// `'core'` (solo opciones `pcsx2_*`), `'file'` (requiere archivos externos) o `'hybrid'`.
+  final String modType;
   final bool defaultEnabled;
+  final bool verifiedSource;
+  final String sourceUrl;
   final List<String> relativePaths;
   final Map<String, String> coreOptions;
   final Map<String, String> iniSettings;
@@ -25,29 +85,49 @@ class ArcadePs2ModItem {
     required this.title,
     required this.description,
     required this.defaultEnabled,
+    this.category = 'general',
+    this.modType = 'file',
+    this.verifiedSource = false,
+    this.sourceUrl = '',
     this.relativePaths = const [],
     this.coreOptions = const {},
     this.iniSettings = const {},
   });
 
+  bool get isCoreOnly => modType == 'core';
+  bool get requiresFiles => relativePaths.isNotEmpty;
+  bool get hasCoreOptions => coreOptions.isNotEmpty;
+
   factory ArcadePs2ModItem.fromJson(Map<String, dynamic> j) {
     final rawPaths = j['relativePaths'];
     final rawCore = j['coreOptions'];
     final rawIni = j['iniSettings'];
+    final paths = rawPaths is List
+        ? rawPaths.map((e) => e.toString()).toList()
+        : const <String>[];
+    final core = rawCore is Map
+        ? {
+            for (final e in rawCore.entries)
+              e.key.toString(): e.value.toString(),
+          }
+        : const <String, String>{};
+    final rawType = (j['modType'] ?? '').toString().trim();
+    final resolvedType = rawType.isNotEmpty
+        ? rawType
+        : (core.isNotEmpty && paths.isEmpty
+            ? 'core'
+            : (core.isNotEmpty && paths.isNotEmpty ? 'hybrid' : 'file'));
     return ArcadePs2ModItem(
       id: (j['id'] ?? '').toString(),
       title: (j['title'] ?? '').toString(),
       description: (j['description'] ?? '').toString(),
+      category: (j['category'] ?? 'general').toString(),
+      modType: resolvedType,
       defaultEnabled: j['defaultEnabled'] == true,
-      relativePaths: rawPaths is List
-          ? rawPaths.map((e) => e.toString()).toList()
-          : const [],
-      coreOptions: rawCore is Map
-          ? {
-              for (final e in rawCore.entries)
-                e.key.toString(): e.value.toString(),
-            }
-          : const {},
+      verifiedSource: j['verifiedSource'] == true,
+      sourceUrl: (j['sourceUrl'] ?? '').toString(),
+      relativePaths: paths,
+      coreOptions: core,
       iniSettings: rawIni is Map
           ? {
               for (final e in rawIni.entries)
@@ -126,111 +206,182 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
   static const List<ArcadePs2ModItem> defaultMods = [
     ArcadePs2ModItem(
-      id: 'hd_textures',
-      title: 'Texturas HD',
-      description:
-          'Reemplaza texturas en textures/ y pcsx2/textures/$gameSerial/replacements/ con filtrado mejorado.',
-      defaultEnabled: false,
-      relativePaths: [
-        'textures',
-        'pcsx2/textures/$gameSerial/replacements',
-      ],
-      iniSettings: {'hd_textures': '1'},
-      coreOptions: {
-        'pcsx2_texture_filtering': 'bilinear_ps2',
-        'pcsx2_texture_replacements': 'auto',
-        'pcsx2_anisotropic_filtering': '4',
-      },
-    ),
-    ArcadePs2ModItem(
       id: 'widescreen_16x9',
-      title: 'Widescreen 16:9',
+      title: 'Widescreen 16:9 + HUD Fix',
       description:
-          'Activa parche panorámico 16:9 y relación de aspecto nativa en pantalla ancha.',
+          'Activa parche panorámico 16:9 nativo en PCSX2 al instante; archivo .pnach opcional para radar y HUD.',
+      category: 'visual',
+      modType: 'hybrid',
       defaultEnabled: true,
-      relativePaths: ['patches/gta_sa_widescreen.pnach'],
-      iniSettings: {'widescreen': '1'},
+      verifiedSource: true,
+      sourceUrl:
+          'https://raw.githubusercontent.com/PCSX2/pcsx2_patches/main/patches/SLUS-20946_2C6BE434.pnach',
+      relativePaths: ['patches/SLUS-20946_2C6BE434.pnach'],
+      iniSettings: {'widescreen': '1', 'hud_fix': '1'},
       coreOptions: {
         'pcsx2_widescreen_patches': 'enabled',
         'pcsx2_aspect_ratio': '16:9',
       },
     ),
     ArcadePs2ModItem(
-      id: 'realistic_handling',
-      title: 'Handling realista',
-      description:
-          'Física de conducción y agarre mejorados copiando data/handling.cfg si está presente.',
-      defaultEnabled: false,
-      relativePaths: ['data/handling.cfg'],
-      iniSettings: {'realistic_handling': '1', 'grip_multiplier': '1.2'},
-    ),
-    ArcadePs2ModItem(
-      id: 'ped_density',
-      title: 'Densidad peatonal y tráfico',
-      description:
-          'Incrementa peatones y vehículos en las calles (1.5× / 1.35×) vía popcycle.dat e INI.',
-      defaultEnabled: false,
-      relativePaths: ['data/popcycle.dat'],
-      iniSettings: {'ped_density': '1.5', 'traffic_density': '1.35'},
-    ),
-    ArcadePs2ModItem(
-      id: 'draw_distance',
-      title: 'Distancia de dibujo mejorada',
-      description: 'Aumenta LOD y distancia de dibujado en user.ini / gta_sa.ini.',
-      defaultEnabled: false,
-      relativePaths: ['user.ini', 'gta_sa.ini'],
-      iniSettings: {'draw_distance': '1.75', 'lod_scale': '2.0'},
-      coreOptions: {'pcsx2_ee_cycle_rate': '0'},
-    ),
-    ArcadePs2ModItem(
       id: 'no_loading_screens',
-      title: 'Sin pantallas de carga',
+      title: 'Inicio rápido / Omitir duplicados',
       description:
-          'Reduce esperas al omitir fotogramas duplicados y activar bandera fast_boot.',
+          'Activa pcsx2_skip_duplicate_frames en vivo para reducir pausas de carga y frames repetidos (solo core).',
+      category: 'performance',
+      modType: 'core',
       defaultEnabled: true,
+      verifiedSource: true,
       iniSettings: {'no_loading_screens': '1', 'fast_boot': '1'},
       coreOptions: {'pcsx2_skip_duplicate_frames': 'enabled'},
     ),
     ArcadePs2ModItem(
       id: 'spanish_audio_text',
-      title: 'Idioma / subtítulos Español',
+      title: 'Idioma / Subtítulos Español',
       description:
-          'Prioriza textos, menús y subtítulos en español (spanish.gxt / INI).',
+          'El motor pide español (RETRO_LANGUAGE_SPANISH); text/spanish.gxt personalizado queda pendiente si se aporta.',
+      category: 'locale',
+      modType: 'hybrid',
       defaultEnabled: true,
       relativePaths: ['text/spanish.gxt'],
       iniSettings: {'language': 'es', 'subtitles': '1'},
     ),
     ArcadePs2ModItem(
-      id: 'high_fps_patch',
-      title: 'Parche 60 FPS / Fluidez',
+      id: 'hd_textures',
+      title: 'Texturas HD (SA HD Remaster)',
       description:
-          'Aplica ajustes de salto de ciclos EE y sincronía previa para mayor fluidez sin Vulkan.',
+          'Habilita carga de reemplazos en PCSX2 al instante; el pack HD (~6 GB) requiere descarga manual en pcsx2/textures/$gameSerial/replacements/.',
+      category: 'visual',
+      modType: 'hybrid',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl: 'https://archive.org/details/pcsx2-hd-texture-packs',
+      relativePaths: [
+        'textures',
+        'pcsx2/textures/$gameSerial/replacements',
+      ],
+      iniSettings: {'hd_textures': '1'},
+      coreOptions: {
+        'pcsx2_texture_replacements': 'auto',
+        'pcsx2_texture_filtering': 'bilinear_ps2',
+        'pcsx2_anisotropic_filtering': '2',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'sharp_post_fx',
+      title: 'Post-FX nítido (Sin blur/ghosting)',
+      description:
+          'Elimina motion blur y ghosting de radiosity PS2 mediante .pnach de CookiePLMonster (requiere archivo local).',
+      category: 'visual',
+      modType: 'file',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl:
+          'https://raw.githubusercontent.com/CookiePLMonster/Console-Cheat-Codes/master/PS2/Grand%20Theft%20Auto%20San%20Andreas/Sharp%20Post%20Effects/SLUS-20946_2C6BE434_postfx.pnach',
+      relativePaths: ['patches/SLUS-20946_2C6BE434_postfx.pnach'],
+      iniSettings: {'sharp_post_fx': '1', 'motion_blur': '0'},
+    ),
+    ArcadePs2ModItem(
+      id: 'high_fps_patch',
+      title: 'Parche 60 FPS (SLUS-20946)',
+      description:
+          'Ajusta opciones PCSX2 (EE nominal, sin cycle skip ni handover bloqueante); el parche 60 FPS real requiere gta_sa_60fps.pnach.',
+      category: 'performance',
+      modType: 'hybrid',
       defaultEnabled: false,
       relativePaths: ['patches/gta_sa_60fps.pnach'],
-      iniSettings: {'target_fps': '60', 'frame_limiter': 'off'},
+      iniSettings: {'target_fps': '60', 'frame_limiter': 'frontend'},
       coreOptions: {
         'pcsx2_frame_limiter': 'frontend',
-        'pcsx2_ee_cycle_skip': '1',
+        'pcsx2_ee_cycle_rate': '0',
+        'pcsx2_ee_cycle_skip': '0',
         'pcsx2_frame_handover': 'previous',
         'pcsx2_skip_duplicate_frames': 'enabled',
       },
     ),
     ArcadePs2ModItem(
-      id: 'cleo_asi_loader',
-      title: 'Scripts CLEO / ASI',
+      id: 'ee_perf_boost',
+      title: 'Perfil Fluidez EE (CPU ligera)',
       description:
-          'Prepara carpetas cleo/ y scripts/cleo.ini para loaders y scripts externos.',
+          'Underclock EE (-1), cycle skip 2 y descargas desactivadas para gama media/baja en GS software (solo core).',
+      category: 'performance',
+      modType: 'core',
       defaultEnabled: false,
-      relativePaths: ['cleo', 'scripts/cleo.ini'],
-      iniSettings: {'cleo_enabled': '1', 'asi_loader': '1'},
+      verifiedSource: true,
+      iniSettings: {'ee_perf_boost': '1'},
+      coreOptions: {
+        'pcsx2_ee_cycle_rate': '-1',
+        'pcsx2_ee_cycle_skip': '2',
+        'pcsx2_hw_download_mode': 'disabled',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'ps2_bilinear_sharpen',
+      title: 'Filtrado Bilineal + Mipmapping PS2',
+      description:
+          'Aplica bilinear_forced, trilinear PS2, mipmapping y AF 2× al instante sin requerir archivos externos (solo core).',
+      category: 'visual',
+      modType: 'core',
+      defaultEnabled: false,
+      verifiedSource: true,
+      iniSettings: {'bilinear_sharpen': '1'},
+      coreOptions: {
+        'pcsx2_texture_filtering': 'bilinear_forced',
+        'pcsx2_trilinear_filtering': 'ps2',
+        'pcsx2_mipmapping': 'enabled',
+        'pcsx2_anisotropic_filtering': '2',
+      },
+    ),
+    ArcadePs2ModItem(
+      id: 'deinterlace_auto',
+      title: 'Desentrelazado progresivo Auto',
+      description:
+          'Activa pcsx2_deinterlace_mode=0 (Automático) para suavizar vibración de imagen entrelazada (solo core).',
+      category: 'visual',
+      modType: 'core',
+      defaultEnabled: false,
+      verifiedSource: true,
+      iniSettings: {'deinterlace_mode': 'auto'},
+      coreOptions: {'pcsx2_deinterlace_mode': '0'},
+    ),
+    ArcadePs2ModItem(
+      id: 'draw_distance',
+      title: 'Distancia de dibujo / LOD ampliada',
+      description:
+          'Fija reloj EE nominal y genera user.ini con LOD 2.0×; ampliar draw distance dentro del motor requiere gta_sa_lod.pnach.',
+      category: 'visual',
+      modType: 'hybrid',
+      defaultEnabled: false,
+      relativePaths: ['user.ini', 'gta_sa.ini', 'patches/gta_sa_lod.pnach'],
+      iniSettings: {'draw_distance': '1.75', 'lod_scale': '2.0'},
+      coreOptions: {'pcsx2_ee_cycle_rate': '0'},
+    ),
+    ArcadePs2ModItem(
+      id: 'weather_overhaul',
+      title: 'Atmósfera y clima SkyGFX PS2',
+      description:
+          'Ajusta blending básico y deinterlace Auto; requiere data/timecyc.dat / timecycp.dat para iluminación personalizada.',
+      category: 'visual',
+      modType: 'hybrid',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl: 'https://github.com/AAP/skygfx',
+      relativePaths: ['data/timecyc.dat', 'data/timecycp.dat'],
+      iniSettings: {'weather_overhaul': '1', 'ps2_sun_glare': '1'},
+      coreOptions: {
+        'pcsx2_blending_accuracy': 'basic',
+        'pcsx2_deinterlace_mode': '0',
+      },
     ),
     ArcadePs2ModItem(
       id: 'reshade_color',
-      title: 'Color Reshade PS2 Vibrante',
+      title: 'Color Vibrante PS2 / Sin neblina',
       description:
-          'Realza contraste y saturación estilo PS2 clásico con mipmapping y filtrado trilineal.',
+          'Activa blending básico, trilinear PS2 y mipmapping; presets/reshade_sa.ini y parche sin neblina requieren archivo local.',
+      category: 'visual',
+      modType: 'hybrid',
       defaultEnabled: false,
-      relativePaths: ['presets/reshade_sa.ini'],
+      relativePaths: ['presets/reshade_sa.ini', 'patches/gta_sa_no_haze.pnach'],
       iniSettings: {
         'color_grading': 'vibrant',
         'contrast': '1.12',
@@ -243,23 +394,34 @@ class ArcadePs2ModsService extends ChangeNotifier {
       },
     ),
     ArcadePs2ModItem(
-      id: 'weather_overhaul',
-      title: 'Clima y atmósfera SkyGFX',
+      id: 'realistic_handling',
+      title: 'Handling realista (física PS2+)',
       description:
-          'Carga data/timecyc.dat personalizado con iluminación y niebla mejoradas.',
+          'Pendiente de archivo: requiere data/handling.cfg personalizado en ISO parcheada o loader externo.',
+      category: 'gameplay',
+      modType: 'file',
       defaultEnabled: false,
-      relativePaths: ['data/timecyc.dat'],
-      iniSettings: {'weather_overhaul': '1', 'ps2_sun_glare': '1'},
-      coreOptions: {
-        'pcsx2_blending_accuracy': 'medium',
-        'pcsx2_deinterlace_mode': '0',
-      },
+      relativePaths: ['data/handling.cfg'],
+      iniSettings: {'realistic_handling': '1', 'grip_multiplier': '1.2'},
+    ),
+    ArcadePs2ModItem(
+      id: 'ped_density',
+      title: 'Densidad peatonal y tráfico',
+      description:
+          'Pendiente de archivo: requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×).',
+      category: 'gameplay',
+      modType: 'file',
+      defaultEnabled: false,
+      relativePaths: ['data/popcycle.dat'],
+      iniSettings: {'ped_density': '1.5', 'traffic_density': '1.35'},
     ),
     ArcadePs2ModItem(
       id: 'traffic_chaos',
-      title: 'Tráfico y variedad vehicular',
+      title: 'Variedad vehicular / Cargrp',
       description:
-          'Amplía variedad de vehículos y comportamiento vial vía cargrp.dat y vehicles.ide.',
+          'Pendiente de archivo: requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos.',
+      category: 'gameplay',
+      modType: 'file',
       defaultEnabled: false,
       relativePaths: ['data/cargrp.dat', 'data/vehicles.ide'],
       iniSettings: {'traffic_ai': 'improved', 'vehicle_spawn_variety': '1.6'},
@@ -268,26 +430,97 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'cutscene_skip',
       title: 'Saltar cinemáticas rápido',
       description:
-          'Parche .pnach opcional y VU1 instantáneo para acelerar intros y cinemáticas.',
+          'Habilita VU1 instantáneo en core; el salto automático de intros requiere patches/gta_sa_skip_cutscene.pnach.',
+      category: 'gameplay',
+      modType: 'hybrid',
       defaultEnabled: false,
       relativePaths: ['patches/gta_sa_skip_cutscene.pnach'],
       iniSettings: {'cutscene_skip': '1'},
       coreOptions: {'pcsx2_instant_vu1': 'enabled'},
     ),
     ArcadePs2ModItem(
-      id: 'low_latency_audio',
-      title: 'Audio baja latencia / Radio',
+      id: 'cleo_asi_loader',
+      title: 'Scripts CLEO / Loader externo',
       description:
-          'Reduce buffer de audio PCSX2 a 75 ms y aplica ecualizador de graves en gta_sa_mods.ini.',
+          'Pendiente de archivo: prepara cleo/ y scripts/cleo.ini para cargadores externos compatibles (referencia CLEO4).',
+      category: 'scripts',
+      modType: 'file',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl: 'https://github.com/cleolibrary/CLEO4',
+      relativePaths: ['cleo', 'scripts/cleo.ini'],
+      iniSettings: {'cleo_enabled': '1', 'asi_loader': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'silentpatch_fixes',
+      title: 'Correcciones estilo SilentPatch',
+      description:
+          'Pendiente de archivo: requiere parche .pnach adaptado a SLUS-20946 (repo oficial es referencia de bugs PC/PS2).',
+      category: 'fixes',
+      modType: 'file',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl: 'https://github.com/CookiePLMonster/SilentPatch',
+      relativePaths: ['patches/gta_sa_fixes.pnach'],
+      iniSettings: {'silentpatch_style': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'camera_free_fov',
+      title: 'FOV / Cámara libre en vehículos',
+      description:
+          'Pendiente de archivo: requiere patches/gta_sa_fov.pnach para ajustar campo de visión y altura de cámara.',
+      category: 'controls',
+      modType: 'file',
+      defaultEnabled: false,
+      relativePaths: ['patches/gta_sa_fov.pnach'],
+      iniSettings: {'camera_fov': '1.15'},
+    ),
+    ArcadePs2ModItem(
+      id: 'low_latency_audio',
+      title: 'Audio estable (100 ms) / Radio',
+      description:
+          'Mantiene buffer PCSX2 en 100 ms (>= auto) para evitar underruns y audio lento; streams en audio/streams/ opcionales.',
+      category: 'audio',
+      modType: 'hybrid',
       defaultEnabled: false,
       relativePaths: ['audio/streams'],
-      iniSettings: {'audio_mode': 'low_latency', 'radio_eq': 'bass_boost'},
-      coreOptions: {'pcsx2_audio_buffer_ms': '75'},
+      iniSettings: {'audio_mode': 'balanced_100ms', 'radio_eq': 'bass_boost'},
+      coreOptions: {'pcsx2_audio_buffer_ms': '100'},
+    ),
+    ArcadePs2ModItem(
+      id: 'opl_widescreen_cht',
+      title: 'Cheat panorámico OPL (SLUS_209.46)',
+      description:
+          'Pendiente de archivo: usa cheats .cht verificados de PS2-Widescreen/OPL-Widescreen-Cheats colocados en cht/.',
+      category: 'visual',
+      modType: 'file',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl:
+          'https://raw.githubusercontent.com/PS2-Widescreen/OPL-Widescreen-Cheats/main/CHT/SLUS_209.46.cht',
+      relativePaths: ['cht/SLUS_209.46.cht'],
+      iniSettings: {'opl_widescreen_cht': '1'},
+    ),
+    ArcadePs2ModItem(
+      id: 'hd_ui_radar',
+      title: 'Radar y HUD HD (Reemplazos UI)',
+      description:
+          'Pendiente de archivo: reemplaza texturas de minimapa, iconos y menús en pcsx2/textures/$gameSerial/replacements/ui/.',
+      category: 'visual',
+      modType: 'file',
+      defaultEnabled: false,
+      verifiedSource: true,
+      sourceUrl: 'https://archive.org/details/pcsx2-hd-texture-packs',
+      relativePaths: ['pcsx2/textures/$gameSerial/replacements/ui'],
+      iniSettings: {'hd_ui_radar': '1'},
     ),
   ];
 
   List<ArcadePs2ModItem> _mods = List<ArcadePs2ModItem>.unmodifiable(defaultMods);
+  List<ArcadePs2ModDownload> _downloads = const [];
   Map<String, bool> _enabled = defaultEnabledMap();
+  Set<String> _installedAssetMods = <String>{};
+  Set<String> _missingAssetMods = <String>{};
   String _modPackUrl = defaultModPackUrl;
   bool _loaded = false;
   bool _downloading = false;
@@ -295,11 +528,36 @@ class ArcadePs2ModsService extends ChangeNotifier {
   String? _lastError;
 
   List<ArcadePs2ModItem> get mods => _mods;
+  List<ArcadePs2ModDownload> get downloads => _downloads;
   Map<String, bool> get enabledMap => Map<String, bool>.unmodifiable(_enabled);
+  Set<String> get installedAssetMods => Set<String>.unmodifiable(_installedAssetMods);
+  Set<String> get missingAssetMods => Set<String>.unmodifiable(_missingAssetMods);
   String get modPackUrl => _modPackUrl;
   bool get isDownloading => _downloading;
   double get downloadProgress => _downloadProgress;
   String? get lastError => _lastError;
+
+  /// Devuelve el estado real de un mod (nunca finge que un mod de archivo está aplicado).
+  ArcadePs2ModStatus statusForMod(String modId) {
+    final mod = _mods.cast<ArcadePs2ModItem?>().firstWhere(
+          (m) => m?.id == modId,
+          orElse: () => null,
+        );
+    if (mod == null || !isEnabled(modId)) {
+      return ArcadePs2ModStatus.disabled;
+    }
+    if (mod.isCoreOnly) {
+      return ArcadePs2ModStatus.appliedCore;
+    }
+    final hasInstalledFile = _installedAssetMods.contains(modId);
+    if (hasInstalledFile) {
+      return ArcadePs2ModStatus.appliedFile;
+    }
+    if (mod.hasCoreOptions) {
+      return ArcadePs2ModStatus.coreActiveFilePending;
+    }
+    return ArcadePs2ModStatus.pendingFile;
+  }
 
   static Map<String, bool> defaultEnabledMap([List<ArcadePs2ModItem>? items]) {
     final list = items ?? defaultMods;
@@ -330,6 +588,17 @@ class ArcadePs2ModsService extends ChangeNotifier {
         final rawUrl = (decoded['modPackUrl'] ?? '').toString().trim();
         if (rawUrl.startsWith('https://')) {
           _modPackUrl = rawUrl;
+        }
+        final rawDownloads = decoded['downloads'];
+        if (rawDownloads is List) {
+          _downloads = List<ArcadePs2ModDownload>.unmodifiable(
+            rawDownloads
+                .whereType<Map>()
+                .map((d) =>
+                    ArcadePs2ModDownload.fromJson(Map<String, dynamic>.from(d)))
+                .where((d) => d.url.startsWith('https://'))
+                .toList(),
+          );
         }
         final rawMods = decoded['mods'];
         if (rawMods is List && rawMods.isNotEmpty) {
@@ -439,10 +708,6 @@ class ArcadePs2ModsService extends ChangeNotifier {
       _lastError = 'Sin pack de mods (mods locales desde manifest).';
       return false;
     }
-    if (targetUrl.isEmpty) {
-      _lastError = 'Sin pack de mods (mods locales desde manifest).';
-      return false;
-    }
     try {
       client = http.Client();
       final req = http.Request('GET', Uri.parse(targetUrl));
@@ -500,6 +765,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
     if (!await modOutDir.exists()) await modOutDir.create(recursive: true);
 
     final appliedFiles = <String>[];
+    final installedAssetMods = <String>{};
     final missingAssetMods = <String>[];
     final iniLines = <String>[
       '; Generado por ArcadePs2ModsService (Inutix Arcade)',
@@ -539,7 +805,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
           break;
         }
       }
-      if (!copiedAnyForMod) {
+      if (copiedAnyForMod) {
+        installedAssetMods.add(mod.id);
+      } else {
         missingAssetMods.add(mod.id);
       }
     }
@@ -574,6 +842,10 @@ class ArcadePs2ModsService extends ChangeNotifier {
       flush: true,
     );
     appliedFiles.add(metaFile.path);
+
+    _installedAssetMods = installedAssetMods;
+    _missingAssetMods = Set<String>.from(missingAssetMods);
+    notifyListeners();
 
     debugPrint(
       '[PS2Mods] Aplicados ${appliedFiles.length} archivos '
@@ -674,9 +946,12 @@ class ArcadePs2ModsService extends ChangeNotifier {
   @visibleForTesting
   void resetForTest({Map<String, bool>? enabled}) {
     _mods = List<ArcadePs2ModItem>.unmodifiable(defaultMods);
+    _downloads = const [];
     _enabled = enabled != null
         ? Map<String, bool>.from(enabled)
         : defaultEnabledMap(_mods);
+    _installedAssetMods = <String>{};
+    _missingAssetMods = <String>{};
     _loaded = true;
     _lastError = null;
   }

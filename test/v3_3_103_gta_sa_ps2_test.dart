@@ -188,11 +188,21 @@ void main() {
       expect(cfg['auto']?['pcsx2_blending_accuracy'], 'basic');
       expect(cfg['auto']?['pcsx2_trilinear_filtering'], 'off');
       expect(cfg['auto']?['pcsx2_anisotropic_filtering'], '0');
-      expect(cfg['quality']?['pcsx2_upscale_multiplier'], '2');
+      expect(cfg['quality']?['pcsx2_upscale_multiplier'], '1');
+      expect(cfg['quality']?['pcsx2_ee_cycle_rate'], '0');
+      expect(cfg['quality']?['pcsx2_ee_cycle_skip'], '0');
+      expect(cfg['quality']?['pcsx2_frame_handover'], 'previous');
       expect(cfg['quality']?['pcsx2_skip_duplicate_frames'], 'enabled');
-      expect(cfg['quality']?['pcsx2_hw_download_mode'], 'accurate');
+      expect(cfg['quality']?['pcsx2_hw_download_mode'], 'unsynchronized');
+      expect(cfg['quality']?['pcsx2_blending_accuracy'], 'basic');
       expect(cfg['quality']?['pcsx2_texture_filtering'], 'bilinear_forced');
+      expect(cfg['quality']?['pcsx2_trilinear_filtering'], 'ps2');
+      expect(cfg['quality']?['pcsx2_anisotropic_filtering'], '2');
       expect(cfg['quality']?['pcsx2_deinterlace_mode'], '0');
+      final autoBuf = int.parse(cfg['auto']!['pcsx2_audio_buffer_ms']!);
+      final qualityBuf = int.parse(cfg['quality']!['pcsx2_audio_buffer_ms']!);
+      expect(qualityBuf, greaterThanOrEqualTo(autoBuf));
+      expect(qualityBuf, 100);
 
       // Por defecto PS2 en gama media/baja usa 'performance'; en alta 'auto' (nunca 'quality').
       final midTier = ArcadeDeviceTier.fromMap(const {
@@ -319,8 +329,17 @@ void main() {
       }
 
       expect(manifestJson['serial'], 'SLUS-20946');
+      expect(manifestJson['modPackUrl'], '');
+      final downloads = manifestJson['downloads'] as List;
+      expect(downloads, isNotEmpty);
+      for (final rawDl in downloads) {
+        final dl = rawDl as Map<String, dynamic>;
+        expect((dl['url'] ?? '').toString(), startsWith('https://'));
+        expect(dl['verifiedStatus'], 200);
+      }
+
       final manifestMods = manifestJson['mods'] as List;
-      expect(manifestMods.length, greaterThanOrEqualTo(12));
+      expect(manifestMods.length, greaterThanOrEqualTo(18));
       final seenIds = <String>{};
       for (final raw in manifestMods) {
         final m = raw as Map<String, dynamic>;
@@ -330,20 +349,45 @@ void main() {
         expect((m['title'] ?? '').toString(), isNotEmpty);
         expect((m['description'] ?? '').toString(), isNotEmpty);
         expect(m['defaultEnabled'], isA<bool>());
+        expect(['core', 'file', 'hybrid'], contains(m['modType']));
         expect(m['relativePaths'], isA<List>());
         expect(m['iniSettings'], isA<Map>());
         expect(m['coreOptions'], isA<Map>());
-        for (final key in (m['coreOptions'] as Map).keys) {
+        if (m['modType'] == 'file' && m['verifiedSource'] != true) {
+          expect(m['defaultEnabled'], isFalse);
+        }
+        final coreOpts = m['coreOptions'] as Map;
+        for (final key in coreOpts.keys) {
           expect(
             ArcadePs2ModsService.validCoreOptionKeys,
             contains(key.toString()),
             reason: 'Clave coreOptions inválida en $id: $key',
           );
         }
+        if (coreOpts.containsKey('pcsx2_audio_buffer_ms')) {
+          expect(
+            int.parse(coreOpts['pcsx2_audio_buffer_ms'].toString()),
+            greaterThanOrEqualTo(100),
+          );
+        }
       }
       expect(
         ArcadePs2ModsService.defaultMods.map((m) => m.id).toList(),
         manifestMods.map((m) => (m as Map)['id'].toString()).toList(),
+      );
+
+      // Verificar estados honestos: core aplicado vs híbrido pendiente vs archivo instalado.
+      mods.resetForTest();
+      expect(mods.statusForMod('no_loading_screens'), ArcadePs2ModStatus.appliedCore);
+      expect(
+        mods.statusForMod('widescreen_16x9'),
+        ArcadePs2ModStatus.coreActiveFilePending,
+      );
+      expect(mods.statusForMod('realistic_handling'), ArcadePs2ModStatus.disabled);
+      await mods.setModEnabled('realistic_handling', true);
+      expect(
+        mods.statusForMod('realistic_handling'),
+        ArcadePs2ModStatus.pendingFile,
       );
     });
 
@@ -753,8 +797,111 @@ void main() {
       expect(engineCpp, contains('gEngine.pendingSurfaceResize.exchange(false'));
       expect(engineCpp, contains('gEngine.pendingHwFboResize.exchange(false'));
 
-      // computeHwFboSize en quality usa 1280x960 completos desde el arranque y lee ps2PerfTier bajo mutex.
-      expect(engineCpp, contains('if (tier == "quality") {\n            fw = maxW;\n            fh = maxH;'));
+      // computeHwFboSize acota al tamaño real de superficie/pantalla y usa videoWidth/Height.
+      final glHdr =
+          File('android/app/src/main/cpp/inutix_gl_renderer.h').readAsStringSync();
+      expect(glHdr, contains('unsigned surfaceWidth() const'));
+      expect(glHdr, contains('unsigned surfaceHeight() const'));
+      expect(engineCpp, contains('maxW = std::min(maxW, surfW);'));
+      expect(engineCpp, contains('maxH = std::min(maxH, surfH);'));
+      expect(pluginKt, contains('minOf(1280, screenW) to minOf(960, screenH)'));
+    });
+
+    testWidgets('Cámara táctil R arrastra sobre área libre, respeta deadzone/minimapa y se desactiva con mando físico', (tester) async {
+      // Helpers de cámara táctil (deadzone, sensibilidad y signos Libretro).
+      expect(
+        ArcadeTouchGamepad.computeTouchCameraAxes(const Offset(4, 3), deadzone: 0.16),
+        (rx: 0, ry: 0),
+      );
+      final rightUp = ArcadeTouchGamepad.computeTouchCameraAxes(
+        const Offset(48, -32),
+        sensitivity: 1.25,
+        deadzone: 0.16,
+      );
+      expect(rightUp.rx, greaterThan(0));
+      expect(rightUp.ry, lessThan(0));
+      expect(
+        ArcadeTouchGamepad.isInMinimapExclusionZone(
+          const Offset(80, 320),
+          840,
+          410,
+          landscape: true,
+          leftHanded: false,
+        ),
+        isTrue,
+      );
+      expect(
+        ArcadeTouchGamepad.isInMinimapExclusionZone(
+          const Offset(420, 180),
+          840,
+          410,
+          landscape: true,
+          leftHanded: false,
+        ),
+        isFalse,
+      );
+
+      final batches = <List<List<int>>>[];
+      Widget buildPad(bool camEnabled) => MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 840,
+                height: 410,
+                child: ArcadeTouchGamepad(
+                  consoleId: 'ps2',
+                  accent: const Color(0xFF3B82F6),
+                  landscape: true,
+                  useAnalogStick: true,
+                  controlScale: 1.0,
+                  opacity: 0.85,
+                  hapticsEnabled: false,
+                  touchCameraEnabled: camEnabled,
+                  onInputBatch: batches.add,
+                ),
+              ),
+            ),
+          );
+
+      // Con touchCameraEnabled=true: arrastrar en el centro del video (fuera de botones/minimapa).
+      await tester.pumpWidget(buildPad(true));
+      await tester.dragFrom(const Offset(420, 180), const Offset(55, -20));
+      await tester.pump();
+      expect(
+        batches.any((b) => b.any((p) => p[0] == 20 && p[1] > 0)),
+        isTrue,
+        reason: 'Arrastre derecho en área libre debe emitir +RX (20 > 0)',
+      );
+      expect(
+        batches.any((b) => b.any((p) => p[0] == 23 && p[1] > 0)),
+        isTrue,
+        reason: 'Arrastre arriba en área libre debe emitir -RY (23 > 0)',
+      );
+      // Al soltar debe resetear ejes R a 0.
+      expect(
+        batches.last.every((p) => p[1] == 0),
+        isTrue,
+      );
+
+      // Al conectar mando físico (touchCameraEnabled=false): arrastre libre NO emite RX/RY.
+      batches.clear();
+      await tester.pumpWidget(buildPad(false));
+      await tester.dragFrom(const Offset(420, 180), const Offset(55, 0));
+      await tester.pump();
+      expect(batches, isEmpty);
+
+      // Verificar soporte nativo de detección conexión/desconexión de mando físico.
+      final nativeDart =
+          File('lib/services/arcade_native_retro_service.dart').readAsStringSync();
+      final screenDart =
+          File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
+      expect(pluginKt, contains('InputManager.InputDeviceListener'));
+      expect(pluginKt, contains('"getConnectedGamepads"'));
+      expect(pluginKt, contains('emitGamepadEvent("disconnected"'));
+      expect(nativeDart, contains('getConnectedGamepadCount'));
+      expect(nativeDart, contains('setRightAnalog('));
+      expect(screenDart, contains('_hasPhysicalGamepad'));
+      expect(screenDart, contains("type == 'disconnected'"));
+      expect(screenDart, contains('touchCameraEnabled:'));
     });
   });
 }

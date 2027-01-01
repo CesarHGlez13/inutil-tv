@@ -378,19 +378,19 @@ class ArcadeNativeRetroService {
       'pcsx2_mtvu': 'enabled',
       'pcsx2_instant_vu1': 'enabled',
       'pcsx2_frame_limiter': 'frontend',
-      'pcsx2_upscale_multiplier': '2',
+      'pcsx2_upscale_multiplier': '1',
       'pcsx2_ee_cycle_rate': '0',
       'pcsx2_ee_cycle_skip': '0',
-      'pcsx2_frame_handover': 'in_step',
+      'pcsx2_frame_handover': 'previous',
       'pcsx2_skip_duplicate_frames': 'enabled',
-      'pcsx2_hw_download_mode': 'accurate',
-      'pcsx2_blending_accuracy': 'medium',
+      'pcsx2_hw_download_mode': 'unsynchronized',
+      'pcsx2_blending_accuracy': 'basic',
       'pcsx2_texture_filtering': 'bilinear_forced',
       'pcsx2_trilinear_filtering': 'ps2',
-      'pcsx2_anisotropic_filtering': '4',
+      'pcsx2_anisotropic_filtering': '2',
       'pcsx2_mipmapping': 'enabled',
       'pcsx2_deinterlace_mode': '0',
-      'pcsx2_audio_buffer_ms': '75',
+      'pcsx2_audio_buffer_ms': '100',
     },
   };
 
@@ -542,13 +542,42 @@ class ArcadeNativeRetroService {
     required int ry,
   }) {
     if (!_isAndroid || slot < 0 || slot >= 4) return;
+    final clx = lx.clamp(-32767, 32767);
+    final cly = ly.clamp(-32767, 32767);
+    final crx = rx.clamp(-32767, 32767);
+    final cry = ry.clamp(-32767, 32767);
+    _slotAxes[slot][0] = clx;
+    _slotAxes[slot][1] = cly;
+    _slotAxes[slot][2] = crx;
+    _slotAxes[slot][3] = cry;
     unawaited(_ch.invokeMethod<bool>('setAnalog', {
       'slot': slot,
-      'lx': lx.clamp(-32767, 32767),
-      'ly': ly.clamp(-32767, 32767),
-      'rx': rx.clamp(-32767, 32767),
-      'ry': ry.clamp(-32767, 32767),
+      'lx': clx,
+      'ly': cly,
+      'rx': crx,
+      'ry': cry,
     }));
+  }
+
+  /// Actualiza únicamente el stick derecho (`analogRX/RY`) preservando el izquierdo (`lx/ly`).
+  void setRightAnalog({
+    required int slot,
+    required int rx,
+    required int ry,
+  }) {
+    if (!_isAndroid || slot < 0 || slot >= 4) return;
+    final prev = _slotAxes[slot];
+    setAnalog(slot: slot, lx: prev[0], ly: prev[1], rx: rx, ry: ry);
+  }
+
+  /// Consulta cuántos mandos físicos Bluetooth/USB (`SOURCE_GAMEPAD`/`SOURCE_JOYSTICK`) hay conectados.
+  Future<int> getConnectedGamepadCount() async {
+    if (!_isAndroid) return 0;
+    try {
+      return (await _ch.invokeMethod<int>('getConnectedGamepads')) ?? 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// Configura el tipo de mando Libretro en un puerto (ej. `5 = RETRO_DEVICE_ANALOG` en PS2).
@@ -905,8 +934,8 @@ class ArcadeNativeRetroService {
     } catch (_) {}
   }
 
-  /// Escucha eventos de mandos físicos (`connected`, `menu_toggle`) enviados por
-  /// `InutixRetroPlugin` desde `MainActivity`.
+  /// Escucha eventos de mandos físicos (`connected`, `disconnected`, `menu_toggle`)
+  /// enviados por `InutixRetroPlugin` desde `MainActivity`.
   void setGamepadEventHandler(void Function(String type, int count)? handler) {
     if (!_isAndroid) return;
     if (handler == null) {
