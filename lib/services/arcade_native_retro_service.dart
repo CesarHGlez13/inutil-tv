@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'arcade_console_profiles.dart';
+
 /// Metadatos de arranque de una sesión nativa Libretro C++ (Android NDK).
 @immutable
 class ArcadeNativeSessionInfo {
@@ -117,16 +119,10 @@ class ArcadeDeviceTier {
   bool get isBatteryLow => batteryPct > 0 && batteryPct < 20;
   bool get shouldForcePerformance => isBatteryLow || isThermalThrottled;
 
-  /// En PS2 sin Vulkan (`software` CPU renderer), gama media/baja arrancan en
-  /// `performance` y gama alta en `auto` (1x nativo), nunca en `quality` (2x).
+  /// Delega la selección inicial al perfil automático por consola:
+  /// nunca asigna `quality` a `ps2`, `psp`, `n64`, `nds` ni `ps1`.
   String recommendedPerfModeForConsole(String consoleId) {
-    if (shouldForcePerformance) return 'performance';
-    if (consoleId.toLowerCase() == 'ps2') {
-      return (tier == 'high' && ps2RecommendedPerfMode != 'performance')
-          ? 'auto'
-          : 'performance';
-    }
-    return recommendedPerfMode;
+    return ArcadeConsoleProfiles.perfTierForConsole(consoleId, this);
   }
 
   factory ArcadeDeviceTier.fromMap(Map<Object?, Object?> map) {

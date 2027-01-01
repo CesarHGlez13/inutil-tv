@@ -1,3 +1,7 @@
+## 3.3.112
+
+- TV retro 100% automatico: perfiles de rendimiento por consola y gama (sin configuracion), BIOS PS1 y NDS empaquetadas y auto-extraidas, solo juegos retro.
+
 ## 3.3.111
 
 - GTA SA PS2: 28 mods hyperrealistas (HD mundo/personajes/armas/vehiculos, SilentPatch, CLEO4, OPL Widescreen) con logica base vs mod y presets Base/Balanceado/Hyperrealista por gama de dispositivo.

@@ -18,6 +18,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import androidx.annotation.Keep
+import io.flutter.FlutterInjector
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -602,6 +603,8 @@ class InutixRetroPlugin(
                             }
                         }
                     }
+                } else if (lastConsoleId == "ps1" || lastConsoleId == "nds") {
+                    ensureBundledBiosFromAssets(sysDir, lastConsoleId)
                 } else if (lastConsoleId == "ps2") {
                     // Preparar estructura esperada por PCSX2-Libretro / LRPS2 / PCEE2.
                     val ps2Sys = File(sysDir, "pcsx2").apply { mkdirs() }
@@ -623,6 +626,7 @@ class InutixRetroPlugin(
                             }
                         }
                     }
+                    ensureBundledBiosFromAssets(sysDir, "ps2")
                     // No arrancar en silencio si falta una BIOS PS2 válida (scph*.bin).
                     val hasPs2Bios = biosDir.listFiles()?.any { f ->
                         val lower = f.name.lowercase()
@@ -1224,6 +1228,73 @@ class InutixRetroPlugin(
         }
         return uri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
             ?: "bios.bin"
+    }
+
+    /** Extrae de forma atómica (`.tmp -> rename`) las BIOS incluidas en `assets/bios/`
+     * para `ps2`, `ps1` y `nds`. Nunca sobrescribe una BIOS válida del usuario (>1 KB). */
+    private fun ensureBundledBiosFromAssets(sysDir: File, consoleId: String) {
+        when (consoleId.lowercase()) {
+            "ps2" -> {
+                val biosDir = File(sysDir, "pcsx2/bios").apply { mkdirs() }
+                val hasValid = biosDir.listFiles()?.any { f ->
+                    val lower = f.name.lowercase()
+                    f.isFile && lower.startsWith("scph") && lower.endsWith(".bin") && f.length() > 1024
+                } == true
+                if (!hasValid) {
+                    extractAssetAtomically("assets/bios/scph30001r.bin", File(biosDir, "scph30001r.bin"))
+                }
+            }
+            "ps1" -> {
+                val hasValid = sysDir.listFiles()?.any { f ->
+                    val lower = f.name.lowercase()
+                    f.isFile && lower.startsWith("scph") && lower.endsWith(".bin") && f.length() > 1024
+                } == true
+                if (!hasValid) {
+                    extractAssetAtomically("assets/bios/scph1001.bin", File(sysDir, "scph1001.bin"))
+                }
+            }
+            "nds" -> {
+                for (name in listOf("bios7.bin", "bios9.bin", "firmware.bin")) {
+                    val dst = File(sysDir, name)
+                    if (!dst.exists() || dst.length() <= 1024L) {
+                        extractAssetAtomically("assets/bios/$name", dst)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractAssetAtomically(assetPath: String, target: File): Boolean {
+        val tmp = File("${target.absolutePath}.tmp")
+        return try {
+            target.parentFile?.mkdirs()
+            val lookupKey = runCatching {
+                FlutterInjector.instance().flutterLoader().getLookupKeyForAsset(assetPath)
+            }.getOrDefault("flutter_assets/$assetPath")
+            val input = runCatching { context.assets.open(lookupKey) }
+                .getOrElse { context.assets.open("flutter_assets/$assetPath") }
+            var total = 0L
+            input.use { src ->
+                FileOutputStream(tmp).use { dst ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val read = src.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        dst.write(buf, 0, read)
+                    }
+                }
+            }
+            if (total <= 1024L) {
+                runCatching { tmp.delete() }
+                return false
+            }
+            if (target.exists()) runCatching { target.delete() }
+            tmp.renameTo(target)
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
     }
 
     private fun releaseSurface() {

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'arcade_boxart_index.dart';
+import 'arcade_console_profiles.dart';
 import 'background_download_service.dart';
 import 'profile_service.dart';
 
@@ -22,6 +23,9 @@ class ArcadeConsole {
   final List<String> extensions;
   final int accentHex;
   final String yearRange;
+  final bool isRetroOnly;
+  final String capacityNote;
+  final String recommendedPerfMode;
 
   const ArcadeConsole({
     required this.id,
@@ -33,6 +37,9 @@ class ArcadeConsole {
     required this.extensions,
     required this.accentHex,
     required this.yearRange,
+    this.isRetroOnly = true,
+    this.capacityNote = '',
+    this.recommendedPerfMode = 'auto',
   });
 }
 
@@ -285,6 +292,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.chd', '.cso', '.iso', '.pbp'],
       accentHex: 0xFF38BDF8,
       yearRange: '2004–2014',
+      isRetroOnly: true,
+      capacityNote: 'PSP: 1 jugador, ROM ~300 MB–1.5 GB',
+      recommendedPerfMode: 'auto',
     ),
     ArcadeConsole(
       id: 'ps2',
@@ -296,6 +306,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.chd', '.iso', '.cso', '.gz'],
       accentHex: 0xFF3B82F6,
       yearRange: '2000–2013',
+      isRetroOnly: true,
+      capacityNote: 'PS2: hasta 2 jugadores, ROM ~2.5 GB',
+      recommendedPerfMode: 'auto',
     ),
     ArcadeConsole(
       id: 'arcade',
@@ -307,6 +320,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.zip'],
       accentHex: 0xFFF97316,
       yearRange: '1986–2004',
+      isRetroOnly: true,
+      capacityNote: 'Arcade: hasta 4 jugadores, ROM ~1–80 MB',
+      recommendedPerfMode: 'quality',
     ),
     ArcadeConsole(
       id: 'ps1',
@@ -318,6 +334,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.chd', '.pbp', '.bin', '.iso', '.zip'],
       accentHex: 0xFF0EA5E9,
       yearRange: '1994–2006',
+      isRetroOnly: true,
+      capacityNote: 'PS1: hasta 4 jugadores (Multitap), ROM ~100–650 MB',
+      recommendedPerfMode: 'auto',
     ),
     ArcadeConsole(
       id: 'snes',
@@ -329,6 +348,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.zip', '.sfc', '.smc'],
       accentHex: 0xFF7C5CFF,
       yearRange: '1990–1999',
+      isRetroOnly: true,
+      capacityNote: 'SNES: hasta 4 jugadores, ROM ~0.3–4 MB',
+      recommendedPerfMode: 'quality',
     ),
     ArcadeConsole(
       id: 'n64',
@@ -340,6 +362,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.z64', '.n64', '.v64', '.zip'],
       accentHex: 0xFF10B981,
       yearRange: '1996–2002',
+      isRetroOnly: true,
+      capacityNote: 'N64: hasta 4 jugadores, ROM ~8–64 MB',
+      recommendedPerfMode: 'auto',
     ),
     ArcadeConsole(
       id: 'nds',
@@ -351,6 +376,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.nds', '.zip'],
       accentHex: 0xFFEC4899,
       yearRange: '2004–2013',
+      isRetroOnly: true,
+      capacityNote: 'NDS: 1 jugador táctil, ROM ~16–256 MB',
+      recommendedPerfMode: 'auto',
     ),
     ArcadeConsole(
       id: 'gba',
@@ -362,6 +390,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.zip', '.gba'],
       accentHex: 0xFF4F46E5,
       yearRange: '2001–2008',
+      isRetroOnly: true,
+      capacityNote: 'GBA: 1 jugador, ROM ~2–16 MB',
+      recommendedPerfMode: 'quality',
     ),
     ArcadeConsole(
       id: 'nes',
@@ -373,6 +404,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.zip', '.nes'],
       accentHex: 0xFFEF4444,
       yearRange: '1983–1995',
+      isRetroOnly: true,
+      capacityNote: 'NES: hasta 2 jugadores, ROM ~32–512 KB',
+      recommendedPerfMode: 'quality',
     ),
     ArcadeConsole(
       id: 'md',
@@ -384,6 +418,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.md', '.gen', '.bin', '.zip'],
       accentHex: 0xFF2563EB,
       yearRange: '1988–1997',
+      isRetroOnly: true,
+      capacityNote: 'Genesis: hasta 2 jugadores, ROM ~0.5–4 MB',
+      recommendedPerfMode: 'quality',
     ),
     ArcadeConsole(
       id: 'gbc',
@@ -397,6 +434,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.gbc', '.zip'],
       accentHex: 0xFFF59E0B,
       yearRange: '1998–2003',
+      isRetroOnly: true,
+      capacityNote: 'GBC: 1 jugador, ROM ~0.5–4 MB',
+      recommendedPerfMode: 'quality',
     ),
     ArcadeConsole(
       id: 'gb',
@@ -408,6 +448,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       extensions: ['.gb', '.zip'],
       accentHex: 0xFF64748B,
       yearRange: '1989–2000',
+      isRetroOnly: true,
+      capacityNote: 'GB: 1 jugador, ROM ~64 KB–2 MB',
+      recommendedPerfMode: 'quality',
     ),
   ];
 
@@ -714,6 +757,17 @@ class ArcadeCatalogService extends ChangeNotifier {
         desc: 'Uno de los mejores RPG de Game Boy Advance, oficialmente en español.',
       ),
       g(
+        id: 'gba_advance_wars',
+        title: 'Advance Wars',
+        consoleId: 'gba',
+        fileName: 'Advance Wars (USA) (Rev 1).zip',
+        boxartOverrideName: 'Advance Wars (USA) (Rev 1)',
+        sizeKb: 2352,
+        genre: 'Puzzle / Estrategia',
+        year: '2001',
+        desc: 'Táctica por turnos brillante y adictiva en el clásico de estrategia de GBA.',
+      ),
+      g(
         id: 'gba_mksc',
         title: 'Mario Kart: Super Circuit',
         consoleId: 'gba',
@@ -944,6 +998,42 @@ class ArcadeCatalogService extends ChangeNotifier {
       ),
 
       // PlayStation 1 (colección abierta Archive.org psxgames · 1 toque en .chd sin login)
+      g(
+        id: 'ps1_crash1',
+        title: 'Crash Bandicoot',
+        consoleId: 'ps1',
+        archiveIdOverride: 'crash-bandicoot-usa_202603',
+        fileName: 'Crash Bandicoot (USA).chd',
+        sizeKb: 453392,
+        genre: 'Plataformas',
+        year: '1996',
+        desc: 'El debut legendario de Crash en las islas Wumpa contra el Dr. Neo Cortex.',
+        boxartOverrideName: 'Crash Bandicoot (USA)',
+      ),
+      g(
+        id: 'ps1_ff7',
+        title: 'Final Fantasy VII',
+        consoleId: 'ps1',
+        archiveIdOverride: 'psx-final-fantasy-vii-usa-patched',
+        fileName: 'Final Fantasy VII (USA) (patched) (Disc 1).chd',
+        sizeKb: 471225,
+        genre: 'Aventura / RPG',
+        year: '1997',
+        desc: 'Cloud Strife, AVALANCHE y Midgar en el RPG que cambió para siempre la era PS1 (Disco 1).',
+        boxartOverrideName: 'Final Fantasy VII (USA) (Disc 1)',
+      ),
+      g(
+        id: 'ps1_revil2',
+        title: 'Resident Evil 2',
+        consoleId: 'ps1',
+        archiveIdOverride: 'resident-evil-2-ps1-europe',
+        fileName: 'Game/.chd/Resident Evil 2 (Europe) (Disc 1).chd',
+        sizeKb: 333582,
+        genre: 'Acción',
+        year: '1998',
+        desc: 'Leon y Claire sobreviven a la caída de Raccoon City en el clásico survival horror (Disco 1).',
+        boxartOverrideName: 'Resident Evil 2 (Europe) (Disc 1)',
+      ),
       g(
         id: 'ps1_crash2',
         title: 'Crash Bandicoot 2: Cortex Strikes Back',
@@ -1415,6 +1505,29 @@ class ArcadeCatalogService extends ChangeNotifier {
 
       // ── Nintendo DS (Doble Pantalla + Táctil Real) ─────────────────────────
       g(
+        id: 'nds_mkds',
+        title: 'Mario Kart DS',
+        consoleId: 'nds',
+        archiveIdOverride: 'mario-kart-ds-usa-en-fr-de-es-it',
+        fileName: 'Mario Kart DS (USA) (En,Fr,De,Es,It).nds',
+        sizeKb: 32768,
+        genre: 'Carreras',
+        year: '2005',
+        desc: '32 pistas clásicas y nuevas, snaking y batallas con Mario y compañía en español.',
+        boxartOverrideName: 'Mario Kart DS (USA) (En,Fr,De,Es,It)',
+      ),
+      g(
+        id: 'nds_pkmn_diamond',
+        title: 'Pokémon Diamond Version',
+        consoleId: 'nds',
+        fileName: 'Pokemon - Diamond Version (USA) (Rev 5).nds',
+        sizeKb: 65536,
+        genre: 'RPG',
+        year: '2007',
+        desc: 'Explora la región de Sinnoh y descubre la leyenda de Dialga en Nintendo DS.',
+        boxartOverrideName: 'Pokemon - Diamond Version (USA) (Rev 5)',
+      ),
+      g(
         id: 'nds_nsmb',
         title: 'New Super Mario Bros.',
         consoleId: 'nds',
@@ -1676,6 +1789,13 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   static const String bundledPs2BiosAsset = 'assets/bios/scph30001r.bin';
   static const String bundledPs2BiosFileName = 'scph30001r.bin';
+  static const String bundledPs1BiosAsset = 'assets/bios/scph1001.bin';
+  static const String bundledPs1BiosFileName = 'scph1001.bin';
+  static const List<String> bundledNdsBiosFiles = [
+    'bios7.bin',
+    'bios9.bin',
+    'firmware.bin',
+  ];
 
   bool _isValidPs2BiosEntity(FileSystemEntity entity) {
     if (entity is! File) return false;
@@ -1683,6 +1803,97 @@ class ArcadeCatalogService extends ChangeNotifier {
     return lower.startsWith('scph') &&
         lower.endsWith('.bin') &&
         entity.lengthSync() > 1024;
+  }
+
+  /// Extrae un único archivo BIOS desde assets de forma atómica (`.tmp -> rename`).
+  Future<bool> _extractBundledBiosFile({
+    required AssetBundle bundle,
+    required String assetPath,
+    required File targetFile,
+  }) async {
+    final tmpFile = File('${targetFile.path}.tmp');
+    try {
+      final data = await bundle.load(assetPath);
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      if (bytes.length <= 1024) {
+        debugPrint(
+          '[ArcadeBIOS] BIOS incluida inválida (${bytes.length} B): $assetPath',
+        );
+        return false;
+      }
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      await tmpFile.rename(targetFile.path);
+      return targetFile.existsSync() && targetFile.lengthSync() > 1024;
+    } catch (e) {
+      debugPrint('[ArcadeBIOS] Error extrayendo BIOS incluida ($assetPath): $e');
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+      return false;
+    }
+  }
+
+  /// Generaliza la extracción automática de BIOS incluidas (`assets/bios/`) para
+  /// `ps2`, `ps1` y `nds`. Nunca sobrescribe una BIOS válida instalada por el usuario.
+  /// Para consolas con `biosRequired == false` devuelve `true` de inmediato.
+  Future<bool> ensureBundledBiosIfNeeded(
+    ArcadeGame game, {
+    Directory? systemDir,
+    AssetBundle? bundle,
+  }) async {
+    final profile = ArcadeConsoleProfiles.byId(game.consoleId);
+    if (!profile.biosRequired) return true;
+    if (game.consoleId == 'ps2') {
+      return ensureBundledPs2BiosIfNeeded(
+        game,
+        systemDir: systemDir,
+        bundle: bundle,
+      );
+    }
+    final targetSystemDir = systemDir ??
+        Directory(
+          p.join((await getApplicationSupportDirectory()).path, 'retro_system'),
+        );
+    final biosDir = profile.biosSubdir.isEmpty
+        ? targetSystemDir
+        : Directory(p.join(targetSystemDir.path, profile.biosSubdir));
+    if (!await biosDir.exists()) {
+      await biosDir.create(recursive: true);
+    }
+    final activeBundle = bundle ?? rootBundle;
+    if (game.consoleId == 'ps1') {
+      for (final entity in biosDir.listSync()) {
+        if (_isValidPs2BiosEntity(entity)) return true;
+      }
+      return _extractBundledBiosFile(
+        bundle: activeBundle,
+        assetPath: bundledPs1BiosAsset,
+        targetFile: File(p.join(biosDir.path, bundledPs1BiosFileName)),
+      );
+    }
+    if (game.consoleId == 'nds') {
+      var allOk = true;
+      for (final name in bundledNdsBiosFiles) {
+        final target = File(p.join(biosDir.path, name));
+        if (target.existsSync() && target.lengthSync() > 1024) {
+          continue;
+        }
+        final ok = await _extractBundledBiosFile(
+          bundle: activeBundle,
+          assetPath: 'assets/bios/$name',
+          targetFile: target,
+        );
+        if (!ok) allOk = false;
+      }
+      return allOk;
+    }
+    return true;
   }
 
   /// Extrae la BIOS PS2 incluida (`assets/bios/scph30001r.bin`) hacia
@@ -1715,32 +1926,12 @@ class ArcadeCatalogService extends ChangeNotifier {
       }
     }
     final targetFile = File(p.join(biosDir.path, fileName));
-    final tmpFile = File('${targetFile.path}.tmp');
-    try {
-      final data = await (bundle ?? rootBundle).load(assetPath);
-      final bytes = data.buffer.asUint8List(
-        data.offsetInBytes,
-        data.lengthInBytes,
-      );
-      if (bytes.length <= 1024) {
-        debugPrint(
-          '[ArcadePS2] BIOS incluida inválida (${bytes.length} B): $assetPath',
-        );
-        return false;
-      }
-      await tmpFile.writeAsBytes(bytes, flush: true);
-      if (await targetFile.exists()) {
-        await targetFile.delete();
-      }
-      await tmpFile.rename(targetFile.path);
-      return _isValidPs2BiosEntity(targetFile);
-    } catch (e) {
-      debugPrint('[ArcadePS2] Error extrayendo BIOS incluida ($assetPath): $e');
-      try {
-        if (await tmpFile.exists()) await tmpFile.delete();
-      } catch (_) {}
-      return false;
-    }
+    final ok = await _extractBundledBiosFile(
+      bundle: bundle ?? rootBundle,
+      assetPath: assetPath,
+      targetFile: targetFile,
+    );
+    return ok && _isValidPs2BiosEntity(targetFile);
   }
 
   /// Verifica y prepara BIOS PS2 (`scph*.bin`) y `GameIndex.yaml` siguiendo el

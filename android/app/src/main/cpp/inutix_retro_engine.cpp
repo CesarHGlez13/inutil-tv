@@ -1265,7 +1265,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["pcsx_rearmed_memcard2"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_neon_enhancement_enable"] = "enabled";
     gEngine.coreVars["pcsx_rearmed_neon_enhancement_no_main"] = "disabled";
-    gEngine.coreVars["pcsx_rearmed_neon_interlace_enable"] = "disabled";
+    gEngine.coreVars["pcsx_rearmed_neon_interlace_enable_v2"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_dithering"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_frameskip_type"] = "disabled";
     // Multitap PS1 en modo auto: activa 3-4 jugadores en juegos compatibles (CTR, Crash Bash, Bomberman) sin romper 1P/2P
@@ -1327,7 +1327,6 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["parallel-n64-rspplugin"] = "hle";
     gEngine.coreVars["parallel-n64-screensize"] = "640x480";
     gEngine.coreVars["parallel-n64-filtering"] = "automatic";
-    gEngine.coreVars["parallel-n64-framerate"] = "original";
     // Nintendo DS (melonDS)
     gEngine.coreVars["melonds_screen_layout"] = "Top/Bottom";
     gEngine.coreVars["melonds_touch_mode"] = "Touch";
@@ -1335,10 +1334,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["melonds_language"] = "Spanish";
     gEngine.coreVars["melonds_boot_directly"] = "enabled";
     // 2D / Arcade (FinalBurn Neo 1.0.0.3 + SNES + GBA + Genesis)
-    gEngine.coreVars["snes9x_frameskip"] = "disabled";
     gEngine.coreVars["mgba_frameskip"] = "0";
     gEngine.coreVars["genesis_plus_gx_blargg_ntsc_filter"] = "disabled";
-    gEngine.coreVars["fba-cpu-speed-adjust"] = "100";
     gEngine.coreVars["fbneo-cpu-speed-adjust"] = "100%";
     gEngine.coreVars["fbneo-frameskip-type"] = "disabled";
     gEngine.coreVars["fbneo-diagnostic-input"] = "None";

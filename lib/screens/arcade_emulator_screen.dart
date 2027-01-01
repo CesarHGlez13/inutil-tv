@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_local_server.dart';
 import '../services/arcade_multiplayer_service.dart';
@@ -124,6 +125,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool _showPs2BootOverlay = false;
   String? _bootError;
   bool _ps2BiosMissing = false;
+  bool _biosMissing = false;
   bool _pickingPs2Bios = false;
   bool _ps2BiosDialogShown = false;
   bool _autoOpenedMultiplayer = false;
@@ -714,14 +716,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           await ArcadeCatalogService.instance
               .ensureArcadeBiosIfNeeded(widget.game);
         }
-        var effectivePerfMode = _perfMode.id;
+        final tierInfo = await _nativeRetro.getDeviceTier();
+        final effectivePerfMode = ArcadeConsoleProfiles.perfTierForConsole(
+          widget.game.consoleId,
+          tierInfo,
+        );
+        _activePerfTier = effectivePerfMode;
+        _biosMissing = false;
+        final supportDir = await getApplicationSupportDirectory();
+        final systemDir = Directory('${supportDir.path}/retro_system');
         if (_isPs2) {
-          final tierInfo = await _nativeRetro.getDeviceTier();
-          if (tierInfo.shouldForcePerformance ||
-              _perfMode == ArcadePerfMode.auto) {
-            effectivePerfMode = tierInfo.recommendedPerfModeForConsole('ps2');
-          }
-          _activePerfTier = effectivePerfMode;
           _fpsGovernor = ArcadeFpsGovernor(
             initialTier: effectivePerfMode,
             forcePerformance: tierInfo.shouldForcePerformance,
@@ -731,8 +735,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           final mods = ArcadePs2ModsService.instance;
           await mods.ensureLoaded();
           mods.setDeviceTier(tierInfo);
-          final supportDir = await getApplicationSupportDirectory();
-          final systemDir = Directory('${supportDir.path}/retro_system');
           var hasPs2Bios =
               await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
             widget.game,
@@ -763,29 +765,25 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
             romDir: widget.romFile.parent,
             systemDir: systemDir,
           );
-          // Enviar opciones de arranque (widescreen, texture_replacements) antes de startSession.
           await _nativeRetro.setPs2Mods(
             widescreen: mods.widescreenEnabled,
             hdTextures: mods.hdTexturesEnabled,
             drawDistance: mods.drawDistanceEnabled,
             fastBoot: mods.noLoadingScreensEnabled,
           );
+        } else if (ArcadeConsoleProfiles.byId(widget.game.consoleId).biosRequired) {
+          final hasBios = await ArcadeCatalogService.instance
+              .ensureBundledBiosIfNeeded(widget.game, systemDir: systemDir);
+          _biosMissing = !hasBios;
         }
         await _server.stop();
         final sramPath = '${saveFile.path}.srm';
-        final session = _isPs2
-            ? await _nativeRetro.startSession(
-                consoleId: widget.game.consoleId,
-                romPath: widget.romFile.path,
-                sramPath: sramPath,
-                perfMode: effectivePerfMode,
-              )
-            : await _nativeRetro.startSession(
-                consoleId: widget.game.consoleId,
-                romPath: widget.romFile.path,
-                sramPath: sramPath,
-                perfMode: _perfMode.id,
-              );
+        final session = await _nativeRetro.startSession(
+          consoleId: widget.game.consoleId,
+          romPath: widget.romFile.path,
+          sramPath: sramPath,
+          perfMode: effectivePerfMode,
+        );
         if (session != null && mounted) {
           if (_isPs2) {
             // DualShock 2 (5 = RETRO_DEVICE_ANALOG): habilita movimiento + cámara.
@@ -1530,40 +1528,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       }
       _showToast(next ? 'Partida en pausa' : 'Partida reanudada');
     } catch (_) {}
-  }
-
-  Future<void> _cyclePerfMode() async {
-    HapticFeedback.selectionClick();
-    final next = switch (_perfMode) {
-      ArcadePerfMode.auto => ArcadePerfMode.performance,
-      ArcadePerfMode.performance => ArcadePerfMode.quality,
-      ArcadePerfMode.quality => ArcadePerfMode.auto,
-    };
-    if (_isNativeActive && _isPs2) {
-      setState(() {
-        _perfMode = next;
-        _activePerfTier = next.id;
-        _menuOpen = false;
-      });
-      _fpsGovernor?.reset(next.id);
-      await _nativeRetro.setPerfTier(next.id);
-      await _savePadPrefs();
-      _showToast('PS2 Rendimiento: ${next.label}');
-      return;
-    }
-    setState(() {
-      _perfMode = next;
-      _menuOpen = false;
-      _ready = false;
-      _controller = null;
-      _nativeSession = null;
-    });
-    _lastSentInputs.clear();
-    _perfBadgeNotifier.value = null;
-    await _nativeRetro.stopSession();
-    await _savePadPrefs();
-    _showToast('Rendimiento: ${next.label} · Aplicando…');
-    await _bootEmulator();
   }
 
   Widget _buildPs2ModTile(ArcadePs2ModsService mods, ArcadePs2ModItem mod) {
@@ -3168,7 +3132,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 runSpacing: 10,
                 alignment: WrapAlignment.center,
                 children: [
-                  if (_ps2BiosMissing)
+                  if (_ps2BiosMissing || _biosMissing)
                     FilledButton.icon(
                       onPressed: _pickingPs2Bios ? null : _pickAndInstallPs2Bios,
                       icon: const Icon(Icons.folder_open_rounded, size: 18),
@@ -3930,15 +3894,38 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                   : 'Pantalla nítida activada');
                             },
                           ),
-                        if (!_isNativeActive || _isPs2)
-                          _HudActionChip(
-                            icon: Icons.speed_rounded,
-                            label: 'Modo: ${_perfMode.label}',
-                            accent: _perfMode == ArcadePerfMode.performance
-                                ? const Color(0xFF10B981)
-                                : accent,
-                            onTap: _cyclePerfMode,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
                           ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.speed_rounded,
+                                size: 14,
+                                color: Color(0xFF10B981),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Rendimiento automático: ${ArcadeConsoleProfiles.perfTierLabel(_activePerfTier)}',
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         if (_isPs2 || widget.game.id == 'ps2_gta_sa')
                           _HudActionChip(
                             icon: Icons.extension_rounded,

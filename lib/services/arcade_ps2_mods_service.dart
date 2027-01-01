@@ -910,11 +910,12 @@ class ArcadePs2ModsService extends ChangeNotifier {
   }
 
   /// Actualiza el tier de hardware en memoria; si no hay preset persistido,
-  /// adopta la recomendación para el dispositivo.
+  /// adopta y aplica automáticamente la recomendación para el dispositivo.
   void setDeviceTier(ArcadeDeviceTier tier) {
     _deviceTier = tier;
     if (!_presetPersisted) {
       _preset = recommendedPresetForTier(tier);
+      _enabled = enabledMapForPreset(_preset, _mods);
     }
     notifyListeners();
   }
