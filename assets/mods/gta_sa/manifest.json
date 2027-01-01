@@ -4,7 +4,7 @@
   "serial": "SLUS-20946",
   "title": "Grand Theft Auto: San Andreas",
   "schemaVersion": 2,
-  "modPackUrl": "https://archive.org/download/gta_sa_mods_pack/gta_sa_mods.zip",
+  "modPackUrl": "",
   "notes": "Las texturas HD y archivos de juego externos no se incluyen en el APK por tamaño y licenciamiento. El gestor copia archivos reales presentes en el dispositivo o descargados al directorio de mods de la ROM y aplica las opciones compatibles de PCSX2-Libretro.",
   "mods": [
     {

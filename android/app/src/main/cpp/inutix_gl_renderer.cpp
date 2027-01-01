@@ -307,12 +307,19 @@ void GlRenderer::drawTexture(GLuint tex,
                              bool rotate90Cw) {
     if (!ready_ || !program_ || tex == 0 || texW == 0 || texH == 0) return;
 
-    if (surfaceW_ == 0 || surfaceH_ == 0) {
+    // Re-consultar siempre la superficie EGL: si setDefaultBufferSize cambió en vivo
+    // (ej. gobernador FPS / cambio de tier PS2), el viewport debe seguir al tamaño real.
+    {
         EGLint qW = 0, qH = 0;
-        eglQuerySurface(display_, surface_, EGL_WIDTH, &qW);
-        eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH);
-        surfaceW_ = qW > 16 ? static_cast<unsigned>(qW) : 960;
-        surfaceH_ = qH > 16 ? static_cast<unsigned>(qH) : 720;
+        if (eglQuerySurface(display_, surface_, EGL_WIDTH, &qW) &&
+            eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH) &&
+            qW > 16 && qH > 16) {
+            surfaceW_ = static_cast<unsigned>(qW);
+            surfaceH_ = static_cast<unsigned>(qH);
+        } else if (surfaceW_ == 0 || surfaceH_ == 0) {
+            surfaceW_ = 960;
+            surfaceH_ = 720;
+        }
     }
 
     // Restablecer estado mínimo por si un core HW_RENDER (PSP/N64) dejó scissor/blend/cull activos

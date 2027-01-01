@@ -733,5 +733,28 @@ void main() {
       expect(screenDart, contains('_showPs2BootOverlay'));
       expect(screenDart, contains("'INICIANDO PS2…'"));
     });
+
+    test('Cambio de tier PS2 en vivo refresca EGLSurface, recrea FBO HW y evita viewport obsoleto', () {
+      // drawTexture debe re-consultar eglQuerySurface en cada frame (no solo si surfaceW_==0).
+      expect(
+        glCpp,
+        contains('if (eglQuerySurface(display_, surface_, EGL_WIDTH, &qW) &&'),
+      );
+      expect(
+        glCpp,
+        isNot(contains('if (surfaceW_ == 0 || surfaceH_ == 0) {\n        EGLint qW = 0')),
+      );
+
+      // nativeSetPerfTier debe programar recreación de superficie EGL y FBO HW en el hilo GL.
+      expect(engineCpp, contains('pendingSurfaceResize'));
+      expect(engineCpp, contains('pendingHwFboResize'));
+      expect(engineCpp, contains('gEngine.pendingSurfaceResize.store(true'));
+      expect(engineCpp, contains('gEngine.pendingHwFboResize.store(true'));
+      expect(engineCpp, contains('gEngine.pendingSurfaceResize.exchange(false'));
+      expect(engineCpp, contains('gEngine.pendingHwFboResize.exchange(false'));
+
+      // computeHwFboSize en quality usa 1280x960 completos desde el arranque y lee ps2PerfTier bajo mutex.
+      expect(engineCpp, contains('if (tier == "quality") {\n            fw = maxW;\n            fh = maxH;'));
+    });
   });
 }

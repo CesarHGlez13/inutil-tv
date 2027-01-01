@@ -148,6 +148,8 @@ struct EngineState {
     ANativeWindow* pendingWindow = nullptr;
     bool hasPendingWindow = false;
     std::atomic<bool> pendingResumeCheck{false};
+    std::atomic<bool> pendingSurfaceResize{false};
+    std::atomic<bool> pendingHwFboResize{false};
 
     std::mutex snapshotMu;
     std::condition_variable snapshotCv;
@@ -500,11 +502,16 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
                                         gEngine.aspectRatio);
         // Si el núcleo escaló por encima del FBO inicial (ej. 3x 1440x816), crecer para el siguiente frame
         if (width > gEngine.gl.hwWidth() || height > gEngine.gl.hwHeight()) {
+            std::string tier;
+            if (gEngine.isPs2Core) {
+                std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+                tier = gEngine.ps2PerfTier;
+            }
             const unsigned maxCapW = gEngine.isPs2Core
-                ? (gEngine.ps2PerfTier == "ultra_low" ? 480u : (gEngine.ps2PerfTier == "quality" ? 1280u : 640u))
+                ? (tier == "ultra_low" ? 480u : (tier == "quality" ? 1280u : 640u))
                 : 1920u;
             const unsigned maxCapH = gEngine.isPs2Core
-                ? (gEngine.ps2PerfTier == "ultra_low" ? 360u : (gEngine.ps2PerfTier == "quality" ? 960u : 480u))
+                ? (tier == "ultra_low" ? 360u : (tier == "quality" ? 960u : 480u))
                 : 1088u;
             const unsigned nw = std::clamp(width, 320u, maxCapW);
             const unsigned nh = std::clamp(height, 240u, maxCapH);
@@ -667,17 +674,27 @@ void computeHwFboSize(unsigned& fw, unsigned& fh) {
         fh = std::max<unsigned>(fh, 544u);
     } else if (gEngine.isPs2Core) {
         // Acotar el FBO PS2 al tier activo para evitar sobre-dimensionarlo a 1920x1088 en software GS.
+        std::string tier;
+        {
+            std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+            tier = gEngine.ps2PerfTier;
+        }
         unsigned maxW = 640u;
         unsigned maxH = 480u;
-        if (gEngine.ps2PerfTier == "ultra_low") {
+        if (tier == "ultra_low") {
             maxW = 480u;
             maxH = 360u;
-        } else if (gEngine.ps2PerfTier == "quality") {
+        } else if (tier == "quality") {
             maxW = 1280u;
             maxH = 960u;
         }
-        fw = std::clamp(gEngine.videoWidth > 0 ? gEngine.videoWidth : maxW, 320u, maxW);
-        fh = std::clamp(gEngine.videoHeight > 0 ? gEngine.videoHeight : maxH, 240u, maxH);
+        if (tier == "quality") {
+            fw = maxW;
+            fh = maxH;
+        } else {
+            fw = std::clamp(gEngine.videoWidth > 0 ? gEngine.videoWidth : maxW, 320u, maxW);
+            fh = std::clamp(gEngine.videoHeight > 0 ? gEngine.videoHeight : maxH, 240u, maxH);
+        }
     }
 }
 
@@ -899,6 +916,27 @@ void emulationLoop() {
                 }
             }
             nextTick = steady_clock::now();
+        }
+        // Recrear EGLSurface y/o FBO HW al cambiar de tier en vivo (crecer o encoger).
+        if (gEngine.pendingSurfaceResize.exchange(false, std::memory_order_acq_rel) &&
+            gEngine.window != nullptr) {
+            int rec = gEngine.gl.recoverSurface(gEngine.window);
+            if (rec == 2 && gEngine.hwRenderEnabled) {
+                unsigned fw = 0, fh = 0;
+                computeHwFboSize(fw, fh);
+                gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+                gEngine.pendingHwFboResize.store(false, std::memory_order_release);
+                if (gEngine.hwCallback.context_reset) {
+                    gEngine.hwCallback.context_reset();
+                }
+            }
+            nextTick = steady_clock::now();
+        }
+        if (gEngine.pendingHwFboResize.exchange(false, std::memory_order_acq_rel) &&
+            gEngine.hwRenderEnabled) {
+            unsigned fw = 0, fh = 0;
+            computeHwFboSize(fw, fh);
+            gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
         }
 
         if (gEngine.pendingReset.exchange(false)) {
@@ -1194,6 +1232,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
         gEngine.coreVars.clear();
     }
     gEngine.coreVarsDirty.store(false, std::memory_order_release);
+    gEngine.pendingSurfaceResize.store(false, std::memory_order_release);
+    gEngine.pendingHwFboResize.store(false, std::memory_order_release);
     gEngine.isPs2Core = (corePath.find("pcsx2") != std::string::npos ||
                          corePath.find("pcee2") != std::string::npos ||
                          corePath.find("lrps2") != std::string::npos);
@@ -1747,6 +1787,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
 
     if (gEngine.isPs2Core) {
         applyPs2CoreOptions(tier, true);
+        gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
+        gEngine.pendingHwFboResize.store(true, std::memory_order_release);
         LOGI("PS2 dynamic perf tier updated -> %s", tier.c_str());
     } else if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
         std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
@@ -1764,6 +1806,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
             gEngine.coreVars["ppsspp_frameskip"] = "disabled";
         }
         gEngine.coreVarsDirty.store(true, std::memory_order_release);
+        gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
+        gEngine.pendingHwFboResize.store(true, std::memory_order_release);
     }
 }
 

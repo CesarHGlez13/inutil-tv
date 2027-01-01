@@ -92,7 +92,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
   static const String prefsKey = 'ps2_gta_sa_mods';
   static const String gameSerial = 'SLUS-20946';
   static const String defaultModPackUrl =
-      'https://archive.org/download/gta_sa_mods_pack/gta_sa_mods.zip';
+      '';
   static const String manifestAssetPath = 'assets/mods/gta_sa/manifest.json';
 
   /// Claves `pcsx2_*` verificadas directamente contra `libretro_pcsx2.so` (PCEE2 arm64-v8a).

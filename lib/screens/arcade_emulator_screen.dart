@@ -1687,10 +1687,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       ),
                     ],
                     const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
+                    if (mods.modPackUrl.isNotEmpty)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
                             onPressed: mods.isDownloading
                                 ? null
                                 : () => unawaited(mods.downloadModPack()),
