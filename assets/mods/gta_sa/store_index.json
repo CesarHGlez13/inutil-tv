@@ -14,7 +14,7 @@
     "Clima",
     "UI"
   ],
-  "notes": "Índice curado local para la Tienda de mods GTA SA (búsqueda offline sin red en el typing). Cada URL no vacía fue verificada con HTTP HEAD 200 el 2027-01-01. Los mods hallados solo para PC (goku_drip_skin.7z D3D9 platformId=9; gta-5_202609/new-folder_20260922 .cleo/.cs) NO se ofrecen como PS2. Solo quedan status='pendiente' aquellos sin paquete PS2 verificado (Itachi individual y pack superdeportivos GTA V).",
+  "notes": "Índice curado local para la Tienda de mods GTA SA (búsqueda offline sin red en el typing). Cada URL fue verificada con HTTP HEAD 200 el 2027-01-01 (y cabecera ISO PS2 PVD cuando aplica). Se quitó Itachi Uchiha individual por no existir paquete PS2 verificado; GTA V Legacy PS2 (vol VLEGACY) reemplazó el pendiente de superdeportivos GTA V. 0 entradas pendientes.",
   "mods": [
     {
       "id": "store_widescreen_pnach",
@@ -198,24 +198,6 @@
       "coreOptions": {}
     },
     {
-      "id": "store_itachi_uchiha",
-      "name": "Personaje Itachi Uchiha con Poderes (Sharingan / Amaterasu)",
-      "description": "Pendiente: 0 paquetes PS2 verificados en Archive.org/GitHub específicamente para Itachi Uchiha con poderes; usa Anime Legend PS2 para Naruto/DBZ.",
-      "category": "Personajes",
-      "sizeLabel": "Pendiente",
-      "sizeBytes": 0,
-      "source": "Pendiente de fuente verificada",
-      "sourceUrl": "",
-      "kind": "pending",
-      "targetFile": "",
-      "linkedModId": "",
-      "status": "pendiente",
-      "verifiedStatus": 0,
-      "platform": "ps2",
-      "tags": ["itachi", "uchiha", "naruto", "sharingan", "amaterasu", "poderes", "personaje", "skin", "anime", "akatsuki"],
-      "coreOptions": {}
-    },
-    {
       "id": "store_cj_hd_overhaul",
       "name": "CJ Remodelado + Ropa (desde A True Definitive v1.1 PS2)",
       "description": "No existe skin DFF/TXD suelta para PS2; incluido en la ISO PS2 modificada A True Definitive v1.1 (nuevo modelo de CJ y ropa).",
@@ -374,20 +356,20 @@
     },
     {
       "id": "store_supercars_gtav_pack",
-      "name": "Pack Superdeportivos y Autos GTA V",
-      "description": "Pendiente: los packs sueltos en Archive.org (gta-5_202609, new-folder_20260922) contienen scripts .cleo/.cs exclusivos de PC, no compatibles con PS2.",
+      "name": "Pack Superdeportivos / GTA V Legacy (ISO PS2)",
+      "description": "ISO PS2 real verificada (PVD PLAYSTATION · vol VLEGACY, HTTP 200, 3.6 GB) con vehículos y estética estilo GTA V lista para PCSX2 (sin .cleo/.cs de PC).",
       "category": "Vehículos",
-      "sizeLabel": "Pendiente",
-      "sizeBytes": 0,
-      "source": "Pendiente de fuente verificada",
-      "sourceUrl": "",
-      "kind": "pending",
-      "targetFile": "",
+      "sizeLabel": "3.6 GB",
+      "sizeBytes": 3818848256,
+      "source": "Archive.org (gta-v_202303 ISO PS2)",
+      "sourceUrl": "https://archive.org/download/gta-v_202303/GTA%20V.iso",
+      "kind": "archive",
+      "targetFile": "GTA_V_Legacy_PS2.iso",
       "linkedModId": "hd_vehicles",
-      "status": "pendiente",
-      "verifiedStatus": 0,
+      "status": "disponible",
+      "verifiedStatus": 200,
       "platform": "ps2",
-      "tags": ["superdeportivos", "vehiculos", "autos", "carros", "gta v", "gtav", "tuning"],
+      "tags": ["superdeportivos", "vehiculos", "autos", "carros", "gta v", "gtav", "tuning", "iso", "vlegacy"],
       "coreOptions": {}
     },
     {

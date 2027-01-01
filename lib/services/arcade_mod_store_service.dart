@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -115,7 +116,10 @@ class ArcadeModDownloadProgress {
   final int receivedBytes;
   final int totalBytes;
   final double speedBytesPerSec;
+  final int activeConnections;
   final bool resumed;
+  final bool fromCache;
+  final String transportLabel;
   final String? error;
 
   const ArcadeModDownloadProgress({
@@ -125,22 +129,54 @@ class ArcadeModDownloadProgress {
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.speedBytesPerSec = 0.0,
+    this.activeConnections = 1,
     this.resumed = false,
+    this.fromCache = false,
+    this.transportLabel = '',
     this.error,
   });
 
   int get percent => (progress.clamp(0.0, 1.0) * 100).round();
 
-  String get speedLabel {
-    if (speedBytesPerSec <= 0) return '';
-    if (speedBytesPerSec >= 1024 * 1024) {
-      return '${(speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+  String get speedLabel => formatSpeed(speedBytesPerSec);
+
+  static String formatSpeed(double bps) {
+    if (bps <= 0) return '';
+    if (bps >= 1024 * 1024) {
+      return '${(bps / (1024 * 1024)).toStringAsFixed(1)} MB/s';
     }
-    if (speedBytesPerSec >= 1024) {
-      return '${(speedBytesPerSec / 1024).round()} KB/s';
+    if (bps >= 1024) {
+      return '${(bps / 1024).round()} KB/s';
     }
-    return '${speedBytesPerSec.round()} B/s';
+    return '${bps.round()} B/s';
   }
+}
+
+/// Resumen agregado global de todas las descargas activas en background.
+@immutable
+class ArcadeModGlobalDownloadSummary {
+  final int activeCount;
+  final int receivedBytes;
+  final int totalBytes;
+  final double progress;
+  final double speedBytesPerSec;
+  final int maxConnections;
+  final bool anyResumed;
+  final bool anyFromCache;
+
+  const ArcadeModGlobalDownloadSummary({
+    required this.activeCount,
+    required this.receivedBytes,
+    required this.totalBytes,
+    required this.progress,
+    required this.speedBytesPerSec,
+    required this.maxConnections,
+    required this.anyResumed,
+    required this.anyFromCache,
+  });
+
+  int get percent => (progress.clamp(0.0, 1.0) * 100).round();
+  String get speedLabel => ArcadeModDownloadProgress.formatSpeed(speedBytesPerSec);
 }
 
 /// Resultado de una instalación local de un mod de la tienda.
@@ -151,6 +187,9 @@ class ArcadeModStoreInstallResult {
   final String localPath;
   final String cheatPath;
   final int bytesWritten;
+  final int connectionsUsed;
+  final bool resumed;
+  final bool fromCache;
   final Map<String, String> appliedCoreOptions;
   final String? error;
 
@@ -160,9 +199,57 @@ class ArcadeModStoreInstallResult {
     this.localPath = '',
     this.cheatPath = '',
     this.bytesWritten = 0,
+    this.connectionsUsed = 1,
+    this.resumed = false,
+    this.fromCache = false,
     this.appliedCoreOptions = const {},
     this.error,
   });
+}
+
+class _ProbeCacheEntry {
+  final Uri resolvedUri;
+  final int totalBytes;
+  final bool acceptRanges;
+  final String etag;
+  final String transportLabel;
+  final DateTime cachedAt;
+
+  const _ProbeCacheEntry({
+    required this.resolvedUri,
+    required this.totalBytes,
+    required this.acceptRanges,
+    required this.etag,
+    required this.transportLabel,
+    required this.cachedAt,
+  });
+}
+
+class _ParallelUnsupportedException implements Exception {
+  final String reason;
+  const _ParallelUnsupportedException(this.reason);
+  @override
+  String toString() => reason;
+}
+
+class _RollingSpeedTracker {
+  static const int _windowMs = 2500;
+  final List<(int ms, int bytes)> _samples = [];
+  int _windowBytes = 0;
+
+  double add(int elapsedMs, int deltaBytes) {
+    if (deltaBytes > 0) {
+      _samples.add((elapsedMs, deltaBytes));
+      _windowBytes += deltaBytes;
+    }
+    final cutoff = elapsedMs - _windowMs;
+    while (_samples.isNotEmpty && _samples.first.$1 < cutoff) {
+      _windowBytes -= _samples.removeAt(0).$2;
+    }
+    if (_samples.isEmpty || _windowBytes <= 0) return 0.0;
+    final spanMs = (elapsedMs - _samples.first.$1).clamp(100, _windowMs);
+    return _windowBytes * 1000.0 / spanMs;
+  }
 }
 
 /// Tienda y buscador local de mods para GTA San Andreas (PS2 · `SLUS-20946`).
@@ -194,6 +281,9 @@ class ArcadeModStoreService extends ChangeNotifier {
   ];
 
   static const Duration connectTimeout = Duration(seconds: 30);
+  static const Duration probeCacheTtl = Duration(minutes: 10);
+  static const int defaultParallelConnections = 4;
+  static const int defaultMinParallelBytes = 1024 * 1024;
   static const Duration _progressNotifyInterval = Duration(milliseconds: 120);
 
   List<ArcadeModStoreItem> _items = const [];
@@ -203,6 +293,7 @@ class ArcadeModStoreService extends ChangeNotifier {
   final Map<String, ArcadeModDownloadProgress> _activeById =
       <String, ArcadeModDownloadProgress>{};
   final Map<String, String> _errorById = <String, String>{};
+  final Map<String, _ProbeCacheEntry> _probeCache = <String, _ProbeCacheEntry>{};
   bool _loaded = false;
 
   /// Notificador global del mod actualmente descargándose (o `null`).
@@ -213,6 +304,11 @@ class ArcadeModStoreService extends ChangeNotifier {
   final ValueNotifier<List<ArcadeModDownloadProgress>> activeDownloadsNotifier =
       ValueNotifier<List<ArcadeModDownloadProgress>>(const []);
 
+  /// Notificador global agregado (`%` total, `MB/s` combinado, conexiones paralelas).
+  final ValueNotifier<ArcadeModGlobalDownloadSummary?>
+      globalDownloadSummaryNotifier =
+      ValueNotifier<ArcadeModGlobalDownloadSummary?>(null);
+
   List<ArcadeModStoreItem> get items => _items;
   List<String> get categories => _categories;
   Set<String> get installedIds => Set<String>.unmodifiable(_installedIds);
@@ -220,6 +316,53 @@ class ArcadeModStoreService extends ChangeNotifier {
   bool get hasActiveDownloads => _activeById.isNotEmpty;
   ArcadeModDownloadProgress? get primaryActiveDownload =>
       _activeById.values.isEmpty ? null : _activeById.values.first;
+  ArcadeModGlobalDownloadSummary? get globalDownloadSummary =>
+      globalDownloadSummaryNotifier.value;
+
+  static ArcadeModGlobalDownloadSummary? summarizeDownloads(
+    List<ArcadeModDownloadProgress> downloads,
+  ) {
+    if (downloads.isEmpty) return null;
+    var received = 0;
+    var total = 0;
+    var speed = 0.0;
+    var maxConn = 1;
+    var anyResumed = false;
+    var anyFromCache = false;
+    var progressSum = 0.0;
+    for (final d in downloads) {
+      received += d.receivedBytes;
+      total += d.totalBytes;
+      speed += d.speedBytesPerSec;
+      if (d.activeConnections > maxConn) maxConn = d.activeConnections;
+      if (d.resumed) anyResumed = true;
+      if (d.fromCache) anyFromCache = true;
+      progressSum += d.progress.clamp(0.0, 1.0);
+    }
+    final aggregateProgress = total > 0 && received > 0
+        ? (received / total).clamp(0.0, 1.0)
+        : (progressSum / downloads.length).clamp(0.0, 1.0);
+    return ArcadeModGlobalDownloadSummary(
+      activeCount: downloads.length,
+      receivedBytes: received,
+      totalBytes: total,
+      progress: aggregateProgress,
+      speedBytesPerSec: speed,
+      maxConnections: maxConn,
+      anyResumed: anyResumed,
+      anyFromCache: anyFromCache,
+    );
+  }
+
+  static http.Client _createTunedHttpClient() {
+    final io = HttpClient()
+      ..maxConnectionsPerHost = 8
+      ..connectionTimeout = connectTimeout
+      ..idleTimeout = const Duration(seconds: 15)
+      ..autoUncompress = false
+      ..userAgent = 'InutixArcade/3.3.118';
+    return IOClient(io);
+  }
 
   bool isInstalled(String modId) => _installedIds.contains(modId);
 
@@ -240,6 +383,7 @@ class ArcadeModStoreService extends ChangeNotifier {
     );
     activeDownloadsNotifier.value = list;
     activeDownloadNotifier.value = list.isEmpty ? null : list.first;
+    globalDownloadSummaryNotifier.value = summarizeDownloads(list);
   }
 
   ArcadeModStoreInstallState stateFor(ArcadeModStoreItem item) {
@@ -261,15 +405,20 @@ class ArcadeModStoreService extends ChangeNotifier {
     return ArcadeModStoreInstallState.available;
   }
 
-  /// Etiqueta de estado lista para UI (`Instalado ✓`, `Pendiente`, `Descargando 42% · 2.4 MB/s`, etc.).
+  /// Etiqueta de estado lista para UI (`Instalado ✓`, `Pendiente`, `Descargando 42% · 2.4 MB/s · 4×`, etc.).
   String statusLabelFor(ArcadeModStoreItem item) {
     final st = stateFor(item);
     if (st == ArcadeModStoreInstallState.downloading) {
+      final active = _activeById[item.id];
       final pct = (progressFor(item.id) * 100).round();
-      final speed = speedLabelFor(item.id);
-      return speed.isNotEmpty
-          ? 'Descargando $pct% · $speed'
-          : 'Descargando $pct%';
+      final parts = <String>[
+        'Descargando $pct%',
+        if (active != null && active.speedLabel.isNotEmpty) active.speedLabel,
+        if (active != null && active.activeConnections > 1)
+          '${active.activeConnections}×',
+        if (active != null && active.resumed) 'reanudado',
+      ];
+      return parts.join(' · ');
     }
     return st.label;
   }
@@ -447,27 +596,40 @@ class ArcadeModStoreService extends ChangeNotifier {
     ArcadeModStoreItem item, {
     Directory? systemDir,
     http.Client? client,
+    int parallelConnections = defaultParallelConnections,
+    int minParallelBytes = defaultMinParallelBytes,
+    bool useCache = true,
     void Function(ArcadeModStoreInstallResult result)? onComplete,
   }) {
     unawaited(
-      installMod(item, systemDir: systemDir, client: client).then((res) {
+      installMod(
+        item,
+        systemDir: systemDir,
+        client: client,
+        parallelConnections: parallelConnections,
+        minParallelBytes: minParallelBytes,
+        useCache: useCache,
+      ).then((res) {
         onComplete?.call(res);
       }),
     );
   }
 
   /// Descarga e instala un mod en `<systemDir>/gta_sa/mods/<id>/` con:
-  /// - reanudación `Range: bytes=` cuando existe `.part` y el servidor anuncia
-  ///   `Accept-Ranges: bytes` en `HEAD`,
-  /// - timeout de 30 s solo para conexión/cabeceras (no corta streams grandes),
-  /// - velocidad real en bytes/s (`MB/s` / `KB/s`) y progreso throttled,
-  /// - copia de `.pnach`/`.cht` a `<systemDir>/pcsx2/cheats/`,
-  /// - sincronización inmediata con `ArcadePs2ModsService.installedAssetMods`
-  ///   y persistencia en `SharedPreferences`.
+  /// - caché local (archivo completo existente o hermano con mismo `targetFile` y tamaño),
+  /// - caché de `HEAD`/redirect (`_probeCache`, TTL 10 min),
+  /// - descarga paralela con 4 conexiones `Range` (`.part.0..3` + `.parts.json`)
+  ///   cuando el servidor anuncia `Accept-Ranges: bytes` y el archivo supera el umbral,
+  /// - fallback automático a stream único y reanudación `Range: bytes=` en `.part`,
+  /// - velocidad real en ventana deslizante (`MB/s` / `KB/s`) y progreso global,
+  /// - sincronización inmediata (sin cerrar/reabrir) con `ArcadePs2ModsService` y UI.
   Future<ArcadeModStoreInstallResult> installMod(
     ArcadeModStoreItem item, {
     Directory? systemDir,
     http.Client? client,
+    int parallelConnections = defaultParallelConnections,
+    int minParallelBytes = defaultMinParallelBytes,
+    bool useCache = true,
   }) async {
     if (!item.isPs2Compatible) {
       return ArcadeModStoreInstallResult(
@@ -506,68 +668,553 @@ class ArcadeModStoreService extends ChangeNotifier {
     notifyListeners();
 
     final ownClient = client == null;
-    final httpClient = client ?? http.Client();
-    IOSink? sink;
-    File? tmpFile;
-    var received = 0;
+    final httpClient = client ?? _createTunedHttpClient();
+    var connectionsUsed = 1;
+    var resumedAny = false;
+    var fromCache = false;
 
     try {
       final resolvedSystemDir = systemDir ??
           Directory(
             p.join((await getApplicationSupportDirectory()).path, 'retro_system'),
           );
-      final modDir = Directory(
-        p.join(resolvedSystemDir.path, 'gta_sa', 'mods', item.id),
+      final modsBaseDir = Directory(
+        p.join(resolvedSystemDir.path, 'gta_sa', 'mods'),
       );
+      final modDir = Directory(p.join(modsBaseDir.path, item.id));
       await modDir.create(recursive: true);
 
       final uri = Uri.parse(item.sourceUrl);
       final fileName = _resolveLocalFileName(item, uri);
       final destFile = File(p.join(modDir.path, fileName));
-      tmpFile = File('${destFile.path}.part');
+      final legacyPartFile = File('${destFile.path}.part');
+      final partsManifestFile = File('${destFile.path}.parts.json');
 
-      var existingBytes = 0;
-      if (await tmpFile.exists()) {
-        existingBytes = await tmpFile.length();
-        received = existingBytes;
-      }
-
-      var canResume = false;
-      var probedTotal = 0;
-      if (existingBytes > 0) {
-        try {
-          final headReq = http.Request('HEAD', uri);
-          final headRes = await httpClient.send(headReq).timeout(connectTimeout);
-          final acceptRanges =
-              (headRes.headers['accept-ranges'] ?? '').toLowerCase();
-          probedTotal = headRes.contentLength ?? 0;
-          await headRes.stream.drain<void>();
-          canResume = acceptRanges.contains('bytes') &&
-              (probedTotal <= 0 || existingBytes < probedTotal);
-        } catch (_) {
-          // Si HEAD falla o no está permitido (405), se reinicia limpio desde 0.
-          canResume = false;
+      // 1) Caché local instantánea antes de abrir sockets.
+      if (useCache) {
+        final cached = await _tryReuseLocalCache(
+          item: item,
+          modsBaseDir: modsBaseDir,
+          destFile: destFile,
+          fileName: fileName,
+          legacyPartFile: legacyPartFile,
+          partsManifestFile: partsManifestFile,
+          expectedTotal: item.sizeBytes,
+        );
+        if (cached != null) {
+          fromCache = true;
+          return await _finalizeInstalledMod(
+            item: item,
+            resolvedSystemDir: resolvedSystemDir,
+            destFile: destFile,
+            fileName: fileName,
+            size: cached,
+            connectionsUsed: 0,
+            resumed: false,
+            fromCache: true,
+          );
         }
       }
 
+      final hasLegacyPart =
+          await legacyPartFile.exists() && await legacyPartFile.length() > 0;
+      final hasPartsManifest = await partsManifestFile.exists();
+      final shouldProbe = hasLegacyPart ||
+          hasPartsManifest ||
+          (parallelConnections > 1 &&
+              (item.sizeBytes <= 0 || item.sizeBytes >= minParallelBytes));
+
+      _ProbeCacheEntry? probe;
+      if (shouldProbe) {
+        probe = await _probeUrl(
+          httpClient,
+          uri,
+          bypassCache: client != null,
+        );
+      }
+
+      final effectiveUri = probe?.resolvedUri ?? uri;
+      final acceptRanges = probe?.acceptRanges ?? false;
+      final probedTotal = probe?.totalBytes ?? 0;
+      final effectiveTotal = probedTotal > 0 ? probedTotal : item.sizeBytes;
+      final transportLabel = probe?.transportLabel ?? 'HTTP/1.1';
+
+      // 2) Segunda verificación de caché si HEAD reveló el tamaño exacto.
+      if (useCache && probedTotal > 0 && probedTotal != item.sizeBytes) {
+        final cached = await _tryReuseLocalCache(
+          item: item,
+          modsBaseDir: modsBaseDir,
+          destFile: destFile,
+          fileName: fileName,
+          legacyPartFile: legacyPartFile,
+          partsManifestFile: partsManifestFile,
+          expectedTotal: probedTotal,
+        );
+        if (cached != null) {
+          fromCache = true;
+          return await _finalizeInstalledMod(
+            item: item,
+            resolvedSystemDir: resolvedSystemDir,
+            destFile: destFile,
+            fileName: fileName,
+            size: cached,
+            connectionsUsed: 0,
+            resumed: false,
+            fromCache: true,
+          );
+        }
+      }
+
+      // 3) Ruta paralela (4 conexiones Range) cuando aplica.
+      final canParallel = parallelConnections > 1 &&
+          !hasLegacyPart &&
+          (acceptRanges || hasPartsManifest) &&
+          effectiveTotal >= minParallelBytes;
+      var downloaded = false;
+
+      if (canParallel) {
+        final parallelCount = parallelConnections.clamp(2, 8);
+        try {
+          final outcome = await _downloadParallel(
+            item: item,
+            httpClient: httpClient,
+            uri: effectiveUri,
+            destFile: destFile,
+            manifestFile: partsManifestFile,
+            totalBytes: effectiveTotal,
+            etag: probe?.etag ?? '',
+            parallelCount: parallelCount,
+            transportLabel: transportLabel,
+          );
+          connectionsUsed = outcome.connectionsUsed;
+          resumedAny = outcome.resumed;
+          downloaded = true;
+        } on _ParallelUnsupportedException {
+          await _cleanupParallelArtifacts(destFile, partsManifestFile);
+          downloaded = false;
+        }
+      }
+
+      // 4) Ruta stream único (con reanudación Range sobre `.part`).
+      if (!downloaded) {
+        final outcome = await _downloadSingleStream(
+          item: item,
+          httpClient: httpClient,
+          uri: effectiveUri,
+          destFile: destFile,
+          tmpFile: legacyPartFile,
+          canResume: acceptRanges && hasLegacyPart,
+          probedTotal: probedTotal,
+          transportLabel: transportLabel,
+        );
+        connectionsUsed = 1;
+        resumedAny = outcome.resumed;
+      }
+
+      final size = await destFile.length();
+      if (size <= 0) {
+        throw const FileSystemException('El archivo descargado está vacío (0 B).');
+      }
+
+      return await _finalizeInstalledMod(
+        item: item,
+        resolvedSystemDir: resolvedSystemDir,
+        destFile: destFile,
+        fileName: fileName,
+        size: size,
+        connectionsUsed: connectionsUsed,
+        resumed: resumedAny,
+        fromCache: fromCache,
+      );
+    } catch (e) {
+      _errorById[item.id] = e.toString();
+      _progressById.remove(item.id);
+      _activeById.remove(item.id);
+      _syncActiveNotifiers();
+      notifyListeners();
+      return ArcadeModStoreInstallResult(
+        success: false,
+        modId: item.id,
+        error: e.toString(),
+      );
+    } finally {
+      if (ownClient) {
+        httpClient.close();
+      }
+    }
+  }
+
+  Future<int?> _tryReuseLocalCache({
+    required ArcadeModStoreItem item,
+    required Directory modsBaseDir,
+    required File destFile,
+    required String fileName,
+    required File legacyPartFile,
+    required File partsManifestFile,
+    required int expectedTotal,
+  }) async {
+    if (await destFile.exists() &&
+        !await legacyPartFile.exists() &&
+        !await partsManifestFile.exists()) {
+      final len = await destFile.length();
+      final sizeOk = expectedTotal > 0 ? len == expectedTotal : len > 0;
+      if (sizeOk) return len;
+    }
+
+    if (expectedTotal <= 0 || !await modsBaseDir.exists()) return null;
+    await for (final entity in modsBaseDir.list(followLinks: false)) {
+      if (entity is! Directory) continue;
+      if (p.basename(entity.path) == item.id) continue;
+      final candidate = File(p.join(entity.path, fileName));
+      if (!await candidate.exists()) continue;
+      if (await File('${candidate.path}.part').exists()) continue;
+      if (await File('${candidate.path}.parts.json').exists()) continue;
+      final candLen = await candidate.length();
+      if (candLen != expectedTotal) continue;
+      try {
+        if (await destFile.exists()) await destFile.delete();
+        await Link(destFile.path).create(candidate.path);
+      } catch (_) {
+        await candidate.copy(destFile.path);
+      }
+      if (await destFile.exists() && await destFile.length() == expectedTotal) {
+        return expectedTotal;
+      }
+    }
+    return null;
+  }
+
+  Future<_ProbeCacheEntry?> _probeUrl(
+    http.Client httpClient,
+    Uri uri, {
+    bool bypassCache = false,
+  }) async {
+    final key = uri.toString();
+    if (!bypassCache) {
+      final cached = _probeCache[key];
+      if (cached != null &&
+          DateTime.now().difference(cached.cachedAt) < probeCacheTtl) {
+        return cached;
+      }
+    }
+    try {
+      final headReq = http.Request('HEAD', uri);
+      final headRes = await httpClient.send(headReq).timeout(connectTimeout);
+      final status = headRes.statusCode;
+      final acceptRanges =
+          (headRes.headers['accept-ranges'] ?? '').toLowerCase().contains('bytes');
+      final total = headRes.contentLength ?? 0;
+      final etag = (headRes.headers['etag'] ?? '').trim();
+      final resolved = headRes.request?.url ?? uri;
+      final altSvc = (headRes.headers['alt-svc'] ?? '').toLowerCase();
+      final transportLabel = altSvc.contains('h2') ? 'HTTP/2' : 'HTTP/1.1';
+      await headRes.stream.drain<void>();
+      if (status >= 200 && status < 400) {
+        final entry = _ProbeCacheEntry(
+          resolvedUri: resolved,
+          totalBytes: total,
+          acceptRanges: acceptRanges,
+          etag: etag,
+          transportLabel: transportLabel,
+          cachedAt: DateTime.now(),
+        );
+        if (!bypassCache) {
+          _probeCache[key] = entry;
+        }
+        return entry;
+      }
+      return null;
+    } catch (_) {
+      // Si HEAD falla o devuelve 405, se continúa con GET limpio.
+      return null;
+    }
+  }
+
+  Future<({int connectionsUsed, bool resumed})> _downloadParallel({
+    required ArcadeModStoreItem item,
+    required http.Client httpClient,
+    required Uri uri,
+    required File destFile,
+    required File manifestFile,
+    required int totalBytes,
+    required String etag,
+    required int parallelCount,
+    required String transportLabel,
+  }) async {
+    List<({int start, int end})> segments;
+    var resumed = false;
+
+    // Cargar manifiesto previo si coincide tamaño y etag.
+    segments = [];
+    if (await manifestFile.exists()) {
+      try {
+        final raw = jsonDecode(await manifestFile.readAsString());
+        if (raw is Map &&
+            raw['total'] == totalBytes &&
+            (raw['etag'] ?? '') == etag &&
+            raw['segments'] is List) {
+          final parsed = <({int start, int end})>[];
+          for (final s in raw['segments'] as List) {
+            if (s is Map) {
+              final st = (s['start'] as num?)?.toInt();
+              final en = (s['end'] as num?)?.toInt();
+              if (st != null && en != null && en >= st) {
+                parsed.add((start: st, end: en));
+              }
+            }
+          }
+          if (parsed.isNotEmpty) {
+            segments = parsed;
+          }
+        }
+      } catch (_) {
+        segments = [];
+      }
+    }
+
+    if (segments.isEmpty) {
+      await _cleanupParallelArtifacts(destFile, manifestFile);
+      final count = parallelCount.clamp(2, 8);
+      final baseSize = totalBytes ~/ count;
+      var cursor = 0;
+      for (var i = 0; i < count; i++) {
+        final isLast = i == count - 1;
+        final end = isLast ? totalBytes - 1 : cursor + baseSize - 1;
+        segments.add((start: cursor, end: end));
+        cursor = end + 1;
+      }
+      await manifestFile.writeAsString(
+        jsonEncode({
+          'total': totalBytes,
+          'etag': etag,
+          'segments': [
+            for (final s in segments) {'start': s.start, 'end': s.end},
+          ],
+        }),
+        flush: true,
+      );
+    }
+
+    final segFiles = <File>[
+      for (var i = 0; i < segments.length; i++) File('${destFile.path}.part.$i'),
+    ];
+    final segExisting = <int>[
+      for (final f in segFiles)
+        await f.exists() ? await f.length() : 0,
+    ];
+    for (var i = 0; i < segments.length; i++) {
+      final expectedLen = segments[i].end - segments[i].start + 1;
+      if (segExisting[i] > expectedLen) {
+        if (await segFiles[i].exists()) await segFiles[i].delete();
+        segExisting[i] = 0;
+      } else if (segExisting[i] > 0) {
+        resumed = true;
+      }
+    }
+
+    var totalReceived = segExisting.fold<int>(0, (acc, v) => acc + v);
+    final tracker = _RollingSpeedTracker();
+    final sw = Stopwatch()..start();
+    var lastNotifyMs = -_progressNotifyInterval.inMilliseconds;
+    var lastProgress = -1.0;
+
+    void emitProgress(int deltaBytes, {bool force = false}) {
+      totalReceived += deltaBytes;
+      final elapsedMs = sw.elapsedMilliseconds;
+      final speedBps = tracker.add(elapsedMs, deltaBytes);
+      final nextProgress = (totalReceived / totalBytes).clamp(0.0, 0.99);
+      _progressById[item.id] = nextProgress;
+      final shouldNotify = force ||
+          (elapsedMs - lastNotifyMs) >= _progressNotifyInterval.inMilliseconds ||
+          (nextProgress - lastProgress).abs() >= 0.02;
+      if (shouldNotify) {
+        lastNotifyMs = elapsedMs;
+        lastProgress = nextProgress;
+        _activeById[item.id] = ArcadeModDownloadProgress(
+          modId: item.id,
+          name: item.name,
+          progress: nextProgress,
+          receivedBytes: totalReceived,
+          totalBytes: totalBytes,
+          speedBytesPerSec: speedBps,
+          activeConnections: segments.length,
+          resumed: resumed,
+          transportLabel: transportLabel,
+        );
+        _syncActiveNotifiers();
+        notifyListeners();
+      }
+    }
+
+    emitProgress(0, force: true);
+
+    Future<void> fetchSegment(int index) async {
+      final seg = segments[index];
+      final expectedLen = seg.end - seg.start + 1;
+      final file = segFiles[index];
+      var have = segExisting[index];
+      if (have >= expectedLen) return;
+
+      Object? lastErr;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        IOSink? segSink;
+        try {
+          if (await file.exists()) {
+            have = await file.length();
+          } else {
+            have = 0;
+          }
+          if (have >= expectedLen) return;
+          final rangeStart = seg.start + have;
+          final req = http.Request('GET', uri);
+          req.headers['Range'] = 'bytes=$rangeStart-${seg.end}';
+          final res = await httpClient.send(req).timeout(connectTimeout);
+          if (res.statusCode == 200) {
+            await res.stream.drain<void>();
+            throw const _ParallelUnsupportedException(
+              'El servidor ignoró cabecera Range (devolvió HTTP 200).',
+            );
+          }
+          if (res.statusCode == 416) {
+            await res.stream.drain<void>();
+            if (await file.exists()) await file.delete();
+            have = 0;
+            continue;
+          }
+          if (res.statusCode != 206) {
+            await res.stream.drain<void>();
+            throw HttpException('HTTP ${res.statusCode} en segmento $index');
+          }
+
+          segSink = file.openWrite(mode: have > 0 ? FileMode.append : FileMode.write);
+          await for (final chunk in res.stream) {
+            final remaining = expectedLen - have;
+            if (remaining <= 0) break;
+            final slice = chunk.length > remaining
+                ? chunk.sublist(0, remaining)
+                : chunk;
+            segSink.add(slice);
+            have += slice.length;
+            emitProgress(slice.length);
+            if (have >= expectedLen) break;
+          }
+          await segSink.flush();
+          await segSink.close();
+          segSink = null;
+
+          if (have >= expectedLen) return;
+          lastErr = FileSystemException(
+            'Segmento $index incompleto ($have/$expectedLen B).',
+          );
+        } on _ParallelUnsupportedException {
+          try {
+            await segSink?.close();
+          } catch (_) {}
+          rethrow;
+        } catch (e) {
+          try {
+            await segSink?.close();
+          } catch (_) {}
+          lastErr = e;
+          if (attempt < 2) {
+            await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+          }
+        }
+      }
+      throw lastErr ??
+          FileSystemException('Fallo persistente descargando segmento $index.');
+    }
+
+    await Future.wait(
+      [for (var i = 0; i < segments.length; i++) fetchSegment(i)],
+      eagerError: true,
+    );
+    sw.stop();
+
+    // Ensamblado streaming constante en RAM.
+    final assemblingFile = File('${destFile.path}.assembling');
+    final outSink = assemblingFile.openWrite(mode: FileMode.write);
+    try {
+      for (final f in segFiles) {
+        await outSink.addStream(f.openRead());
+      }
+      await outSink.flush();
+      await outSink.close();
+    } catch (e) {
+      await outSink.close();
+      if (await assemblingFile.exists()) await assemblingFile.delete();
+      rethrow;
+    }
+
+    final assembledSize = await assemblingFile.length();
+    if (assembledSize != totalBytes) {
+      if (await assemblingFile.exists()) await assemblingFile.delete();
+      throw FileSystemException(
+        'Tamaño ensamblado inválido ($assembledSize != $totalBytes B).',
+      );
+    }
+    if (await destFile.exists()) await destFile.delete();
+    await assemblingFile.rename(destFile.path);
+    await _cleanupParallelArtifacts(destFile, manifestFile);
+
+    return (connectionsUsed: segments.length, resumed: resumed);
+  }
+
+  Future<void> _cleanupParallelArtifacts(File destFile, File manifestFile) async {
+    if (await manifestFile.exists()) {
+      try {
+        await manifestFile.delete();
+      } catch (_) {}
+    }
+    final dir = destFile.parent;
+    final prefix = '${p.basename(destFile.path)}.part.';
+    if (await dir.exists()) {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File && p.basename(entity.path).startsWith(prefix)) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    }
+  }
+
+  Future<({bool resumed})> _downloadSingleStream({
+    required ArcadeModStoreItem item,
+    required http.Client httpClient,
+    required Uri uri,
+    required File destFile,
+    required File tmpFile,
+    required bool canResume,
+    required int probedTotal,
+    required String transportLabel,
+  }) async {
+    IOSink? sink;
+    var existingBytes = 0;
+    var resumeActive = canResume;
+    if (await tmpFile.exists()) {
+      existingBytes = await tmpFile.length();
+    }
+    var received = existingBytes;
+
+    try {
       final req = http.Request('GET', uri);
-      if (canResume && existingBytes > 0) {
+      if (resumeActive && existingBytes > 0) {
         req.headers['Range'] = 'bytes=$existingBytes-';
       }
 
       var res = await httpClient.send(req).timeout(connectTimeout);
-      if (res.statusCode == 416 && canResume) {
-        // Rango inválido o archivo parcial corrupto: reiniciar descarga limpia.
+      if (res.statusCode == 416 && resumeActive) {
         await res.stream.drain<void>();
         if (await tmpFile.exists()) await tmpFile.delete();
         existingBytes = 0;
-        canResume = false;
+        resumeActive = false;
         res = await httpClient
             .send(http.Request('GET', uri))
             .timeout(connectTimeout);
       }
 
-      final isPartial = res.statusCode == 206 && canResume && existingBytes > 0;
+      final isPartial = res.statusCode == 206 && resumeActive && existingBytes > 0;
       if (res.statusCode != 200 && !isPartial) {
         await res.stream.drain<void>();
         throw HttpException('HTTP ${res.statusCode} al descargar ${item.name}');
@@ -580,10 +1227,11 @@ class ArcadeModStoreService extends ChangeNotifier {
                   : existingBytes + (res.contentLength ?? 0))
           : (res.contentLength ?? item.sizeBytes);
 
-      final openMode = isPartial ? FileMode.append : FileMode.write;
-      sink = tmpFile.openWrite(mode: openMode);
+      sink = tmpFile.openWrite(
+        mode: isPartial ? FileMode.append : FileMode.write,
+      );
       received = isPartial ? existingBytes : 0;
-      var sessionReceived = 0;
+      final tracker = _RollingSpeedTracker();
       final sw = Stopwatch()..start();
       var lastNotifyMs = -_progressNotifyInterval.inMilliseconds;
       var lastProgress = -1.0;
@@ -598,6 +1246,7 @@ class ArcadeModStoreService extends ChangeNotifier {
           receivedBytes: received,
           totalBytes: total,
           resumed: true,
+          transportLabel: transportLabel,
         );
         _syncActiveNotifiers();
         notifyListeners();
@@ -606,10 +1255,8 @@ class ArcadeModStoreService extends ChangeNotifier {
       await for (final chunk in res.stream) {
         sink.add(chunk);
         received += chunk.length;
-        sessionReceived += chunk.length;
         final elapsedMs = sw.elapsedMilliseconds;
-        final speedBps =
-            elapsedMs > 0 ? (sessionReceived * 1000.0 / elapsedMs) : 0.0;
+        final speedBps = tracker.add(elapsedMs, chunk.length);
         final nextProgress =
             total > 0 ? (received / total).clamp(0.0, 0.99) : 0.0;
         _progressById[item.id] = nextProgress;
@@ -627,6 +1274,7 @@ class ArcadeModStoreService extends ChangeNotifier {
             totalBytes: total,
             speedBytesPerSec: speedBps,
             resumed: isPartial,
+            transportLabel: transportLabel,
           );
           _syncActiveNotifiers();
           notifyListeners();
@@ -645,85 +1293,106 @@ class ArcadeModStoreService extends ChangeNotifier {
         await destFile.delete();
       }
       await tmpFile.rename(destFile.path);
-      tmpFile = null;
-
-      var cheatPath = '';
-      if (item.isCheatPatch ||
-          fileName.toLowerCase().endsWith('.pnach') ||
-          fileName.toLowerCase().endsWith('.cht')) {
-        final cheatsDir = Directory(
-          p.join(resolvedSystemDir.path, 'pcsx2', 'cheats'),
-        );
-        await cheatsDir.create(recursive: true);
-        final isCht = item.kind == 'cht' ||
-            fileName.toLowerCase().endsWith('.cht');
-        final cheatName = item.targetFile.isNotEmpty
-            ? p.basename(item.targetFile)
-            : (isCht ? defaultChtName : defaultPnachName);
-        final cheatFile = File(p.join(cheatsDir.path, cheatName));
-        await destFile.copy(cheatFile.path);
-        cheatPath = cheatFile.path;
-      }
-
-      _installedIds = Set<String>.from(_installedIds)..add(item.id);
-      await _persistPrefs();
-
-      final ps2Mods = ArcadePs2ModsService.instance;
-      if (item.linkedModId.isNotEmpty) {
-        await ps2Mods.markAssetModInstalled(item.linkedModId, enable: true);
-      }
-
-      // Aplica y devuelve coreOptions válidas actualizadas.
-      final appliedOpts = <String, String>{
-        ...ps2Mods.coreOptionsForMods(),
-        ...installedCoreOptions(),
-        ...item.coreOptions,
-      };
-      appliedOpts.removeWhere(
-        (k, _) => !ArcadePs2ModsService.validCoreOptionKeys.contains(k),
-      );
-
-      _progressById.remove(item.id);
-      _activeById.remove(item.id);
-      _syncActiveNotifiers();
-      notifyListeners();
-
-      return ArcadeModStoreInstallResult(
-        success: true,
-        modId: item.id,
-        localPath: destFile.path,
-        cheatPath: cheatPath,
-        bytesWritten: size,
-        appliedCoreOptions: appliedOpts,
-      );
-    } catch (e) {
-      _errorById[item.id] = e.toString();
-      _progressById.remove(item.id);
-      _activeById.remove(item.id);
+      return (resumed: isPartial);
+    } catch (_) {
       try {
         await sink?.close();
       } catch (_) {}
-      // Conserva el archivo .part si ya tiene bytes para permitir reanudación;
-      // si está vacío (0 B) se elimina para evitar estado corrupto.
-      if (tmpFile != null && await tmpFile.exists()) {
+      if (await tmpFile.exists()) {
         try {
           if (received <= 0 || await tmpFile.length() <= 0) {
             await tmpFile.delete();
           }
         } catch (_) {}
       }
-      _syncActiveNotifiers();
-      notifyListeners();
-      return ArcadeModStoreInstallResult(
-        success: false,
-        modId: item.id,
-        error: e.toString(),
+      rethrow;
+    }
+  }
+
+  Future<ArcadeModStoreInstallResult> _finalizeInstalledMod({
+    required ArcadeModStoreItem item,
+    required Directory resolvedSystemDir,
+    required File destFile,
+    required String fileName,
+    required int size,
+    required int connectionsUsed,
+    required bool resumed,
+    required bool fromCache,
+  }) async {
+    var cheatPath = '';
+    if (item.isCheatPatch ||
+        fileName.toLowerCase().endsWith('.pnach') ||
+        fileName.toLowerCase().endsWith('.cht')) {
+      final cheatsDir = Directory(
+        p.join(resolvedSystemDir.path, 'pcsx2', 'cheats'),
       );
-    } finally {
-      if (ownClient) {
-        httpClient.close();
+      await cheatsDir.create(recursive: true);
+      final isCht = item.kind == 'cht' ||
+          fileName.toLowerCase().endsWith('.cht');
+      final cheatName = item.targetFile.isNotEmpty
+          ? p.basename(item.targetFile)
+          : (isCht ? defaultChtName : defaultPnachName);
+      final cheatFile = File(p.join(cheatsDir.path, cheatName));
+      await destFile.copy(cheatFile.path);
+      cheatPath = cheatFile.path;
+    }
+
+    // Marcar también entradas hermanas que comparten exactamente el mismo paquete remoto.
+    final nextInstalled = Set<String>.from(_installedIds)..add(item.id);
+    final linkedModIds = <String>{
+      if (item.linkedModId.isNotEmpty) item.linkedModId,
+    };
+    if (item.sourceUrl.isNotEmpty && item.sizeBytes > 0) {
+      for (final other in _items) {
+        if (other.isDownloadable &&
+            other.sourceUrl == item.sourceUrl &&
+            other.sizeBytes == item.sizeBytes) {
+          nextInstalled.add(other.id);
+          if (other.linkedModId.isNotEmpty) {
+            linkedModIds.add(other.linkedModId);
+          }
+        }
       }
     }
+
+    // Actualización SÍNCRONA inmediata para que las hojas abiertas pasen a
+    // "Instalado ✓" al instante sin cerrar ni reabrir.
+    _installedIds = nextInstalled;
+    _progressById.remove(item.id);
+    _activeById.remove(item.id);
+    _errorById.remove(item.id);
+    final ps2Mods = ArcadePs2ModsService.instance;
+    if (linkedModIds.isNotEmpty) {
+      ps2Mods.markInstalledAssetsSync(linkedModIds, enable: true);
+    }
+    _syncActiveNotifiers();
+    notifyListeners();
+
+    await _persistPrefs();
+    for (final modId in linkedModIds) {
+      await ps2Mods.markAssetModInstalled(modId, enable: true);
+    }
+
+    final appliedOpts = <String, String>{
+      ...ps2Mods.coreOptionsForMods(),
+      ...installedCoreOptions(),
+      ...item.coreOptions,
+    };
+    appliedOpts.removeWhere(
+      (k, _) => !ArcadePs2ModsService.validCoreOptionKeys.contains(k),
+    );
+
+    return ArcadeModStoreInstallResult(
+      success: true,
+      modId: item.id,
+      localPath: destFile.path,
+      cheatPath: cheatPath,
+      bytesWritten: size,
+      connectionsUsed: connectionsUsed,
+      resumed: resumed,
+      fromCache: fromCache,
+      appliedCoreOptions: appliedOpts,
+    );
   }
 
   static int? _parseContentRangeTotal(String? header) {
@@ -759,6 +1428,7 @@ class ArcadeModStoreService extends ChangeNotifier {
     _progressById.clear();
     _activeById.clear();
     _errorById.clear();
+    _probeCache.clear();
     _syncActiveNotifiers();
     _loaded = true;
     notifyListeners();

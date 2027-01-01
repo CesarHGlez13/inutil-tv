@@ -81,23 +81,19 @@ void main() {
         'store_goku_powers_skin',
         'store_naruto_sasuke_pack',
         'store_gta5_weapons_pack',
+        'store_supercars_gtav_pack',
       ]) {
         final item = store.items.firstWhere((m) => m.id == id);
         expect(item.isDownloadable, isTrue, reason: '$id debe ser descargable PS2');
         expect(item.verifiedStatus, equals(200));
         expect(item.sizeBytes, greaterThan(0));
       }
-      for (final id in ['store_itachi_uchiha', 'store_supercars_gtav_pack']) {
-        final item = store.items.firstWhere((m) => m.id == id);
-        expect(item.isPending, isTrue, reason: '$id sin paquete PS2 verificado');
-        expect(item.sourceUrl, isEmpty);
-      }
+      expect(store.items.any((m) => m.id == 'store_itachi_uchiha'), isFalse);
+      expect(store.items.where((m) => m.isPending), isEmpty);
 
-      final itachi = store.search(query: 'personaje Itachi con poderes');
-      expect(itachi, isNotEmpty);
-      expect(itachi.first.id, equals('store_itachi_uchiha'));
-      expect(itachi.first.isPending, isTrue);
-      expect(store.statusLabelFor(itachi.first), equals('Pendiente'));
+      final supercars = store.search(query: 'superdeportivos gta v');
+      expect(supercars, isNotEmpty);
+      expect(supercars.any((m) => m.id == 'store_supercars_gtav_pack' && m.isDownloadable), isTrue);
 
       final vehicles = store.search(category: 'Vehículos');
       expect(vehicles, isNotEmpty);
@@ -160,7 +156,17 @@ void main() {
       final store = ArcadeModStoreService.instance..loadFromJsonString(raw);
       final tmpSys = await Directory.systemTemp.createTemp('inutix_mod_empty_');
       try {
-        final pendingItem = store.items.firstWhere((m) => m.id == 'store_itachi_uchiha');
+        const pendingItem = ArcadeModStoreItem(
+          id: 'synthetic_pending_mod',
+          name: 'Mod Pendiente Sintético',
+          description: 'Sin URL verificada',
+          category: 'Personajes',
+          sizeLabel: 'Pendiente',
+          source: 'N/A',
+          sourceUrl: '',
+          kind: 'pending',
+          status: 'pendiente',
+        );
         final pendRes = await store.installMod(pendingItem, systemDir: tmpSys);
         expect(pendRes.success, isFalse);
         expect(store.isInstalled(pendingItem.id), isFalse);

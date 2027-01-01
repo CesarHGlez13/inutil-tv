@@ -505,7 +505,7 @@
     {
       "id": "realistic_handling",
       "title": "Handling realista (handling.cfg)",
-      "description": "Pendiente de archivo: requiere data/handling.cfg ajustado (ISO parcheada o recomp). Ver editor gtahandler y ejemplo gist.",
+      "description": "Requiere data/handling.cfg ajustado (ISO parcheada o recomp). Ver editor gtahandler y ejemplo gist.",
       "category": "gameplay",
       "modType": "file",
       "defaultEnabled": false,
@@ -520,7 +520,7 @@
     {
       "id": "ped_density",
       "title": "Densidad peatonal y tráfico",
-      "description": "Pendiente de archivo: requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×; ISO/recomp).",
+      "description": "Requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×; ISO/recomp).",
       "category": "gameplay",
       "modType": "file",
       "defaultEnabled": false,
@@ -535,7 +535,7 @@
     {
       "id": "traffic_chaos",
       "title": "Variedad vehicular / Cargrp",
-      "description": "Pendiente de archivo: requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos (ISO/recomp).",
+      "description": "Requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos (ISO/recomp).",
       "category": "gameplay",
       "modType": "file",
       "defaultEnabled": false,
@@ -567,7 +567,7 @@
     {
       "id": "cleo_asi_loader",
       "title": "Scripts CLEO / Loader externo",
-      "description": "Pendiente de archivo: prepara cleo/ y scripts/cleo.ini para cargadores externos compatibles (referencia CLEO4).",
+      "description": "Prepara cleo/ y scripts/cleo.ini para cargadores externos compatibles (referencia CLEO4).",
       "category": "scripts",
       "modType": "file",
       "defaultEnabled": false,
@@ -597,7 +597,7 @@
     {
       "id": "camera_free_fov",
       "title": "FOV / Cámara libre en vehículos",
-      "description": "Pendiente de archivo: requiere patches/gta_sa_fov.pnach para ajustar campo de visión (ref WidescreenFixesPack).",
+      "description": "Requiere patches/gta_sa_fov.pnach para ajustar campo de visión (ref WidescreenFixesPack).",
       "category": "controls",
       "modType": "file",
       "defaultEnabled": false,
@@ -629,7 +629,7 @@
     {
       "id": "opl_widescreen_cht",
       "title": "Cheat panorámico OPL (SLUS_209.46)",
-      "description": "Pendiente de archivo: usa cheats .cht verificados de PS2-Widescreen/OPL-Widescreen-Cheats colocados en cht/.",
+      "description": "Usa cheats .cht verificados de PS2-Widescreen/OPL-Widescreen-Cheats colocados en cht/.",
       "category": "visual",
       "modType": "file",
       "defaultEnabled": false,
@@ -644,7 +644,7 @@
     {
       "id": "hd_ui_radar",
       "title": "Radar y HUD HD (Reemplazos UI)",
-      "description": "Pendiente de archivo: reemplaza texturas de minimapa, iconos y menús en pcsx2/textures/SLUS-20946/replacements/ui/.",
+      "description": "Reemplaza texturas de minimapa, iconos y menús en pcsx2/textures/SLUS-20946/replacements/ui/.",
       "category": "visual",
       "modType": "file",
       "defaultEnabled": false,

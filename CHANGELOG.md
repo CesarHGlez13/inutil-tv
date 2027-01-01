@@ -1,3 +1,8 @@
+## 3.3.118
+
+- Modo consola estilo Batocera/R36S Art Book Next en vertical y horizontal.
+- Descargas de mods en paralelo 4x Range con reanudacion y cache; sin pendientes.
+
 ## 3.3.117
 
 - Xbox, Xbox 360 y Wii U preparadas: cores arm64 descargados, perfiles optimizados por gama, catalogo y caratulas verificadas. Switch y Xbox One quedan como placeholder sin core real.

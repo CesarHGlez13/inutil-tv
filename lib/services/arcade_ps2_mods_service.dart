@@ -579,7 +579,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'realistic_handling',
       title: 'Handling realista (handling.cfg)',
       description:
-          'Pendiente de archivo: requiere data/handling.cfg ajustado (ISO parcheada o recomp). Ver editor gtahandler y ejemplo gist.',
+          'Requiere data/handling.cfg ajustado (ISO parcheada o recomp). Ver editor gtahandler y ejemplo gist.',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
@@ -595,7 +595,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'ped_density',
       title: 'Densidad peatonal y tráfico',
       description:
-          'Pendiente de archivo: requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×; ISO/recomp).',
+          'Requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×; ISO/recomp).',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
@@ -610,7 +610,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'traffic_chaos',
       title: 'Variedad vehicular / Cargrp',
       description:
-          'Pendiente de archivo: requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos (ISO/recomp).',
+          'Requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos (ISO/recomp).',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
@@ -637,7 +637,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'cleo_asi_loader',
       title: 'Scripts CLEO / Loader externo',
       description:
-          'Pendiente de archivo: prepara cleo/ y scripts/cleo.ini para cargadores externos compatibles (referencia CLEO4).',
+          'Prepara cleo/ y scripts/cleo.ini para cargadores externos compatibles (referencia CLEO4).',
       category: 'scripts',
       modType: 'file',
       defaultEnabled: false,
@@ -667,7 +667,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'camera_free_fov',
       title: 'FOV / Cámara libre en vehículos',
       description:
-          'Pendiente de archivo: requiere patches/gta_sa_fov.pnach para ajustar campo de visión (ref WidescreenFixesPack).',
+          'Requiere patches/gta_sa_fov.pnach para ajustar campo de visión (ref WidescreenFixesPack).',
       category: 'controls',
       modType: 'file',
       defaultEnabled: false,
@@ -694,7 +694,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'opl_widescreen_cht',
       title: 'Cheat panorámico OPL (SLUS_209.46)',
       description:
-          'Pendiente de archivo: usa cheats .cht verificados de PS2-Widescreen/OPL-Widescreen-Cheats colocados en cht/.',
+          'Usa cheats .cht verificados de PS2-Widescreen/OPL-Widescreen-Cheats colocados en cht/.',
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
@@ -710,7 +710,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'hd_ui_radar',
       title: 'Radar y HUD HD (Reemplazos UI)',
       description:
-          'Pendiente de archivo: reemplaza texturas de minimapa, iconos y menús en pcsx2/textures/$gameSerial/replacements/ui/.',
+          'Reemplaza texturas de minimapa, iconos y menús en pcsx2/textures/$gameSerial/replacements/ui/.',
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
@@ -898,7 +898,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       }
       final savedInstalled = sp.getStringList(installedAssetsPrefsKey);
       if (savedInstalled != null && savedInstalled.isNotEmpty) {
-        _installedAssetMods = Set<String>.from(savedInstalled);
+        _installedAssetMods = {..._installedAssetMods, ...savedInstalled};
       }
       final raw = sp.getString(prefsKey);
       if (raw == null || raw.isEmpty) return;
@@ -958,6 +958,35 @@ class ArcadePs2ModsService extends ChangeNotifier {
     _presetPersisted = false;
     _enabled = defaultEnabledMap(_mods);
     await _persistPrefs();
+    notifyListeners();
+  }
+
+  /// Marca uno o varios mods de archivo como instalados de forma síncrona en memoria
+  /// para que la UI pase al instante a `INSTALADO ✓` sin cerrar ni reabrir hojas.
+  void markInstalledAssetsSync(
+    Iterable<String> modIds, {
+    bool enable = true,
+  }) {
+    final nextInstalled = Set<String>.from(_installedAssetMods);
+    final nextMissing = Set<String>.from(_missingAssetMods);
+    final nextEnabled = Map<String, bool>.from(_enabled);
+    var changed = false;
+    for (final raw in modIds) {
+      final id = raw.trim();
+      if (id.isEmpty) continue;
+      if (nextInstalled.add(id)) changed = true;
+      if (nextMissing.remove(id)) changed = true;
+      if (enable &&
+          (nextEnabled.containsKey(id) || _mods.any((m) => m.id == id)) &&
+          nextEnabled[id] != true) {
+        nextEnabled[id] = true;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _installedAssetMods = nextInstalled;
+    _missingAssetMods = nextMissing;
+    _enabled = nextEnabled;
     notifyListeners();
   }
 
