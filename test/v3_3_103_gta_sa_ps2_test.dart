@@ -53,6 +53,7 @@ void main() {
       expect(pluginKt, contains('setPerfTier'));
       expect(pluginKt, contains('setPs2Mods'));
       expect(pluginKt, contains('pcsx2'));
+      expect(pluginKt, contains('ps2_bios_missing'));
 
       final ps2 = ArcadeCatalogService.consoleById('ps2');
       expect(ps2.id, 'ps2');
@@ -83,6 +84,10 @@ void main() {
 
     test('Tiers de rendimiento PS2 y gobernador dinámico de FPS funcionan correctamente', () {
       const cfg = ArcadeNativeRetroService.ps2PerfTierConfig;
+      expect(cfg['ultra_low']?['pcsx2_renderer'], 'software');
+      expect(cfg['performance']?['pcsx2_renderer'], 'software');
+      expect(cfg['auto']?['pcsx2_renderer'], 'software');
+      expect(cfg['quality']?['pcsx2_renderer'], 'software');
       expect(cfg['ultra_low']?['pcsx2_upscale_multiplier'], '1');
       expect(cfg['ultra_low']?['pcsx2_ee_cycle_rate'], '-2');
       expect(cfg['ultra_low']?['pcsx2_hw_download_mode'], 'disabled');
@@ -148,6 +153,7 @@ void main() {
       expect(saved['widescreen_16x9'], isFalse);
 
       final opts = mods.coreOptionsForMods();
+      expect(opts['pcsx2_renderer'], 'software');
       expect(opts['pcsx2_widescreen_patches'], 'disabled');
       expect(opts['pcsx2_aspect_ratio'], '4:3');
 
@@ -233,7 +239,68 @@ void main() {
       expect(engineCpp, contains('nativeSetPs2Mods'));
       expect(engineCpp, contains('nativeGetGlRenderer'));
       expect(engineCpp, contains('coreVarsDirty.exchange'));
+      expect(engineCpp, contains('gEngine.coreVars["pcsx2_renderer"] = "software"'));
+      expect(
+        RegExp(r'\bapplyPs2CoreOptions\(').allMatches(engineCpp).length,
+        greaterThanOrEqualTo(4), // 1 definición + 3 invocaciones reales
+      );
       expect(glCpp, contains('rendererName_'));
+    });
+
+    test('ensurePs2BiosIfNeeded valida ausencia y copia scph*.bin/GameIndex.yaml', () async {
+      final gta = ArcadeCatalogService.featuredClassics
+          .firstWhere((g) => g.id == 'ps2_gta_sa');
+      final tmp = await Directory.systemTemp.createTemp('inutix_ps2_bios_');
+      try {
+        final romDir = Directory('${tmp.path}/rom');
+        final sysDir = Directory('${tmp.path}/sys');
+        await romDir.create(recursive: true);
+        await sysDir.create(recursive: true);
+
+        expect(
+          await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+            gta,
+            romDir: romDir,
+            systemDir: sysDir,
+          ),
+          isFalse,
+        );
+
+        final srcBios = File('${romDir.path}/SCPH-70012.bin');
+        await srcBios.writeAsBytes(List<int>.filled(2048, 0x5A));
+        final srcIndex = File('${romDir.path}/GameIndex.yaml');
+        await srcIndex.writeAsString('SLUS-20946:\n  name: GTA SA\n');
+
+        expect(
+          await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+            gta,
+            romDir: romDir,
+            systemDir: sysDir,
+          ),
+          isTrue,
+        );
+        expect(
+          File('${sysDir.path}/pcsx2/bios/SCPH-70012.bin').existsSync(),
+          isTrue,
+        );
+        expect(
+          File('${sysDir.path}/pcsx2/resources/GameIndex.yaml').existsSync(),
+          isTrue,
+        );
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    });
+
+    test('arcade_emulator_screen envía setPs2Mods antes de startSession', () {
+      final screenDart =
+          File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
+      final bootIdx = screenDart.indexOf('Future<void> _bootEmulator()');
+      final bootSlice = screenDart.substring(bootIdx, bootIdx + 3500);
+      final modsIdx = bootSlice.indexOf('_nativeRetro.setPs2Mods(');
+      final startIdx = bootSlice.indexOf('_nativeRetro.startSession(');
+      expect(modsIdx, greaterThan(0));
+      expect(startIdx, greaterThan(modsIdx));
     });
   });
 }

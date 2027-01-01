@@ -270,9 +270,11 @@ class ArcadeNativeRetroService {
   };
 
   /// Tabla de referencia de perfiles de rendimiento PS2 (PCEE2 Libretro arm64-v8a).
+  /// `vulkan` y `parallel-gs` (GSDeviceVK) requieren presentación Vulkan no implementada
+  /// en el motor nativo actual (solo HW Render GLES); `software` es el único renderer funcional.
   static const Map<String, Map<String, String>> ps2PerfTierConfig = {
     'ultra_low': {
-      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_renderer': 'software',
       'pcsx2_cpu_recompiler': 'enabled',
       'pcsx2_rec_ee': 'enabled',
       'pcsx2_rec_iop': 'enabled',
@@ -296,7 +298,7 @@ class ArcadeNativeRetroService {
       'pcsx2_audio_buffer_ms': '150',
     },
     'performance': {
-      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_renderer': 'software',
       'pcsx2_cpu_recompiler': 'enabled',
       'pcsx2_rec_ee': 'enabled',
       'pcsx2_rec_iop': 'enabled',
@@ -320,7 +322,7 @@ class ArcadeNativeRetroService {
       'pcsx2_audio_buffer_ms': '100',
     },
     'auto': {
-      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_renderer': 'software',
       'pcsx2_cpu_recompiler': 'enabled',
       'pcsx2_rec_ee': 'enabled',
       'pcsx2_rec_iop': 'enabled',
@@ -344,7 +346,7 @@ class ArcadeNativeRetroService {
       'pcsx2_audio_buffer_ms': '100',
     },
     'quality': {
-      'pcsx2_renderer': 'parallel-gs',
+      'pcsx2_renderer': 'software',
       'pcsx2_cpu_recompiler': 'enabled',
       'pcsx2_rec_ee': 'enabled',
       'pcsx2_rec_iop': 'enabled',

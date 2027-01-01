@@ -587,9 +587,33 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           final mods = ArcadePs2ModsService.instance;
           await mods.ensureLoaded();
           final supportDir = await getApplicationSupportDirectory();
+          final systemDir = Directory('${supportDir.path}/retro_system');
+          final hasPs2Bios =
+              await ArcadeCatalogService.instance.ensurePs2BiosIfNeeded(
+            widget.game,
+            romDir: widget.romFile.parent,
+            systemDir: systemDir,
+          );
+          if (!hasPs2Bios) {
+            if (mounted) {
+              setState(() {
+                _bootError =
+                    'Falta la BIOS de PlayStation 2 (scph*.bin). Copia el archivo '
+                    'en retro_system/pcsx2/bios/ o junto a la ROM y vuelve a intentar.';
+              });
+            }
+            return;
+          }
           await mods.applyModsToRomDir(
             romDir: widget.romFile.parent,
-            systemDir: Directory('${supportDir.path}/retro_system'),
+            systemDir: systemDir,
+          );
+          // Enviar opciones de arranque (widescreen, texture_replacements) antes de startSession.
+          await _nativeRetro.setPs2Mods(
+            widescreen: mods.widescreenEnabled,
+            hdTextures: mods.hdTexturesEnabled,
+            drawDistance: mods.drawDistanceEnabled,
+            fastBoot: mods.noLoadingScreensEnabled,
           );
         }
         await _server.stop();
@@ -608,15 +632,6 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 perfMode: _perfMode.id,
               );
         if (session != null && mounted) {
-          if (_isPs2) {
-            final mods = ArcadePs2ModsService.instance;
-            unawaited(_nativeRetro.setPs2Mods(
-              widescreen: mods.widescreenEnabled,
-              hdTextures: mods.hdTexturesEnabled,
-              drawDistance: mods.drawDistanceEnabled,
-              fastBoot: mods.noLoadingScreensEnabled,
-            ));
-          }
           setState(() {
             _nativeSession = session;
             _controller = null;

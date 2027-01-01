@@ -526,7 +526,7 @@ class InutixRetroPlugin(
                     val romDir = File(preparedRom).parentFile
                     romDir?.listFiles()?.forEach { f ->
                         val lower = f.name.lowercase()
-                        if (f.isFile && lower.startsWith("scph") && lower.endsWith(".bin")) {
+                        if (f.isFile && lower.startsWith("scph") && lower.endsWith(".bin") && f.length() > 1024) {
                             val dst = File(biosDir, f.name)
                             if (!dst.exists() || dst.length() != f.length()) {
                                 runCatching { f.copyTo(dst, overwrite = true) }
@@ -537,6 +537,20 @@ class InutixRetroPlugin(
                                 runCatching { f.copyTo(dst, overwrite = true) }
                             }
                         }
+                    }
+                    // No arrancar en silencio si falta una BIOS PS2 válida (scph*.bin).
+                    val hasPs2Bios = biosDir.listFiles()?.any { f ->
+                        val lower = f.name.lowercase()
+                        f.isFile && lower.startsWith("scph") && lower.endsWith(".bin") && f.length() > 1024
+                    } == true
+                    if (!hasPs2Bios) {
+                        releaseSurface()
+                        result.error(
+                            "ps2_bios_missing",
+                            "Falta la BIOS de PlayStation 2 (scph*.bin) en retro_system/pcsx2/bios/ o junto a la ROM.",
+                            null,
+                        )
+                        return
                     }
                 }
 

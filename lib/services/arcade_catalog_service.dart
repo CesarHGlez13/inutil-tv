@@ -1673,6 +1673,76 @@ class ArcadeCatalogService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Verifica y prepara BIOS PS2 (`scph*.bin`) y `GameIndex.yaml` siguiendo el
+  /// patrón de [ensureArcadeBiosIfNeeded]. No descarga BIOS con derechos de autor:
+  /// devuelve `false` si no existe ninguna `scph*.bin` válida para mostrar error explícito.
+  Future<bool> ensurePs2BiosIfNeeded(
+    ArcadeGame game, {
+    Directory? romDir,
+    Directory? systemDir,
+  }) async {
+    if (game.consoleId != 'ps2') return true;
+    Directory targetRomDir;
+    if (romDir != null) {
+      targetRomDir = romDir;
+    } else {
+      await initialize();
+      targetRomDir = Directory(p.join(_baseDir!.path, 'roms', 'ps2'));
+    }
+
+    Directory? biosDir;
+    Directory? resDir;
+    if (systemDir != null) {
+      final ps2Sys = Directory(p.join(systemDir.path, 'pcsx2'));
+      biosDir = Directory(p.join(ps2Sys.path, 'bios'));
+      resDir = Directory(p.join(ps2Sys.path, 'resources'));
+      if (!await biosDir.exists()) await biosDir.create(recursive: true);
+      if (!await resDir.exists()) await resDir.create(recursive: true);
+    }
+
+    bool isValidBios(FileSystemEntity entity) {
+      if (entity is! File) return false;
+      final lower = p.basename(entity.path).toLowerCase();
+      return lower.startsWith('scph') &&
+          lower.endsWith('.bin') &&
+          entity.lengthSync() > 1024;
+    }
+
+    var foundBios = false;
+    if (biosDir != null && await biosDir.exists()) {
+      for (final entity in biosDir.listSync()) {
+        if (isValidBios(entity)) {
+          foundBios = true;
+          break;
+        }
+      }
+    }
+
+    if (await targetRomDir.exists()) {
+      for (final entity in targetRomDir.listSync()) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        final lower = name.toLowerCase();
+        if (isValidBios(entity)) {
+          foundBios = true;
+          if (biosDir != null) {
+            final dst = File(p.join(biosDir.path, name));
+            if (!dst.existsSync() || dst.lengthSync() != entity.lengthSync()) {
+              await entity.copy(dst.path);
+            }
+          }
+        } else if (lower == 'gameindex.yaml' && resDir != null) {
+          final dst = File(p.join(resDir.path, 'GameIndex.yaml'));
+          if (!dst.existsSync() || dst.lengthSync() != entity.lengthSync()) {
+            await entity.copy(dst.path);
+          }
+        }
+      }
+    }
+
+    return foundBios;
+  }
+
   File? localRomFileSync(ArcadeGame game) {
     if (_baseDir == null) return null;
     return File(

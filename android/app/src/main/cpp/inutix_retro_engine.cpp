@@ -644,10 +644,12 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
     // No existen pcsx2_cpu_core, pcsx2_fastboot, pcsx2_system_language,
     // pcsx2_enable_widescreen_patches, pcsx2_ee_sync_mode, pcsx2_speedhacks_presets,
     // pcsx2_frameskip, pcsx2_vsync, pcsx2_deinterlace, pcsx2_texture_scaling ni pcsx2_spu_*.
-    // Nota: pcsx2_renderer acepta vulkan|parallel-gs|software (no OpenGL); parallel-gs usa HW Render GLES.
+    // Nota: pcsx2_renderer acepta vulkan|parallel-gs|software (no OpenGL).
+    // `vulkan` y `parallel-gs` (GSDeviceVK) requieren presentación Vulkan aún no implementada
+    // en este motor (solo HW Render GLES); `software` es el único renderer funcional sin Vulkan.
     std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
     gEngine.ps2PerfTier = perfTier;
-    gEngine.coreVars["pcsx2_renderer"] = "parallel-gs";
+    gEngine.coreVars["pcsx2_renderer"] = "software";
     gEngine.coreVars["pcsx2_cpu_recompiler"] = "enabled";
     gEngine.coreVars["pcsx2_rec_ee"] = "enabled";
     gEngine.coreVars["pcsx2_rec_iop"] = "enabled";
@@ -1261,7 +1263,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["fbneo-memcard-mode"] = "per-game";
     // PlayStation 2 (PCSX2-Libretro / LRPS2 / PCEE2 — Dynarec + tiers dinámicos)
     if (gEngine.isPs2Core) {
-
+        applyPs2CoreOptions(perfMode, false);
     }
 
     void* handle = dlopen(corePath.c_str(), RTLD_LAZY);
@@ -1706,7 +1708,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
     if (tierC) env->ReleaseStringUTFChars(tierJ, tierC);
 
     if (gEngine.isPs2Core) {
-
+        applyPs2CoreOptions(tier, true);
         LOGI("PS2 dynamic perf tier updated -> %s", tier.c_str());
     } else if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
         std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
@@ -1735,17 +1737,30 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPs2Mods(
     jboolean hdTextures,
     jboolean drawDistance,
     jboolean fastBoot) {
-    gEngine.ps2Widescreen = (widescreen == JNI_TRUE);
-    gEngine.ps2HdTextures = (hdTextures == JNI_TRUE);
-    gEngine.ps2DrawDistance = (drawDistance == JNI_TRUE);
-    gEngine.ps2FastBoot = (fastBoot == JNI_TRUE);
+    std::string currentTier;
+    bool ws;
+    bool hd;
+    bool lod;
+    bool fb;
+    {
+        std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+        gEngine.ps2Widescreen = (widescreen == JNI_TRUE);
+        gEngine.ps2HdTextures = (hdTextures == JNI_TRUE);
+        gEngine.ps2DrawDistance = (drawDistance == JNI_TRUE);
+        gEngine.ps2FastBoot = (fastBoot == JNI_TRUE);
+        currentTier = gEngine.ps2PerfTier;
+        ws = gEngine.ps2Widescreen;
+        hd = gEngine.ps2HdTextures;
+        lod = gEngine.ps2DrawDistance;
+        fb = gEngine.ps2FastBoot;
+    }
     if (gEngine.isPs2Core) {
-
+        applyPs2CoreOptions(currentTier, true);
         LOGI("PS2 mods updated (ws=%d hd=%d lod=%d fastBoot=%d)",
-             gEngine.ps2Widescreen ? 1 : 0,
-             gEngine.ps2HdTextures ? 1 : 0,
-             gEngine.ps2DrawDistance ? 1 : 0,
-             gEngine.ps2FastBoot ? 1 : 0);
+             ws ? 1 : 0,
+             hd ? 1 : 0,
+             lod ? 1 : 0,
+             fb ? 1 : 0);
     }
 }
 

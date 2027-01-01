@@ -271,7 +271,11 @@ class ArcadePs2ModsService extends ChangeNotifier {
   /// Calcula las opciones Libretro `pcsx2_*` derivadas de los mods activos.
   Map<String, String> coreOptionsForMods([Map<String, bool>? overrideFlags]) {
     final flags = overrideFlags ?? _enabled;
-    final opts = <String, String>{};
+    // `vulkan`/`parallel-gs` (GSDeviceVK) requieren presentación Vulkan aún no implementada
+    // en el motor nativo actual (solo HW Render GLES); `software` funciona sin Vulkan.
+    final opts = <String, String>{
+      'pcsx2_renderer': 'software',
+    };
     for (final mod in _mods) {
       final active = flags[mod.id] ?? false;
       if (active) {
