@@ -1,3 +1,9 @@
+## 3.3.114
+
+- Caratulas Wii (6.349) en el indice de boxarts y boxart exacto para Wii Sports Resort y Mario Kart Wii.
+- 5 mods GTA SA con URL verificada HTTP 200 (ISO PS2 remaster y CHD Anime Legend); Itachi y superdeportivos quedan pendiente sin inventar URLs.
+- Xbox, Xbox 360, Wii U, Xbox One y Switch documentadas como no compatibles (API/Vulkan sin presentacion).
+
 ## 3.3.113
 
 - Wii (Dolphin) agregada en arm64; Xbox/Wii U/360/One/Switch marcadas como no compatibles en TV.

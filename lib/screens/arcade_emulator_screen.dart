@@ -1802,13 +1802,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           else if (st == ArcadeModStoreInstallState.pending)
             const Padding(
               padding: EdgeInsets.only(top: 6),
-              child: Text(
-                'Pendiente',
-                style: TextStyle(
-                  color: Color(0xFFFCD34D),
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                ),
+              child: Icon(
+                Icons.schedule_rounded,
+                color: Color(0xFFFCD34D),
+                size: 18,
               ),
             )
           else if (st == ArcadeModStoreInstallState.reference)

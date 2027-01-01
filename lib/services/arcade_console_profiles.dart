@@ -448,7 +448,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'No soportada aún — xemu libretro arm64 requiere Android API 29 (app minSdk 24), BIOS/HDD propios y Vulkan — pendiente',
+          'No soportada aún — xemu libretro arm64 (22.0 MB) requiere Android API 29 (app minSdk 24), BIOS/HDD propios y presentación Vulkan — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -462,7 +462,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 estable (xenia 404; xenia_edge nightly API 28 solo Vulkan sin GLES) — pendiente',
+          'Sin core libretro arm64 usable — xenia 404; xenia_edge nightly (32.6 MB) requiere API 28 (minSdk 24) y solo Vulkan (0 refs GLES) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -490,7 +490,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin soporte aún — cemu libretro arm64 requiere Android API 28 (minSdk 24), keys.txt y Vulkan/GL4.1 (motor solo GLES 3.0) — pendiente',
+          'Sin soporte aún — cemu libretro arm64 (22.9 MB) requiere API 28 (minSdk 24), keys.txt y Vulkan (motor solo GLES 3.0) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),
@@ -504,7 +504,8 @@ class ArcadeConsoleProfiles {
       romExtensions: ['.nsp', '.xci'],
       maxPlayers: 4,
       needsAnalogSticks: true,
-      capacityNote: 'Sin core libretro arm64 estable (yuzu/ryujinx 404) — pendiente',
+      capacityNote:
+          'Sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404) — pendiente',
       isHeavy3d: true,
       supported: false,
     ),

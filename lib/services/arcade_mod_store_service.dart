@@ -40,6 +40,7 @@ class ArcadeModStoreItem {
   final String linkedModId;
   final String status;
   final int verifiedStatus;
+  final String platform;
   final List<String> tags;
   final Map<String, String> coreOptions;
 
@@ -57,14 +58,19 @@ class ArcadeModStoreItem {
     this.linkedModId = '',
     required this.status,
     this.verifiedStatus = 0,
+    this.platform = 'ps2',
     this.tags = const [],
     this.coreOptions = const {},
   });
 
+  bool get isPs2Compatible => platform.toLowerCase().trim() == 'ps2';
   bool get isPending => status == 'pendiente' || sourceUrl.trim().isEmpty;
   bool get isReference => kind == 'reference_repo' && !isPending;
   bool get isDownloadable =>
-      !isPending && !isReference && sourceUrl.trim().startsWith('https://');
+      isPs2Compatible &&
+      !isPending &&
+      !isReference &&
+      sourceUrl.trim().startsWith('https://');
   bool get isCheatPatch => kind == 'pnach' || kind == 'cht';
 
   factory ArcadeModStoreItem.fromJson(Map<String, dynamic> j) {
@@ -84,6 +90,7 @@ class ArcadeModStoreItem {
       linkedModId: (j['linkedModId'] ?? '').toString().trim(),
       status: (j['status'] ?? 'pendiente').toString().trim(),
       verifiedStatus: (j['verifiedStatus'] as num?)?.toInt() ?? 0,
+      platform: (j['platform'] ?? 'ps2').toString().trim().toLowerCase(),
       tags: rawTags is List
           ? rawTags.map((e) => e.toString()).toList()
           : const [],
@@ -355,6 +362,13 @@ class ArcadeModStoreService extends ChangeNotifier {
     Directory? systemDir,
     http.Client? client,
   }) async {
+    if (!item.isPs2Compatible) {
+      return ArcadeModStoreInstallResult(
+        success: false,
+        modId: item.id,
+        error: 'Mod solo compatible con ${item.platform.toUpperCase()}; no aplicable en PS2.',
+      );
+    }
     if (item.isPending || !item.isDownloadable) {
       final msg = item.isPending
           ? 'Mod pendiente de fuente verificada (sin URL).'

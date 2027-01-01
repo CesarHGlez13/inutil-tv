@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tubotv/services/arcade_boxart_index.dart';
+import 'package:tubotv/services/arcade_catalog_service.dart';
 import 'package:tubotv/services/arcade_console_profiles.dart';
 import 'package:tubotv/services/arcade_mod_store_service.dart';
 import 'package:tubotv/services/arcade_native_retro_service.dart';
@@ -36,12 +38,20 @@ void main() {
       final seenIds = <String>{};
       for (final item in store.items) {
         expect(seenIds.add(item.id), isTrue, reason: 'ID duplicado: ${item.id}');
+        expect(item.id, isNotEmpty);
+        expect(item.name, isNotEmpty);
+        expect(item.category, isNotEmpty);
+        expect(item.kind, isNotEmpty);
+        expect(item.platform, isIn(['ps2', 'pc']));
         if (item.isPending) {
           expect(item.sourceUrl, isEmpty, reason: '${item.id} pendiente no debe inventar URL');
           expect(item.status, equals('pendiente'));
         } else {
           expect(item.sourceUrl, startsWith('https://'));
           expect(item.verifiedStatus, equals(200));
+          if (item.isDownloadable) {
+            expect(item.sizeBytes, greaterThan(0), reason: '${item.id} requiere sizeBytes > 0');
+          }
         }
         for (final k in item.coreOptions.keys) {
           expect(ArcadePs2ModsService.validCoreOptionKeys, contains(k));
@@ -60,9 +70,28 @@ void main() {
         isTrue,
       );
       expect(
-        gtaVGraphics.any((m) => m.id == 'store_gta5_graphics_preset' && m.isPending),
+        gtaVGraphics.any(
+          (m) => m.id == 'store_gta5_graphics_preset' && !m.isPending && m.verifiedStatus == 200,
+        ),
         isTrue,
       );
+      for (final id in [
+        'store_gta5_graphics_preset',
+        'store_cj_hd_overhaul',
+        'store_goku_powers_skin',
+        'store_naruto_sasuke_pack',
+        'store_gta5_weapons_pack',
+      ]) {
+        final item = store.items.firstWhere((m) => m.id == id);
+        expect(item.isDownloadable, isTrue, reason: '$id debe ser descargable PS2');
+        expect(item.verifiedStatus, equals(200));
+        expect(item.sizeBytes, greaterThan(0));
+      }
+      for (final id in ['store_itachi_uchiha', 'store_supercars_gtav_pack']) {
+        final item = store.items.firstWhere((m) => m.id == id);
+        expect(item.isPending, isTrue, reason: '$id sin paquete PS2 verificado');
+        expect(item.sourceUrl, isEmpty);
+      }
 
       final itachi = store.search(query: 'personaje Itachi con poderes');
       expect(itachi, isNotEmpty);
@@ -192,6 +221,59 @@ void main() {
         expect(profile, isNotNull);
         expect(profile!.supported, isFalse);
         expect(profile.capacityNote, contains('pendiente'));
+      }
+    });
+
+    test('Índice de boxarts incluye wii y resuelve wii_sports_resort y wii_mario_kart exactos', () {
+      final idxBytes = File('assets/arcade_boxarts_index.bin').readAsBytesSync();
+      final rawMap = jsonDecode(utf8.decode(gzip.decode(idxBytes))) as Map<String, dynamic>;
+      expect(rawMap.containsKey('wii'), isTrue, reason: 'Falta clave wii en arcade_boxarts_index.bin');
+      final wiiList = (rawMap['wii'] as List).cast<String>().toSet();
+      expect(wiiList.length, greaterThan(6000));
+
+      final idx = ArcadeBoxartIndex.instance..loadFromGzipBytesForTest(idxBytes);
+      for (final entry in {
+        'wii_sports_resort': 'Wii Sports + Wii Sports Resort (USA) (En,Fr,Es)',
+        'wii_mario_kart': 'Mario Kart Wii (USA)',
+      }.entries) {
+        final game = ArcadeCatalogService.featuredClassics
+            .firstWhere((g) => g.id == entry.key);
+        final resolved = idx.resolveExactName(
+          game.consoleId,
+          existingBoxartUrl: game.boxartUrl,
+          fileName: game.fileName,
+          title: game.title,
+        );
+        expect(resolved, equals(entry.value), reason: 'Boxart mismatch para ${entry.key}');
+        expect(wiiList, contains(resolved));
+      }
+    });
+
+    test('Mod con platform=pc no es descargable ni aplicable en PS2', () async {
+      const pcItem = ArcadeModStoreItem(
+        id: 'test_pc_mod',
+        name: 'PC Only Test',
+        description: 'Solo PC',
+        category: 'Personajes',
+        sizeLabel: '1 MB',
+        sizeBytes: 1024,
+        source: 'Test',
+        sourceUrl: 'https://example.com/mod.7z',
+        kind: 'archive',
+        status: 'disponible',
+        verifiedStatus: 200,
+        platform: 'pc',
+      );
+      expect(pcItem.isPs2Compatible, isFalse);
+      expect(pcItem.isDownloadable, isFalse);
+      final store = ArcadeModStoreService.instance..resetForTest(items: [pcItem]);
+      final tmpSys = await Directory.systemTemp.createTemp('inutix_pc_mod_');
+      try {
+        final res = await store.installMod(pcItem, systemDir: tmpSys);
+        expect(res.success, isFalse);
+        expect(res.error, contains('PC'));
+      } finally {
+        await tmpSys.delete(recursive: true);
       }
     });
   });
