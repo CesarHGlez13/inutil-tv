@@ -1251,7 +1251,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         maxPlayers: 1,
         multiplayerNote: '1J · Compatible con mods (Widescreen, HD, Handling)',
         desc: 'Regalo de Año Nuevo: explora Los Santos, San Fierro y Las Venturas con CJ, soporte para mods reales y perfiles adaptativos.',
-        boxartOverrideName: 'Grand Theft Auto - San Andreas (USA) (v3.00)',
+        boxartOverrideName: 'Grand Theft Auto - San Andreas (USA, Canada) (v3.00)',
       ),
 
       // ── Maquinitas Arcade (Neo Geo · CPS1/2/3 · Reyes del Multijugador) ────

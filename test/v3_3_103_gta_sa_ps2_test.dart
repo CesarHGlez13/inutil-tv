@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tubotv/services/arcade_boxart_index.dart';
 import 'package:tubotv/services/arcade_catalog_service.dart';
 import 'package:tubotv/services/arcade_native_retro_service.dart';
 import 'package:tubotv/services/arcade_ps2_mods_service.dart';
@@ -61,6 +62,57 @@ void main() {
       expect(ps2.extensions, contains('.chd'));
       expect(ArcadeCatalogService.consoleCoreName('ps2'), contains('PCSX2'));
     });
+
+    test(
+      'ArcadeBoxartIndex carga repos ps2/psp y resuelve GTA SA y GTA LCS exactos',
+      () async {
+        final idx = ArcadeBoxartIndex.instance;
+        await idx.ensureLoaded();
+        expect(idx.isLoaded, isTrue);
+
+        final ps2Exact = idx.resolveExactName(
+          'ps2',
+          fileName: 'Grand Theft Auto - San Andreas (USA, Canada) (v3.00)',
+        );
+        expect(ps2Exact, isNotNull);
+        expect(ps2Exact, isNotEmpty);
+        expect(ps2Exact, 'Grand Theft Auto - San Andreas (USA, Canada) (v3.00)');
+
+        final pspExact = idx.resolveExactName(
+          'psp',
+          fileName:
+              'Grand Theft Auto - Liberty City Stories (USA) (En,Fr,De,Es,It) (v3.00)',
+        );
+        expect(pspExact, isNotNull);
+        expect(pspExact, isNotEmpty);
+        expect(
+          pspExact,
+          'Grand Theft Auto - Liberty City Stories (USA) (En,Fr,De,Es,It) (v3.00)',
+        );
+
+        final gta = ArcadeCatalogService.featuredClassics
+            .firstWhere((g) => g.id == 'ps2_gta_sa');
+        expect(
+          gta.boxartUrl,
+          ArcadeCatalogService.buildLibretroBoxartUrl(
+            'Sony_-_PlayStation_2',
+            'Grand Theft Auto - San Andreas (USA, Canada) (v3.00)',
+          ),
+        );
+        final catalogSrc =
+            File('lib/services/arcade_catalog_service.dart').readAsStringSync();
+        final gtaStart = catalogSrc.indexOf("id: 'ps2_gta_sa'");
+        expect(gtaStart, greaterThanOrEqualTo(0));
+        final gtaEnd = catalogSrc.indexOf('\n      ),', gtaStart);
+        expect(gtaEnd, greaterThan(gtaStart));
+        expect(
+          catalogSrc.substring(gtaStart, gtaEnd),
+          contains(
+            "boxartOverrideName: 'Grand Theft Auto - San Andreas (USA, Canada) (v3.00)'",
+          ),
+        );
+      },
+    );
 
     test('GTA San Andreas figura como regalo de Año Nuevo destacado en formato CHD', () {
       final gta = ArcadeCatalogService.featuredClassics
