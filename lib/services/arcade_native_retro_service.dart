@@ -255,9 +255,10 @@ class ArcadeNativeRetroService {
         .cast<Uint8List>();
   }
 
-  /// Las 12 entradas de consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
-  /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64, PSP y PS2.
+  /// Las 13 entradas de consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
+  /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64, PSP, PS2 y Wii.
   static const Set<String> nativeConsoleIds = {
+    'wii',
     'psp',
     'ps2',
     'arcade',
@@ -274,6 +275,7 @@ class ArcadeNativeRetroService {
 
   /// Mapa único consola -> biblioteca compartida Libretro esperada en `jniLibs`.
   static const Map<String, String> consoleCoreFiles = {
+    'wii': 'libretro_dolphin.so',
     'snes': 'libretro_snes9x.so',
     'nes': 'libretro_fceumm.so',
     'md': 'libretro_genesis_plus_gx.so',

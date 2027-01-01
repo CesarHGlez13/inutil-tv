@@ -7,12 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_local_server.dart';
+import '../services/arcade_mod_store_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/arcade_ps2_mods_service.dart';
@@ -137,8 +139,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       widget.game.consoleId == 'ps1' ||
       widget.game.consoleId == 'ps2' ||
       widget.game.consoleId == 'psp' ||
-      widget.game.consoleId == 'n64';
-  // PS1/N64/PSP/PS2: 12 cubre RTT ~120 ms (7.2f) + jitter sin snapshot periódico.
+      widget.game.consoleId == 'n64' ||
+      widget.game.consoleId == 'wii';
+  // PS1/N64/PSP/PS2/Wii: 12 cubre RTT ~120 ms (7.2f) + jitter sin snapshot periódico.
   int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
   @override
@@ -149,7 +152,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _showTouchControls = !TvModeService.instance.isTv;
     _useAnalogStick = widget.game.consoleId == 'n64' ||
         widget.game.consoleId == 'psp' ||
-        widget.game.consoleId == 'ps2';
+        widget.game.consoleId == 'ps2' ||
+        widget.game.consoleId == 'wii';
     _mpHost.addListener(_onMultiplayerChanged);
     _mpHost.setProCallbacks(
       onRtcSignal: _handleHostRtcSignal,
@@ -1530,8 +1534,18 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     } catch (_) {}
   }
 
-  Widget _buildPs2ModTile(ArcadePs2ModsService mods, ArcadePs2ModItem mod) {
+  Widget _buildPs2ModTile(
+    ArcadePs2ModsService mods,
+    ArcadeModStoreService store,
+    ArcadePs2ModItem mod,
+  ) {
     final st = mods.statusForMod(mod.id);
+    final storeDownload =
+        (!mod.isCoreOnly && !mods.isAssetModInstalled(mod.id))
+            ? store.findDownloadForLinkedMod(mod.id)
+            : null;
+    final storeState =
+        storeDownload != null ? store.stateFor(storeDownload) : null;
     final (badgeText, badgeBg, badgeFg) = switch (st) {
       ArcadePs2ModStatus.appliedCore => (
           'CORE ACTIVO',
@@ -1539,7 +1553,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           const Color(0xFF6EE7B7),
         ),
       ArcadePs2ModStatus.appliedFile => (
-          'INSTALADO',
+          'INSTALADO ✓',
           const Color(0xFF3B82F6).withValues(alpha: 0.22),
           const Color(0xFF93C5FD),
         ),
@@ -1571,46 +1585,279 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                   const Color(0xFFFDE68A),
                 ),
     };
-    return SwitchListTile.adaptive(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      activeTrackColor: const Color(0xFF3B82F6),
-      title: Row(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          activeTrackColor: const Color(0xFF3B82F6),
+          title: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  mod.title,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  badgeText,
+                  style: TextStyle(
+                    color: badgeFg,
+                    fontSize: 8.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          subtitle: Text(
+            mod.description,
+            style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+          ),
+          value: mods.isEnabled(mod.id),
+          onChanged: (v) => unawaited(mods.setModEnabled(mod.id, v)),
+        ),
+        if (storeDownload != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                  foregroundColor: const Color(0xFF93C5FD),
+                  backgroundColor:
+                      const Color(0xFF3B82F6).withValues(alpha: 0.14),
+                ),
+                onPressed: storeState == ArcadeModStoreInstallState.downloading
+                    ? null
+                    : () => unawaited(
+                          _installStoreModAndSync(store, mods, storeDownload),
+                        ),
+                icon: storeState == ArcadeModStoreInstallState.downloading
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 1.8),
+                      )
+                    : const Icon(Icons.download_rounded, size: 14),
+                label: Text(
+                  storeState == ArcadeModStoreInstallState.downloading
+                      ? store.statusLabelFor(storeDownload)
+                      : 'Descargar (${storeDownload.sizeLabel})',
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _installStoreModAndSync(
+    ArcadeModStoreService store,
+    ArcadePs2ModsService mods,
+    ArcadeModStoreItem item,
+  ) async {
+    final res = await store.installMod(item);
+    if (!mounted) return;
+    if (res.success) {
+      if (_isNativeActive && res.appliedCoreOptions.isNotEmpty) {
+        await _nativeRetro.setPs2Mods(
+          widescreen: mods.widescreenEnabled,
+          hdTextures: mods.hdTexturesEnabled,
+          drawDistance: mods.drawDistanceEnabled,
+          fastBoot: mods.noLoadingScreensEnabled,
+        );
+      }
+      _showToast('Instalado: ${item.name}');
+    } else {
+      _showToast(res.error ?? 'No se pudo instalar ${item.name}');
+    }
+  }
+
+  Widget _buildStoreModTile(
+    ArcadeModStoreService store,
+    ArcadePs2ModsService mods,
+    ArcadeModStoreItem item,
+  ) {
+    final st = store.stateFor(item);
+    final statusLabel = store.statusLabelFor(item);
+    final (badgeBg, badgeFg) = switch (st) {
+      ArcadeModStoreInstallState.installed => (
+          const Color(0xFF10B981).withValues(alpha: 0.22),
+          const Color(0xFF6EE7B7),
+        ),
+      ArcadeModStoreInstallState.downloading => (
+          const Color(0xFF3B82F6).withValues(alpha: 0.22),
+          const Color(0xFF93C5FD),
+        ),
+      ArcadeModStoreInstallState.pending => (
+          const Color(0xFFF59E0B).withValues(alpha: 0.2),
+          const Color(0xFFFCD34D),
+        ),
+      ArcadeModStoreInstallState.reference => (
+          Colors.white.withValues(alpha: 0.1),
+          Colors.white70,
+        ),
+      ArcadeModStoreInstallState.error => (
+          const Color(0xFFEF4444).withValues(alpha: 0.2),
+          const Color(0xFFFCA5A5),
+        ),
+      ArcadeModStoreInstallState.available => (
+          const Color(0xFF2563EB).withValues(alpha: 0.2),
+          const Color(0xFF93C5FD),
+        ),
+    };
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Flexible(
-            child: Text(
-              mod.title,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 13.5,
-              ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.name,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${item.category} · ${item.sizeLabel} · ${item.source}',
+                  style: const TextStyle(
+                    color: Colors.white54,
+                    fontSize: 10.5,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  item.description,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white60,
+                    fontSize: 10.8,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    statusLabel,
+                    style: TextStyle(
+                      color: badgeFg,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Text(
-              badgeText,
-              style: TextStyle(
-                color: badgeFg,
-                fontSize: 8.5,
-                fontWeight: FontWeight.w800,
+          const SizedBox(width: 8),
+          if (st == ArcadeModStoreInstallState.installed)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Icon(
+                Icons.check_circle_rounded,
+                color: Color(0xFF10B981),
+                size: 20,
+              ),
+            )
+          else if (st == ArcadeModStoreInstallState.pending)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Pendiente',
+                style: TextStyle(
+                  color: Color(0xFFFCD34D),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            )
+          else if (st == ArcadeModStoreInstallState.reference)
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                foregroundColor: Colors.white70,
+              ),
+              onPressed: () => unawaited(
+                launchUrl(
+                  Uri.parse(item.sourceUrl),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+              child: const Text('Ver', style: TextStyle(fontSize: 10.5)),
+            )
+          else
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                backgroundColor:
+                    const Color(0xFF2563EB).withValues(alpha: 0.35),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: st == ArcadeModStoreInstallState.downloading
+                  ? null
+                  : () => unawaited(
+                        _installStoreModAndSync(store, mods, item),
+                      ),
+              icon: st == ArcadeModStoreInstallState.downloading
+                  ? const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 1.8),
+                    )
+                  : const Icon(Icons.download_rounded, size: 14),
+              label: Text(
+                st == ArcadeModStoreInstallState.downloading
+                    ? '${(store.progressFor(item.id) * 100).round()}%'
+                    : 'Descargar',
+                style: const TextStyle(fontSize: 10.5),
               ),
             ),
-          ),
         ],
       ),
-      subtitle: Text(
-        mod.description,
-        style: const TextStyle(color: Colors.white60, fontSize: 11.5),
-      ),
-      value: mods.isEnabled(mod.id),
-      onChanged: (v) => unawaited(mods.setModEnabled(mod.id, v)),
     );
   }
 
@@ -1618,11 +1865,17 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     HapticFeedback.selectionClick();
     setState(() => _menuOpen = false);
     final mods = ArcadePs2ModsService.instance;
-    await mods.ensureLoaded();
+    final store = ArcadeModStoreService.instance;
+    await Future.wait([mods.ensureLoaded(), store.ensureLoaded()]);
     if (_isNativeActive && !_rollbackActive) {
       unawaited(_nativeRetro.setPaused(true));
     }
     if (!mounted) return;
+    final searchCtrl = TextEditingController();
+    Timer? debounce;
+    var debouncedQuery = '';
+    var selectedCategory = 'Todos';
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1631,310 +1884,469 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (sheetCtx) {
-        return ListenableBuilder(
-          listenable: mods,
-          builder: (context, _) {
-            final recommendedPreset =
-                ArcadePs2ModsService.recommendedPresetForTier(mods.deviceTier);
-            final baseMods = mods.baseMods;
-            final fileMods = mods.fileAndHybridMods;
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return ListenableBuilder(
+              listenable: Listenable.merge([mods, store]),
+              builder: (context, _) {
+                final recommendedPreset =
+                    ArcadePs2ModsService.recommendedPresetForTier(mods.deviceTier);
+                final baseMods = mods.baseMods;
+                final fileMods = mods.fileAndHybridMods;
+                final storeResults = store.search(
+                  query: debouncedQuery,
+                  category: selectedCategory,
+                );
+                final categories = <String>['Todos', ...store.categories];
+                return SafeArea(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      18,
+                      16,
+                      18,
+                      20 + MediaQuery.of(context).viewInsets.bottom,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: 34,
-                          height: 34,
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: const Color(0xFF3B82F6)
-                                  .withValues(alpha: 0.45),
+                        Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: const Color(0xFF3B82F6)
+                                      .withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Image.asset(
+                                'assets/logo.png',
+                                fit: BoxFit.contain,
+                              ),
                             ),
-                          ),
-                          child: Image.asset(
-                            'assets/logo.png',
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text(
-                                    'INUTIX',
-                                    style: TextStyle(
-                                      color: Color(0xFF60A5FA),
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 1.8,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 1.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF3B82F6)
-                                          .withValues(alpha: 0.2),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      '${mods.mods.where((m) => mods.isEnabled(m.id)).length}/${mods.mods.length} activos',
-                                      style: const TextStyle(
-                                        color: Color(0xFF93C5FD),
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w700,
+                                  Row(
+                                    children: [
+                                      const Text(
+                                        'INUTIX',
+                                        style: TextStyle(
+                                          color: Color(0xFF60A5FA),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 1.8,
+                                        ),
                                       ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF3B82F6)
+                                              .withValues(alpha: 0.2),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          '${mods.mods.where((m) => mods.isEnabled(m.id)).length}/${mods.mods.length} activos',
+                                          style: const TextStyle(
+                                            color: Color(0xFF93C5FD),
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const Text(
+                                    'Mods GTA San Andreas (PS2)',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
                                 ],
                               ),
-                              const Text(
-                                'Mods GTA San Andreas (PS2)',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
-                                ),
+                            ),
+                            IconButton(
+                              tooltip: 'Restablecer mods',
+                              onPressed: () => unawaited(mods.resetDefaults()),
+                              icon: const Icon(
+                                Icons.restart_alt_rounded,
+                                color: Colors.white70,
+                                size: 20,
                               ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Restablecer mods',
-                          onPressed: () => unawaited(mods.resetDefaults()),
-                          icon: const Icon(
-                            Icons.restart_alt_rounded,
-                            color: Colors.white70,
-                            size: 20,
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: () => Navigator.of(sheetCtx).pop(),
-                          icon: const Icon(Icons.close_rounded, color: Colors.white70),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        for (final p in ArcadePs2ModPreset.values) ...[
-                          Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(
-                                right: p != ArcadePs2ModPreset.hyperrealistic
-                                    ? 6
-                                    : 0,
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.of(sheetCtx).pop(),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                color: Colors.white70,
                               ),
-                              child: ChoiceChip(
-                                label: Center(
-                                  child: Text(
-                                    p.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: mods.preset == p
-                                          ? Colors.white
-                                          : Colors.white70,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: searchCtrl,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText:
+                                'Buscar mods (ej. GTA V gráficos, Itachi)...',
+                            hintStyle: const TextStyle(
+                              color: Colors.white38,
+                              fontSize: 12.2,
+                            ),
+                            prefixIcon: const Icon(
+                              Icons.search_rounded,
+                              color: Colors.white54,
+                              size: 18,
+                            ),
+                            suffixIcon: searchCtrl.text.isEmpty
+                                ? null
+                                : IconButton(
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      color: Colors.white54,
+                                      size: 16,
                                     ),
+                                    onPressed: () {
+                                      debounce?.cancel();
+                                      searchCtrl.clear();
+                                      setSheetState(() => debouncedQuery = '');
+                                    },
+                                  ),
+                            filled: true,
+                            fillColor: Colors.white.withValues(alpha: 0.06),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.12),
+                              ),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.12),
+                              ),
+                            ),
+                          ),
+                          onChanged: (val) {
+                            debounce?.cancel();
+                            debounce = Timer(
+                              const Duration(milliseconds: 180),
+                              () {
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() => debouncedQuery = val);
+                                }
+                              },
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 30,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: categories.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 6),
+                            itemBuilder: (_, idx) {
+                              final cat = categories[idx];
+                              final selected = selectedCategory == cat;
+                              return ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  cat,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: selected
+                                        ? Colors.white
+                                        : Colors.white70,
                                   ),
                                 ),
-                                selected: mods.preset == p,
+                                selected: selected,
                                 selectedColor: const Color(0xFF2563EB),
                                 backgroundColor:
                                     Colors.white.withValues(alpha: 0.06),
-                                side: BorderSide(
-                                  color: p == recommendedPreset
-                                      ? const Color(0xFF10B981)
-                                          .withValues(alpha: 0.65)
-                                      : Colors.white.withValues(alpha: 0.12),
-                                ),
                                 showCheckmark: false,
-                                onSelected: (_) => unawaited(mods.setPreset(p)),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF10B981).withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            'RECOMENDADO: ${recommendedPreset.label.toUpperCase()}',
-                            style: const TextStyle(
-                              color: Color(0xFF6EE7B7),
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        if (mods.isHyperOnLowTier)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF59E0B).withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Text(
-                              'GAMA BAJA: DRAW DISTANCE Y UPSCALE LIMITADOS',
-                              style: TextStyle(
-                                color: Color(0xFFFCD34D),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      mods.preset.description,
-                      style: const TextStyle(
-                        color: Colors.white60,
-                        fontSize: 11.2,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.of(context).size.height * 0.44,
-                      ),
-                      child: ListView(
-                        shrinkWrap: true,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4, bottom: 2),
-                            child: Text(
-                              'BASE (CORE) · ${baseMods.length} opciones sin descargas',
-                              style: const TextStyle(
-                                color: Color(0xFF6EE7B7),
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.8,
-                              ),
-                            ),
-                          ),
-                          for (final mod in baseMods)
-                            _buildPs2ModTile(mods, mod),
-                          const Divider(color: Colors.white12, height: 18),
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 2),
-                            child: Text(
-                              'MODS (ARCHIVOS) · ${fileMods.length} requieren archivo local',
-                              style: const TextStyle(
-                                color: Color(0xFFFCD34D),
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.8,
-                              ),
-                            ),
-                          ),
-                          for (final mod in fileMods)
-                            _buildPs2ModTile(mods, mod),
-                        ],
-                      ),
-                    ),
-                    if (mods.lastError != null) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        mods.lastError!,
-                        style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 11.5),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        if (mods.modPackUrl.isNotEmpty) ...[
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: mods.isDownloading
-                                  ? null
-                                  : () => unawaited(mods.downloadModPack()),
-                              icon: mods.isDownloading
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
-                                    )
-                                  : const Icon(Icons.download_rounded, size: 18),
-                              label: Text(
-                                mods.isDownloading
-                                    ? '${(mods.downloadProgress * 100).round()}%'
-                                    : 'Descargar pack',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                        ],
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: () async {
-                              final supportDir =
-                                  await getApplicationSupportDirectory();
-                              await mods.applyModsToRomDir(
-                                romDir: widget.romFile.parent,
-                                systemDir: Directory(
-                                  '${supportDir.path}/retro_system',
+                                onSelected: (_) => setSheetState(
+                                  () => selectedCategory = cat,
                                 ),
                               );
-                              if (_isNativeActive) {
-                                await _nativeRetro.setPs2Mods(
-                                  widescreen: mods.widescreenEnabled,
-                                  hdTextures: mods.hdTexturesEnabled,
-                                  drawDistance: mods.drawDistanceEnabled,
-                                  fastBoot: mods.noLoadingScreensEnabled,
-                                );
-                              }
-                              if (sheetCtx.mounted) {
-                                Navigator.of(sheetCtx).pop();
-                              }
-                              _showToast('Mods aplicados');
                             },
-                            icon: const Icon(Icons.check_rounded, size: 18),
-                            label: const Text('Aplicar'),
                           ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            for (final p in ArcadePs2ModPreset.values) ...[
+                              Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.only(
+                                    right:
+                                        p != ArcadePs2ModPreset.hyperrealistic
+                                            ? 6
+                                            : 0,
+                                  ),
+                                  child: ChoiceChip(
+                                    label: Center(
+                                      child: Text(
+                                        p.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: mods.preset == p
+                                              ? Colors.white
+                                              : Colors.white70,
+                                        ),
+                                      ),
+                                    ),
+                                    selected: mods.preset == p,
+                                    selectedColor: const Color(0xFF2563EB),
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.06),
+                                    side: BorderSide(
+                                      color: p == recommendedPreset
+                                          ? const Color(0xFF10B981)
+                                              .withValues(alpha: 0.65)
+                                          : Colors.white
+                                              .withValues(alpha: 0.12),
+                                    ),
+                                    showCheckmark: false,
+                                    onSelected: (_) =>
+                                        unawaited(mods.setPreset(p)),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF10B981)
+                                    .withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'RECOMENDADO: ${recommendedPreset.label.toUpperCase()}',
+                                style: const TextStyle(
+                                  color: Color(0xFF6EE7B7),
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            if (mods.isHyperOnLowTier)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF59E0B)
+                                      .withValues(alpha: 0.22),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'GAMA BAJA: DRAW DISTANCE Y UPSCALE LIMITADOS',
+                                  style: TextStyle(
+                                    color: Color(0xFFFCD34D),
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          mods.preset.description,
+                          style: const TextStyle(
+                            color: Colors.white60,
+                            fontSize: 11.2,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight:
+                                MediaQuery.of(context).size.height * 0.42,
+                          ),
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(top: 2, bottom: 6),
+                                child: Text(
+                                  'TIENDA DE MODS · ${storeResults.length} resultados',
+                                  style: const TextStyle(
+                                    color: Color(0xFF93C5FD),
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                              if (storeResults.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.only(bottom: 10),
+                                  child: Text(
+                                    'Sin mods coincidentes en el índice local.',
+                                    style: TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                )
+                              else
+                                for (final item in storeResults)
+                                  _buildStoreModTile(store, mods, item),
+                              const Divider(color: Colors.white12, height: 18),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(top: 4, bottom: 2),
+                                child: Text(
+                                  'BASE (CORE) · ${baseMods.length} opciones sin descargas',
+                                  style: const TextStyle(
+                                    color: Color(0xFF6EE7B7),
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                              for (final mod in baseMods)
+                                _buildPs2ModTile(mods, store, mod),
+                              const Divider(color: Colors.white12, height: 18),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 2),
+                                child: Text(
+                                  'MODS (ARCHIVOS) · ${fileMods.length} requieren archivo local',
+                                  style: const TextStyle(
+                                    color: Color(0xFFFCD34D),
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                              for (final mod in fileMods)
+                                _buildPs2ModTile(mods, store, mod),
+                            ],
+                          ),
+                        ),
+                        if (mods.lastError != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            mods.lastError!,
+                            style: const TextStyle(
+                              color: Color(0xFFFCA5A5),
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            if (mods.modPackUrl.isNotEmpty) ...[
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: mods.isDownloading
+                                      ? null
+                                      : () => unawaited(mods.downloadModPack()),
+                                  icon: mods.isDownloading
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.download_rounded,
+                                          size: 18,
+                                        ),
+                                  label: Text(
+                                    mods.isDownloading
+                                        ? '${(mods.downloadProgress * 100).round()}%'
+                                        : 'Descargar pack',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: () async {
+                                  final supportDir =
+                                      await getApplicationSupportDirectory();
+                                  await mods.applyModsToRomDir(
+                                    romDir: widget.romFile.parent,
+                                    systemDir: Directory(
+                                      '${supportDir.path}/retro_system',
+                                    ),
+                                  );
+                                  if (_isNativeActive) {
+                                    await _nativeRetro.setPs2Mods(
+                                      widescreen: mods.widescreenEnabled,
+                                      hdTextures: mods.hdTexturesEnabled,
+                                      drawDistance: mods.drawDistanceEnabled,
+                                      fastBoot: mods.noLoadingScreensEnabled,
+                                    );
+                                  }
+                                  if (sheetCtx.mounted) {
+                                    Navigator.of(sheetCtx).pop();
+                                  }
+                                  _showToast('Mods aplicados');
+                                },
+                                icon: const Icon(Icons.check_rounded, size: 18),
+                                label: const Text('Aplicar'),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             );
           },
         );
       },
     );
+    debounce?.cancel();
+    searchCtrl.dispose();
     if (mounted && _isNativeActive && !_rollbackActive && !_paused) {
       unawaited(_nativeRetro.setPaused(false));
     }

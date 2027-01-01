@@ -219,6 +219,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
   static const String prefsKey = 'ps2_gta_sa_mods';
   static const String presetPrefsKey = 'ps2_gta_sa_preset';
+  static const String installedAssetsPrefsKey = 'ps2_gta_sa_installed_assets_v1';
   static const String gameSerial = 'SLUS-20946';
   static const String defaultModPackUrl =
       '';
@@ -826,6 +827,8 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
   bool isEnabled(String modId) => _enabled[modId] ?? false;
 
+  bool isAssetModInstalled(String modId) => _installedAssetMods.contains(modId);
+
   bool get widescreenEnabled => isEnabled('widescreen_16x9');
   bool get hdTexturesEnabled => isEnabled('hd_textures');
   bool get drawDistanceEnabled => isEnabled('draw_distance');
@@ -893,6 +896,10 @@ class ArcadePs2ModsService extends ChangeNotifier {
         _preset = ArcadePs2ModPreset.fromId(savedPreset);
         _presetPersisted = true;
       }
+      final savedInstalled = sp.getStringList(installedAssetsPrefsKey);
+      if (savedInstalled != null && savedInstalled.isNotEmpty) {
+        _installedAssetMods = Set<String>.from(savedInstalled);
+      }
       final raw = sp.getString(prefsKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
@@ -954,11 +961,31 @@ class ArcadePs2ModsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> markAssetModInstalled(
+    String modId, {
+    bool enable = true,
+  }) async {
+    await ensureLoaded();
+    final id = modId.trim();
+    if (id.isEmpty) return;
+    _installedAssetMods = Set<String>.from(_installedAssetMods)..add(id);
+    _missingAssetMods = Set<String>.from(_missingAssetMods)..remove(id);
+    if (enable && (_enabled.containsKey(id) || _mods.any((m) => m.id == id))) {
+      _enabled = Map<String, bool>.from(_enabled)..[id] = true;
+    }
+    await _persistPrefs();
+    notifyListeners();
+  }
+
   Future<void> _persistPrefs() async {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(prefsKey, jsonEncode(_enabled));
       await sp.setString(presetPrefsKey, _preset.id);
+      await sp.setStringList(
+        installedAssetsPrefsKey,
+        _installedAssetMods.toList()..sort(),
+      );
     } catch (_) {}
   }
 

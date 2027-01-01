@@ -1,3 +1,8 @@
+## 3.3.113
+
+- Wii (Dolphin) agregada en arm64; Xbox/Wii U/360/One/Switch marcadas como no compatibles en TV.
+- Tienda/buscador de mods GTA SA: buscas, descargas y aplicas en tiempo real (34 mods, 7 categorias).
+
 ## 3.3.112
 
 - TV retro 100% automatico: perfiles de rendimiento por consola y gama (sin configuracion), BIOS PS1 y NDS empaquetadas y auto-extraidas, solo juegos retro.

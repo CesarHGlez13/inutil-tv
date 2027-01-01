@@ -31,6 +31,7 @@ void main() {
 
   group('v3.3.112 · Retro TV 100% automático sin configuración', () {
     const allConsoleIds = [
+      'wii',
       'ps2',
       'psp',
       'arcade',
@@ -45,12 +46,18 @@ void main() {
       'gb',
     ];
 
-    test('Las 12 consolas retro tienen perfil, isRetroOnly y sin Dreamcast/Saturn/PS3/Xbox', () {
+    test('Las 13 consolas retro tienen perfil, isRetroOnly y plataformas sin core en unsupported', () {
       final catalogIds = ArcadeCatalogService.consoles.map((c) => c.id).toSet();
       expect(catalogIds, equals(allConsoleIds.toSet()));
-      for (final banned in ['dreamcast', 'saturn', 'ps3', 'xbox']) {
+      for (final banned in ['dreamcast', 'saturn', 'ps3', 'xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
         expect(catalogIds, isNot(contains(banned)));
         expect(ArcadeConsoleProfiles.all.containsKey(banned), isFalse);
+      }
+      for (final pending in ['xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
+        final u = ArcadeConsoleProfiles.unsupported[pending];
+        expect(u, isNotNull, reason: 'Falta nota honesta unsupported para $pending');
+        expect(u!.supported, isFalse);
+        expect(u.capacityNote, contains('pendiente'));
       }
 
       for (final c in ArcadeCatalogService.consoles) {
@@ -82,7 +89,7 @@ void main() {
         isThermalThrottled: true,
       );
 
-      for (final id in ['ps2', 'psp', 'n64', 'nds', 'ps1']) {
+      for (final id in ['wii', 'ps2', 'psp', 'n64', 'nds', 'ps1']) {
         expect(ArcadeConsoleProfiles.perfTierForConsole(id, low), 'performance');
         expect(ArcadeConsoleProfiles.perfTierForConsole(id, mid), 'performance');
         expect(ArcadeConsoleProfiles.perfTierForConsole(id, high), 'auto');

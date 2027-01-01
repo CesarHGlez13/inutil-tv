@@ -21,6 +21,7 @@ class ArcadeConsoleProfile {
   final String defaultModsPreset;
   final String capacityNote;
   final bool isHeavy3d;
+  final bool supported;
 
   const ArcadeConsoleProfile({
     required this.consoleId,
@@ -36,6 +37,7 @@ class ArcadeConsoleProfile {
     this.defaultModsPreset = '',
     required this.capacityNote,
     this.isHeavy3d = false,
+    this.supported = true,
   });
 
   /// Calcula el tier inicial de rendimiento a partir de la gama del equipo,
@@ -63,12 +65,13 @@ class ArcadeConsoleProfile {
   }
 }
 
-/// Registro maestro de perfiles automáticos para las 12 consolas retro de TV.
+/// Registro maestro de perfiles automáticos para las 13 consolas retro de TV.
 class ArcadeConsoleProfiles {
   ArcadeConsoleProfiles._();
 
   /// Consolas que nunca deben usar tier `quality` por costo CPU/GPU.
   static const Set<String> noQualityConsoleIds = {
+    'wii',
     'ps2',
     'psp',
     'n64',
@@ -120,6 +123,34 @@ class ArcadeConsoleProfiles {
   };
 
   static const Map<String, ArcadeConsoleProfile> all = {
+    'wii': ArcadeConsoleProfile(
+      consoleId: 'wii',
+      coreSo: 'libretro_dolphin.so',
+      perfTierByDeviceTier: {
+        'low': 'performance',
+        'mid': 'performance',
+        'high': 'auto',
+      },
+      coreOptions: {
+        'dolphin_renderer': 'Hardware',
+        'dolphin_cpu_core': 'JITARM64',
+        'dolphin_efb_scale': '1x (640x528)',
+        'dolphin_dsp_hle': 'enabled',
+        'dolphin_dsp_jit': 'enabled',
+        'dolphin_fastmem': 'enabled',
+        'dolphin_widescreen': 'enabled',
+        'dolphin_progressive_scan': 'enabled',
+        'dolphin_shader_compilation_mode': 'Synchronous',
+        'dolphin_skip_dupe_frames': 'enabled',
+        'dolphin_language': 'Spanish',
+      },
+      biosRequired: false,
+      romExtensions: ['.rvz', '.wbfs', '.iso', '.ciso', '.gcm'],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote: 'Wii: hasta 4 jugadores (Dolphin), ROM ~650 MB–4.5 GB',
+      isHeavy3d: true,
+    ),
     'ps2': ArcadeConsoleProfile(
       consoleId: 'ps2',
       coreSo: 'libretro_pcsx2.so',
@@ -400,6 +431,82 @@ class ArcadeConsoleProfiles {
       maxPlayers: 1,
       needsAnalogSticks: false,
       capacityNote: 'GB: 1 jugador, ROM ~64 KB–2 MB',
+    ),
+  };
+
+  /// Plataformas investigadas que NO cuentan con core libretro arm64 estable
+  /// compatible con este motor (minSdk 24 + OpenGL ES 3.0 sin Vulkan).
+  static const Map<String, ArcadeConsoleProfile> unsupported = {
+    'xbox': ArcadeConsoleProfile(
+      consoleId: 'xbox',
+      coreSo: '',
+      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
+      coreOptions: {},
+      biosRequired: true,
+      biosFiles: ['mcpx_1.0.bin', 'Complex_4627.bin', 'xbox_hdd.qcow2'],
+      romExtensions: ['.iso', '.xiso'],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote:
+          'No soportada aún — xemu libretro arm64 requiere Android API 29 (app minSdk 24), BIOS/HDD propios y Vulkan — pendiente',
+      isHeavy3d: true,
+      supported: false,
+    ),
+    'xbox360': ArcadeConsoleProfile(
+      consoleId: 'xbox360',
+      coreSo: '',
+      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
+      coreOptions: {},
+      biosRequired: false,
+      romExtensions: ['.iso', '.xex'],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote:
+          'Sin core libretro arm64 estable (xenia 404; xenia_edge nightly API 28 solo Vulkan sin GLES) — pendiente',
+      isHeavy3d: true,
+      supported: false,
+    ),
+    'xbox_one': ArcadeConsoleProfile(
+      consoleId: 'xbox_one',
+      coreSo: '',
+      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
+      coreOptions: {},
+      biosRequired: false,
+      romExtensions: [],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote: 'Sin core libretro arm64 ni emulador móvil real — pendiente',
+      isHeavy3d: true,
+      supported: false,
+    ),
+    'wiiu': ArcadeConsoleProfile(
+      consoleId: 'wiiu',
+      coreSo: '',
+      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
+      coreOptions: {},
+      biosRequired: true,
+      biosFiles: ['keys.txt', 'seeprom.bin'],
+      romExtensions: ['.wua', '.wud', '.wux'],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote:
+          'Sin soporte aún — cemu libretro arm64 requiere Android API 28 (minSdk 24), keys.txt y Vulkan/GL4.1 (motor solo GLES 3.0) — pendiente',
+      isHeavy3d: true,
+      supported: false,
+    ),
+    'switch': ArcadeConsoleProfile(
+      consoleId: 'switch',
+      coreSo: '',
+      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
+      coreOptions: {},
+      biosRequired: true,
+      biosFiles: ['prod.keys'],
+      romExtensions: ['.nsp', '.xci'],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote: 'Sin core libretro arm64 estable (yuzu/ryujinx 404) — pendiente',
+      isHeavy3d: true,
+      supported: false,
     ),
   };
 

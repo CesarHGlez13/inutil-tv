@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Descarga los 10 núcleos Libretro Android oficiales (arm64-v8a + armeabi-v7a)
 # hacia android/app/src/main/jniLibs/ para el motor nativo C++ (hasta PSP/N64/NDS/Arcade).
+# Dolphin (Wii) solo arm64-v8a: se descarga aparte abajo.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 JNI_BASE="${ROOT_DIR}/android/app/src/main/jniLibs"
 TMP_DL="$(mktemp -d)"
@@ -36,3 +37,13 @@ for abi in arm64-v8a armeabi-v7a; do
 done
 
 echo "[libretro] OK: ${#CORES[@]} núcleos nativos listos en ${JNI_BASE}"
+
+# Dolphin (Wii) — solo arm64-v8a (el zip de armeabi-v7a no existe en buildbot).
+echo "[libretro] Descargando arm64-v8a/dolphin..."
+curl -sSL --fail --retry 2 \
+  "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/dolphin_libretro_android.so.zip" \
+  -o "${TMP_DL}/arm64_dolphin.zip"
+unzip -qo "${TMP_DL}/arm64_dolphin.zip" -d "${TMP_DL}/arm64_dolphin"
+cp "$(find "${TMP_DL}/arm64_dolphin" -name '*.so' | head -n 1)" \
+  "${JNI_BASE}/arm64-v8a/libretro_dolphin.so"
+echo "[libretro] OK: Dolphin (Wii) listo en ${JNI_BASE}/arm64-v8a/libretro_dolphin.so"

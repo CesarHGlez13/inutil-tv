@@ -223,6 +223,7 @@ void main() {
           reason: 'Los núcleos WASM obsoletos ya fueron eliminados del APK');
 
       const nativeCoreByConsole = {
+        'wii': 'libretro_dolphin.so',
         'psp': 'libretro_ppsspp.so',
         'ps2': 'libretro_pcsx2.so',
         'arcade': 'libretro_fbneo.so',

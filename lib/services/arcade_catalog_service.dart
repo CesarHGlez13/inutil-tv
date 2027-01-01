@@ -213,6 +213,7 @@ class ArcadeCatalogService extends ChangeNotifier {
   /// Las portátiles (PSP, NDS, GBA, GBC, GB) son de 1 jugador local.
   static bool consoleSupportsMultiplayer(String consoleId) {
     switch (consoleId.toLowerCase().trim()) {
+      case 'wii':
       case 'arcade':
       case 'ps1':
       case 'n64':
@@ -227,6 +228,8 @@ class ArcadeCatalogService extends ChangeNotifier {
 
   static String consoleCoreName(String consoleId) {
     switch (consoleId.toLowerCase().trim()) {
+      case 'wii':
+        return 'Dolphin';
       case 'ps2':
         return 'PCSX2 (LRPS2)';
       case 'psp':
@@ -282,6 +285,20 @@ class ArcadeCatalogService extends ChangeNotifier {
   }
 
   static const List<ArcadeConsole> consoles = [
+    ArcadeConsole(
+      id: 'wii',
+      shortName: 'Wii',
+      fullName: 'Nintendo Wii',
+      ejsCore: 'dolphin',
+      archiveId: 'SP2E01',
+      libretroRepo: 'Nintendo_-_Wii',
+      extensions: ['.rvz', '.wbfs', '.iso', '.ciso', '.gcm'],
+      accentHex: 0xFF06B6D4,
+      yearRange: '2006–2017',
+      isRetroOnly: true,
+      capacityNote: 'Wii: hasta 4 jugadores (Dolphin), ROM ~650 MB–4.5 GB',
+      recommendedPerfMode: 'auto',
+    ),
     ArcadeConsole(
       id: 'psp',
       shortName: 'PSP',
@@ -463,7 +480,7 @@ class ArcadeCatalogService extends ChangeNotifier {
   static String buildLibretroBoxartUrl(String libretroRepo, String rawName) {
     var base = rawName.replaceAll(
       RegExp(
-          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso)$',
+          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|rvz|wbfs|ciso|gcm)$',
           caseSensitive: false),
       '',
     );
@@ -489,7 +506,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         rawFileName.contains('/') ? rawFileName.split('/').last : rawFileName;
     var s = baseName.replaceAll(
       RegExp(
-          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|iso|cso|pbp|cue|img)$',
+          r'\.(zip|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|iso|cso|pbp|cue|img|rvz|wbfs|ciso|gcm)$',
           caseSensitive: false),
       '',
     );
@@ -1343,6 +1360,39 @@ class ArcadeCatalogService extends ChangeNotifier {
         multiplayerNote: '1J · Compatible con mods (Widescreen, HD, Handling)',
         desc: 'Regalo de Año Nuevo: explora Los Santos, San Fierro y Las Venturas con CJ, soporte para mods reales y perfiles adaptativos.',
         boxartOverrideName: 'Grand Theft Auto - San Andreas (USA, Canada) (v3.00)',
+      ),
+
+      // ── Nintendo Wii (Dolphin-Libretro · RVZ/WBFS sin BIOS) ───────────────
+      g(
+        id: 'wii_sports_resort',
+        title: 'Wii Sports + Wii Sports Resort',
+        consoleId: 'wii',
+        archiveIdOverride: 'SP2E01',
+        fileName: 'Wii Sports + Wii Sports Resort (USA) (En,Fr,Es).rvz',
+        sizeKb: 1106555,
+        genre: 'Deportes',
+        year: '2009',
+        rating: 4.8,
+        featured: true,
+        maxPlayers: 4,
+        multiplayerNote: 'Hasta 4J · Dolphin GLES/SW sin BIOS',
+        desc: 'Tenis, bolos, boxeo, golf, espada y moto acuática en español con el pack doble oficial de Wii.',
+        boxartOverrideName: 'Wii Sports + Wii Sports Resort (USA) (En,Fr,Es)',
+      ),
+      g(
+        id: 'wii_mario_kart',
+        title: 'Mario Kart Wii',
+        consoleId: 'wii',
+        archiveIdOverride: 'mario-kart_202107',
+        fileName: 'Mario Kart Wii.wbfs',
+        sizeKb: 2922496,
+        genre: 'Carreras',
+        year: '2008',
+        rating: 4.9,
+        maxPlayers: 4,
+        multiplayerNote: 'Hasta 4J · Dolphin GLES/SW sin BIOS',
+        desc: 'Motos, karts, circuitos clásicos y pistas legendarias de Nintendo Wii.',
+        boxartOverrideName: 'Mario Kart Wii (USA)',
       ),
 
       // ── Maquinitas Arcade (Neo Geo · CPS1/2/3 · Reyes del Multijugador) ────
