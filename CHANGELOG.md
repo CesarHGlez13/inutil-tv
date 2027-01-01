@@ -1,3 +1,8 @@
+## 3.3.116
+
+- Descargas de mods en segundo plano con progreso global, reanudacion y sincronizacion (fin del pendiente archivo).
+- Modo consola estilo Batocera/R36S: full-screen, carrusel de caratulas y navegacion por consola.
+
 ## 3.3.115
 
 - Separacion automatica TV vs Android: TV solo retro arcade 1-2 GB (Wii solo >=4 GB RAM); telefono muestra todas las consolas con badge honesto y cores pesados bajo demanda.

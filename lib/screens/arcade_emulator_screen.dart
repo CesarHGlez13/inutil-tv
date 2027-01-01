@@ -23,6 +23,7 @@ import '../services/error_telemetry_service.dart';
 import '../services/profile_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/arcade/arcade_mod_download_pill.dart';
 import '../widgets/arcade_controls_studio_sheet.dart';
 import '../widgets/arcade_touch_gamepad.dart';
 import '../widgets/tv_focusable.dart';
@@ -1655,9 +1656,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 ),
                 onPressed: storeState == ArcadeModStoreInstallState.downloading
                     ? null
-                    : () => unawaited(
-                          _installStoreModAndSync(store, mods, storeDownload),
-                        ),
+                    : () => _installStoreModAndSync(store, mods, storeDownload),
                 icon: storeState == ArcadeModStoreInstallState.downloading
                     ? const SizedBox(
                         width: 12,
@@ -1681,26 +1680,32 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     );
   }
 
-  Future<void> _installStoreModAndSync(
+  void _installStoreModAndSync(
     ArcadeModStoreService store,
     ArcadePs2ModsService mods,
     ArcadeModStoreItem item,
-  ) async {
-    final res = await store.installMod(item);
-    if (!mounted) return;
-    if (res.success) {
-      if (_isNativeActive && res.appliedCoreOptions.isNotEmpty) {
-        await _nativeRetro.setPs2Mods(
-          widescreen: mods.widescreenEnabled,
-          hdTextures: mods.hdTexturesEnabled,
-          drawDistance: mods.drawDistanceEnabled,
-          fastBoot: mods.noLoadingScreensEnabled,
-        );
-      }
-      _showToast('Instalado: ${item.name}');
-    } else {
-      _showToast(res.error ?? 'No se pudo instalar ${item.name}');
-    }
+  ) {
+    store.startBackgroundInstall(
+      item,
+      onComplete: (res) {
+        if (!mounted) return;
+        if (res.success) {
+          if (_isNativeActive && res.appliedCoreOptions.isNotEmpty) {
+            unawaited(
+              _nativeRetro.setPs2Mods(
+                widescreen: mods.widescreenEnabled,
+                hdTextures: mods.hdTexturesEnabled,
+                drawDistance: mods.drawDistanceEnabled,
+                fastBoot: mods.noLoadingScreensEnabled,
+              ),
+            );
+          }
+          _showToast('Instalado: ${item.name}');
+        } else {
+          _showToast(res.error ?? 'No se pudo instalar ${item.name}');
+        }
+      },
+    );
   }
 
   Widget _buildStoreModTile(
@@ -1794,6 +1799,20 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                     ),
                   ),
                 ),
+                if (st == ArcadeModStoreInstallState.downloading) ...[
+                  const SizedBox(height: 5),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: store.progressFor(item.id) > 0
+                          ? store.progressFor(item.id)
+                          : null,
+                      minHeight: 3,
+                      backgroundColor: Colors.white.withValues(alpha: 0.12),
+                      color: const Color(0xFF3B82F6),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1844,9 +1863,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
               ),
               onPressed: st == ArcadeModStoreInstallState.downloading
                   ? null
-                  : () => unawaited(
-                        _installStoreModAndSync(store, mods, item),
-                      ),
+                  : () => _installStoreModAndSync(store, mods, item),
               icon: st == ArcadeModStoreInstallState.downloading
                   ? const SizedBox(
                       width: 12,
@@ -4440,6 +4457,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                   ),
                 ),
               ),
+
+            // ── Píldora flotante global de descargas de mods ───────────────
+            const Positioned(
+              bottom: 12,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                child: Center(child: ArcadeModDownloadPill()),
+              ),
+            ),
 
             // ── Toast flotante (aislado con ValueNotifier para cero rebuilds) ──
             Positioned(

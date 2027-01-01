@@ -1138,8 +1138,10 @@ class ArcadePs2ModsService extends ChangeNotifier {
     if (!await modOutDir.exists()) await modOutDir.create(recursive: true);
 
     final appliedFiles = <String>[];
-    final installedAssetMods = <String>{};
+    final installedAssetMods = <String>{..._installedAssetMods};
     final missingAssetMods = <String>[];
+    final cheatsDir = Directory(p.join(systemDir.path, 'pcsx2', 'cheats'));
+    final storeModsRoot = Directory(p.join(systemDir.path, 'gta_sa', 'mods'));
     final effDrawDistance = effectiveDrawDistance;
     final effLodScale = effectiveLodScale;
     final clampedLowTier = isHyperOnLowTier;
@@ -1188,6 +1190,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
       }
       if (copiedAnyForMod) {
         installedAssetMods.add(mod.id);
+      } else if (_hasSystemAssetForMod(mod, cheatsDir, storeModsRoot) ||
+          _installedAssetMods.contains(mod.id)) {
+        installedAssetMods.add(mod.id);
       } else {
         missingAssetMods.add(mod.id);
       }
@@ -1233,6 +1238,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
 
     _installedAssetMods = installedAssetMods;
     _missingAssetMods = Set<String>.from(missingAssetMods);
+    await _persistPrefs();
     notifyListeners();
 
     debugPrint(
@@ -1248,6 +1254,37 @@ class ArcadePs2ModsService extends ChangeNotifier {
       preset: _preset,
       hyperLowTierClamped: clampedLowTier,
     );
+  }
+
+  bool _hasSystemAssetForMod(
+    ArcadePs2ModItem mod,
+    Directory cheatsDir,
+    Directory storeModsRoot,
+  ) {
+    if (cheatsDir.existsSync()) {
+      for (final rel in mod.relativePaths) {
+        final low = rel.toLowerCase();
+        if (low.endsWith('.pnach') || low.endsWith('.cht')) {
+          final cheatCandidate = File(p.join(cheatsDir.path, p.basename(rel)));
+          if (cheatCandidate.existsSync() && cheatCandidate.lengthSync() > 0) {
+            return true;
+          }
+        }
+      }
+    }
+    if (storeModsRoot.existsSync()) {
+      final modDir = Directory(p.join(storeModsRoot.path, mod.id));
+      if (modDir.existsSync()) {
+        for (final entry in modDir.listSync(recursive: true)) {
+          if (entry is File &&
+              !entry.path.endsWith('.part') &&
+              entry.lengthSync() > 0) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   Future<int> _copyPath(

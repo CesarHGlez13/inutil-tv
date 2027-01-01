@@ -106,6 +106,43 @@ class ArcadeModStoreItem {
   }
 }
 
+/// Instantánea reactiva de progreso de una descarga en background.
+@immutable
+class ArcadeModDownloadProgress {
+  final String modId;
+  final String name;
+  final double progress;
+  final int receivedBytes;
+  final int totalBytes;
+  final double speedBytesPerSec;
+  final bool resumed;
+  final String? error;
+
+  const ArcadeModDownloadProgress({
+    required this.modId,
+    required this.name,
+    required this.progress,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+    this.speedBytesPerSec = 0.0,
+    this.resumed = false,
+    this.error,
+  });
+
+  int get percent => (progress.clamp(0.0, 1.0) * 100).round();
+
+  String get speedLabel {
+    if (speedBytesPerSec <= 0) return '';
+    if (speedBytesPerSec >= 1024 * 1024) {
+      return '${(speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    if (speedBytesPerSec >= 1024) {
+      return '${(speedBytesPerSec / 1024).round()} KB/s';
+    }
+    return '${speedBytesPerSec.round()} B/s';
+  }
+}
+
 /// Resultado de una instalación local de un mod de la tienda.
 @immutable
 class ArcadeModStoreInstallResult {
@@ -156,23 +193,54 @@ class ArcadeModStoreService extends ChangeNotifier {
     'UI',
   ];
 
+  static const Duration connectTimeout = Duration(seconds: 30);
+  static const Duration _progressNotifyInterval = Duration(milliseconds: 120);
+
   List<ArcadeModStoreItem> _items = const [];
   List<String> _categories = defaultCategories;
   Set<String> _installedIds = <String>{};
   final Map<String, double> _progressById = <String, double>{};
+  final Map<String, ArcadeModDownloadProgress> _activeById =
+      <String, ArcadeModDownloadProgress>{};
   final Map<String, String> _errorById = <String, String>{};
   bool _loaded = false;
+
+  /// Notificador global del mod actualmente descargándose (o `null`).
+  final ValueNotifier<ArcadeModDownloadProgress?> activeDownloadNotifier =
+      ValueNotifier<ArcadeModDownloadProgress?>(null);
+
+  /// Notificador global de todas las descargas activas en background.
+  final ValueNotifier<List<ArcadeModDownloadProgress>> activeDownloadsNotifier =
+      ValueNotifier<List<ArcadeModDownloadProgress>>(const []);
 
   List<ArcadeModStoreItem> get items => _items;
   List<String> get categories => _categories;
   Set<String> get installedIds => Set<String>.unmodifiable(_installedIds);
   bool get isLoaded => _loaded;
+  bool get hasActiveDownloads => _activeById.isNotEmpty;
+  ArcadeModDownloadProgress? get primaryActiveDownload =>
+      _activeById.values.isEmpty ? null : _activeById.values.first;
 
   bool isInstalled(String modId) => _installedIds.contains(modId);
 
   double progressFor(String modId) => _progressById[modId] ?? 0.0;
 
+  double speedFor(String modId) => _activeById[modId]?.speedBytesPerSec ?? 0.0;
+
+  String speedLabelFor(String modId) => _activeById[modId]?.speedLabel ?? '';
+
+  ArcadeModDownloadProgress? activeProgressFor(String modId) =>
+      _activeById[modId];
+
   String? errorFor(String modId) => _errorById[modId];
+
+  void _syncActiveNotifiers() {
+    final list = List<ArcadeModDownloadProgress>.unmodifiable(
+      _activeById.values,
+    );
+    activeDownloadsNotifier.value = list;
+    activeDownloadNotifier.value = list.isEmpty ? null : list.first;
+  }
 
   ArcadeModStoreInstallState stateFor(ArcadeModStoreItem item) {
     if (_progressById.containsKey(item.id)) {
@@ -193,11 +261,15 @@ class ArcadeModStoreService extends ChangeNotifier {
     return ArcadeModStoreInstallState.available;
   }
 
-  /// Etiqueta de estado lista para UI (`Instalado ✓`, `Pendiente`, `Descargando 42%`, etc.).
+  /// Etiqueta de estado lista para UI (`Instalado ✓`, `Pendiente`, `Descargando 42% · 2.4 MB/s`, etc.).
   String statusLabelFor(ArcadeModStoreItem item) {
     final st = stateFor(item);
     if (st == ArcadeModStoreInstallState.downloading) {
-      return 'Descargando ${(progressFor(item.id) * 100).round()}%';
+      final pct = (progressFor(item.id) * 100).round();
+      final speed = speedLabelFor(item.id);
+      return speed.isNotEmpty
+          ? 'Descargando $pct% · $speed'
+          : 'Descargando $pct%';
     }
     return st.label;
   }
@@ -217,6 +289,18 @@ class ArcadeModStoreService extends ChangeNotifier {
     await _loadIndex();
     await _loadPrefs();
     _loaded = true;
+    // Sincroniza mods ya persistidos en la tienda con ArcadePs2ModsService
+    // para evitar que reaparezcan como "pendiente archivo" tras reiniciar.
+    if (_installedIds.isNotEmpty) {
+      final ps2Mods = ArcadePs2ModsService.instance;
+      for (final item in _items) {
+        if (!_installedIds.contains(item.id)) continue;
+        if (item.linkedModId.isEmpty) continue;
+        if (!ps2Mods.isAssetModInstalled(item.linkedModId)) {
+          await ps2Mods.markAssetModInstalled(item.linkedModId, enable: false);
+        }
+      }
+    }
     notifyListeners();
   }
 
@@ -354,9 +438,32 @@ class ArcadeModStoreService extends ChangeNotifier {
     return merged;
   }
 
-  /// Descarga e instala un mod en `<systemDir>/gta_sa/mods/<id>/`,
-  /// verifica tamaño > 0, copia `.pnach`/`.cht` a `<systemDir>/pcsx2/cheats/`,
-  /// marca `installedAssetMods` y persiste estado.
+  /// Inicia la descarga e instalación en segundo plano sin bloquear la UI.
+  ///
+  /// El progreso se publica globalmente vía [activeDownloadNotifier],
+  /// [activeDownloadsNotifier] y [ChangeNotifier] para seguir visible aunque
+  /// el usuario cierre el sheet.
+  void startBackgroundInstall(
+    ArcadeModStoreItem item, {
+    Directory? systemDir,
+    http.Client? client,
+    void Function(ArcadeModStoreInstallResult result)? onComplete,
+  }) {
+    unawaited(
+      installMod(item, systemDir: systemDir, client: client).then((res) {
+        onComplete?.call(res);
+      }),
+    );
+  }
+
+  /// Descarga e instala un mod en `<systemDir>/gta_sa/mods/<id>/` con:
+  /// - reanudación `Range: bytes=` cuando existe `.part` y el servidor anuncia
+  ///   `Accept-Ranges: bytes` en `HEAD`,
+  /// - timeout de 30 s solo para conexión/cabeceras (no corta streams grandes),
+  /// - velocidad real en bytes/s (`MB/s` / `KB/s`) y progreso throttled,
+  /// - copia de `.pnach`/`.cht` a `<systemDir>/pcsx2/cheats/`,
+  /// - sincronización inmediata con `ArcadePs2ModsService.installedAssetMods`
+  ///   y persistencia en `SharedPreferences`.
   Future<ArcadeModStoreInstallResult> installMod(
     ArcadeModStoreItem item, {
     Directory? systemDir,
@@ -389,12 +496,20 @@ class ArcadeModStoreService extends ChangeNotifier {
 
     _errorById.remove(item.id);
     _progressById[item.id] = 0.0;
+    _activeById[item.id] = ArcadeModDownloadProgress(
+      modId: item.id,
+      name: item.name,
+      progress: 0.0,
+      totalBytes: item.sizeBytes,
+    );
+    _syncActiveNotifiers();
     notifyListeners();
 
     final ownClient = client == null;
     final httpClient = client ?? http.Client();
     IOSink? sink;
     File? tmpFile;
+    var received = 0;
 
     try {
       final resolvedSystemDir = systemDir ??
@@ -411,24 +526,113 @@ class ArcadeModStoreService extends ChangeNotifier {
       final destFile = File(p.join(modDir.path, fileName));
       tmpFile = File('${destFile.path}.part');
 
+      var existingBytes = 0;
+      if (await tmpFile.exists()) {
+        existingBytes = await tmpFile.length();
+        received = existingBytes;
+      }
+
+      var canResume = false;
+      var probedTotal = 0;
+      if (existingBytes > 0) {
+        try {
+          final headReq = http.Request('HEAD', uri);
+          final headRes = await httpClient.send(headReq).timeout(connectTimeout);
+          final acceptRanges =
+              (headRes.headers['accept-ranges'] ?? '').toLowerCase();
+          probedTotal = headRes.contentLength ?? 0;
+          await headRes.stream.drain<void>();
+          canResume = acceptRanges.contains('bytes') &&
+              (probedTotal <= 0 || existingBytes < probedTotal);
+        } catch (_) {
+          // Si HEAD falla o no está permitido (405), se reinicia limpio desde 0.
+          canResume = false;
+        }
+      }
+
       final req = http.Request('GET', uri);
-      final res =
-          await httpClient.send(req).timeout(const Duration(seconds: 60));
-      if (res.statusCode != 200) {
+      if (canResume && existingBytes > 0) {
+        req.headers['Range'] = 'bytes=$existingBytes-';
+      }
+
+      var res = await httpClient.send(req).timeout(connectTimeout);
+      if (res.statusCode == 416 && canResume) {
+        // Rango inválido o archivo parcial corrupto: reiniciar descarga limpia.
+        await res.stream.drain<void>();
+        if (await tmpFile.exists()) await tmpFile.delete();
+        existingBytes = 0;
+        canResume = false;
+        res = await httpClient
+            .send(http.Request('GET', uri))
+            .timeout(connectTimeout);
+      }
+
+      final isPartial = res.statusCode == 206 && canResume && existingBytes > 0;
+      if (res.statusCode != 200 && !isPartial) {
+        await res.stream.drain<void>();
         throw HttpException('HTTP ${res.statusCode} al descargar ${item.name}');
       }
 
-      final total = res.contentLength ?? item.sizeBytes;
-      sink = tmpFile.openWrite();
-      var received = 0;
+      final total = isPartial
+          ? _parseContentRangeTotal(res.headers['content-range']) ??
+              (probedTotal > 0
+                  ? probedTotal
+                  : existingBytes + (res.contentLength ?? 0))
+          : (res.contentLength ?? item.sizeBytes);
+
+      final openMode = isPartial ? FileMode.append : FileMode.write;
+      sink = tmpFile.openWrite(mode: openMode);
+      received = isPartial ? existingBytes : 0;
+      var sessionReceived = 0;
+      final sw = Stopwatch()..start();
+      var lastNotifyMs = -_progressNotifyInterval.inMilliseconds;
+      var lastProgress = -1.0;
+
+      if (isPartial && total > 0) {
+        final initialProgress = (received / total).clamp(0.0, 0.99);
+        _progressById[item.id] = initialProgress;
+        _activeById[item.id] = ArcadeModDownloadProgress(
+          modId: item.id,
+          name: item.name,
+          progress: initialProgress,
+          receivedBytes: received,
+          totalBytes: total,
+          resumed: true,
+        );
+        _syncActiveNotifiers();
+        notifyListeners();
+      }
+
       await for (final chunk in res.stream) {
         sink.add(chunk);
         received += chunk.length;
-        if (total > 0) {
-          _progressById[item.id] = (received / total).clamp(0.0, 0.99);
+        sessionReceived += chunk.length;
+        final elapsedMs = sw.elapsedMilliseconds;
+        final speedBps =
+            elapsedMs > 0 ? (sessionReceived * 1000.0 / elapsedMs) : 0.0;
+        final nextProgress =
+            total > 0 ? (received / total).clamp(0.0, 0.99) : 0.0;
+        _progressById[item.id] = nextProgress;
+        final shouldNotify =
+            (elapsedMs - lastNotifyMs) >= _progressNotifyInterval.inMilliseconds ||
+                (nextProgress - lastProgress).abs() >= 0.02;
+        if (shouldNotify) {
+          lastNotifyMs = elapsedMs;
+          lastProgress = nextProgress;
+          _activeById[item.id] = ArcadeModDownloadProgress(
+            modId: item.id,
+            name: item.name,
+            progress: nextProgress,
+            receivedBytes: received,
+            totalBytes: total,
+            speedBytesPerSec: speedBps,
+            resumed: isPartial,
+          );
+          _syncActiveNotifiers();
           notifyListeners();
         }
       }
+      sw.stop();
       await sink.flush();
       await sink.close();
       sink = null;
@@ -454,7 +658,7 @@ class ArcadeModStoreService extends ChangeNotifier {
         final isCht = item.kind == 'cht' ||
             fileName.toLowerCase().endsWith('.cht');
         final cheatName = item.targetFile.isNotEmpty
-            ? item.targetFile
+            ? p.basename(item.targetFile)
             : (isCht ? defaultChtName : defaultPnachName);
         final cheatFile = File(p.join(cheatsDir.path, cheatName));
         await destFile.copy(cheatFile.path);
@@ -472,6 +676,7 @@ class ArcadeModStoreService extends ChangeNotifier {
       // Aplica y devuelve coreOptions válidas actualizadas.
       final appliedOpts = <String, String>{
         ...ps2Mods.coreOptionsForMods(),
+        ...installedCoreOptions(),
         ...item.coreOptions,
       };
       appliedOpts.removeWhere(
@@ -479,6 +684,8 @@ class ArcadeModStoreService extends ChangeNotifier {
       );
 
       _progressById.remove(item.id);
+      _activeById.remove(item.id);
+      _syncActiveNotifiers();
       notifyListeners();
 
       return ArcadeModStoreInstallResult(
@@ -492,14 +699,20 @@ class ArcadeModStoreService extends ChangeNotifier {
     } catch (e) {
       _errorById[item.id] = e.toString();
       _progressById.remove(item.id);
+      _activeById.remove(item.id);
       try {
         await sink?.close();
       } catch (_) {}
+      // Conserva el archivo .part si ya tiene bytes para permitir reanudación;
+      // si está vacío (0 B) se elimina para evitar estado corrupto.
       if (tmpFile != null && await tmpFile.exists()) {
         try {
-          await tmpFile.delete();
+          if (received <= 0 || await tmpFile.length() <= 0) {
+            await tmpFile.delete();
+          }
         } catch (_) {}
       }
+      _syncActiveNotifiers();
       notifyListeners();
       return ArcadeModStoreInstallResult(
         success: false,
@@ -511,6 +724,15 @@ class ArcadeModStoreService extends ChangeNotifier {
         httpClient.close();
       }
     }
+  }
+
+  static int? _parseContentRangeTotal(String? header) {
+    if (header == null || header.isEmpty) return null;
+    final slash = header.lastIndexOf('/');
+    if (slash < 0 || slash + 1 >= header.length) return null;
+    final raw = header.substring(slash + 1).trim();
+    if (raw == '*') return null;
+    return int.tryParse(raw);
   }
 
   String _resolveLocalFileName(ArcadeModStoreItem item, Uri uri) {
@@ -535,7 +757,9 @@ class ArcadeModStoreService extends ChangeNotifier {
     _categories = defaultCategories;
     _installedIds = installedIds != null ? Set<String>.from(installedIds) : <String>{};
     _progressById.clear();
+    _activeById.clear();
     _errorById.clear();
+    _syncActiveNotifiers();
     _loaded = true;
     notifyListeners();
   }

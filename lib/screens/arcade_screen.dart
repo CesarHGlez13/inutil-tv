@@ -15,11 +15,13 @@ import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
 import '../theme/inutil_icons.dart';
 import '../widgets/arcade/arcade_console_showcase.dart';
+import '../widgets/arcade/arcade_mod_download_pill.dart';
 import '../widgets/arcade_detail_modal.dart';
 import '../widgets/arcade_poster_card.dart';
 import '../widgets/fast_artwork.dart';
 import '../widgets/subscription_sheet.dart';
 import '../widgets/tv_focusable.dart';
+import 'arcade_console_mode_screen.dart';
 import 'arcade_emulator_screen.dart';
 import 'arcade_multiplayer_controller_screen.dart';
 import 'arcade_qr_scanner_screen.dart';
@@ -818,9 +820,11 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      body: SafeArea(
-        bottom: false,
-        child: RefreshIndicator(
+      body: Stack(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: RefreshIndicator(
           color: accent,
           backgroundColor: elevated,
           onRefresh: () async {
@@ -861,40 +865,101 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       ),
                       const SizedBox(width: 4),
                       Expanded(
-                        child: Row(
-                          children: [
-                            Text(
-                              'Inutix',
-                              style: appTabTitleStyle(context).copyWith(
-                                fontSize: 21,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: -0.7,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: accent,
-                                borderRadius: BorderRadius.circular(7),
-                              ),
-                              child: Text(
-                                'ARCADE',
-                                style: TextStyle(
-                                  color: onAccent,
-                                  fontSize: 10.5,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Inutix',
+                                style: appTabTitleStyle(context).copyWith(
+                                  fontSize: 21,
                                   fontWeight: FontWeight.w900,
-                                  letterSpacing: 0.6,
+                                  letterSpacing: -0.7,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  'ARCADE',
+                                  style: TextStyle(
+                                    color: onAccent,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.6,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
+                      Tooltip(
+                        message: 'Modo consola (Batocera / R36S)',
+                        child: TvFocusable(
+                          key: const ValueKey('arcade-console-mode-btn'),
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            unawaited(
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => ArcadeConsoleModeScreen(
+                                    initialConsoleId: _selectedConsole == 'all'
+                                        ? null
+                                        : _selectedConsole,
+                                    onPlayGame: _playGame,
+                                    onOpenGameDetails: _showGameDetails,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                          child: Container(
+                            height: 34,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: cardSurface,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.45),
+                                width: 0.85,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.tv_rounded,
+                                  size: 16,
+                                  color: accent,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  'Modo consola',
+                                  style: TextStyle(
+                                    color: heading,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Tooltip(
                         message: 'Multijugador · Unirse a partida',
                         child: TvFocusable(
@@ -1551,6 +1616,16 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
             ],
           ),
         ),
+      ),
+          const Positioned(
+            bottom: 16,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Center(child: ArcadeModDownloadPill()),
+            ),
+          ),
+        ],
       ),
     );
   }
