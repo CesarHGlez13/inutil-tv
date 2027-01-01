@@ -237,6 +237,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       case 'gc':
       case 'dc':
       case 'saturn':
+      case 'xbox':
+      case 'xbox360':
+      case 'wiiu':
       case 'ps2':
       case 'arcade':
       case 'ps1':
@@ -293,7 +296,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       case 'wiiu':
         return 'Cemu (Vulkan)';
       case 'switch':
-        return 'Sin core estable';
+        return 'Emulador externo (Eden/Sudachi)';
       default:
         return 'Libretro';
     }
@@ -583,9 +586,9 @@ class ArcadeCatalogService extends ChangeNotifier {
     ),
   ];
 
-  /// Consolas pesadas de nueva generación mostradas **solo en Android teléfono**
-  /// (nunca en TV / TV Box). Los perfiles viven en `ArcadeConsoleProfiles.unsupported`
-  /// con notas honestas de RAM, Vulkan y API mínima.
+  /// Consolas Vulkan nativas (xemu / xenia_edge / Cemu) + puente externo Switch
+  /// mostradas **solo en teléfono Android** (nunca en TV / TV Box).
+  /// `xbox_one` permanece oculta (`isConsoleVisible == false`) al no existir emulador real.
   static const List<ArcadeConsole> heavyConsoles = [
     ArcadeConsole(
       id: 'xbox',
@@ -602,10 +605,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       minRamGb: 8,
       requiresVulkan: true,
       minApi: 29,
-      statusBadge: 'Requiere Vulkan',
+      statusBadge: 'Vulkan · 8 GB',
       coreFile: 'libretro_xemu.so',
       capacityNote:
-          'xemu libretro arm64 (22 MB, opengl/vulkan) · 8 GB RAM · API 29 + BIOS/HDD',
+          'Xbox clásico: hasta 4 jugadores (xemu Vulkan + BIOS incluida), ROM ~1–4 GB',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -623,10 +626,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       minRamGb: 8,
       requiresVulkan: true,
       minApi: 28,
-      statusBadge: 'Requiere Vulkan',
+      statusBadge: 'Vulkan · 8 GB',
       coreFile: 'libretro_xenia_edge.so',
       capacityNote:
-          'xenia_edge libretro arm64 (33 MB) · 8 GB RAM · API 28 + solo Vulkan',
+          'Xbox 360: hasta 4 jugadores (xenia_edge Vulkan), ROM ~3.5–10 GB',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -644,10 +647,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       minRamGb: 12,
       requiresVulkan: true,
       minApi: 29,
-      statusBadge: 'Sin core estable',
+      statusBadge: 'Sin emulador',
       coreFile: '',
       capacityNote:
-          'Sin core libretro arm64 ni emulador móvil estable · 12 GB RAM estimados',
+          'Sin core libretro arm64 ni emulador móvil/PC jugable — oculta en UI por honestidad técnica',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -665,10 +668,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       minRamGb: 8,
       requiresVulkan: true,
       minApi: 28,
-      statusBadge: 'Requiere Vulkan',
+      statusBadge: 'Vulkan · 8 GB',
       coreFile: 'libretro_cemu.so',
       capacityNote:
-          'cemu libretro arm64 (23 MB) · 8 GB RAM · API 28 + Vulkan + keys.txt',
+          'Wii U: hasta 4 jugadores (Cemu Vulkan), ROM ~1.1–4.5 GB (.wua listo)',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -686,10 +689,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       minRamGb: 8,
       requiresVulkan: true,
       minApi: 29,
-      statusBadge: 'Sin core estable',
+      statusBadge: 'Emulador externo',
       coreFile: '',
       capacityNote:
-          'Sin core libretro arm64 estable (yuzu/ryujinx/eden/skyline 404) · 8 GB RAM estimados + prod.keys',
+          'Switch: abre vía emulador externo instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX)',
       recommendedPerfMode: 'performance',
     ),
   ];
@@ -1314,10 +1317,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           maxPlayers: 1,
           multiplayerNote: 'Solo teléfono · Core Cemu (API 28)',
         ),
-        // ── Nintendo Switch (sin core libretro arm64 ni repo de carátulas) ──
+        // ── Nintendo Switch (puente a emulador externo Android: Eden/Citron/Sudachi/Yuzu) ──
         ArcadeGame(
           id: 'switch_botw',
-          title: 'The Legend of Zelda: Breath of the Wild (sin core)',
+          title: 'The Legend of Zelda: Breath of the Wild',
           consoleId: 'switch',
           archiveId: '',
           fileName: '',
@@ -1327,16 +1330,16 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Nintendo Switch: sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404).',
+              'Nintendo Switch no tiene core libretro arm64; Inutix abre directamente tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) con tu copia local .nsp/.xci.',
           boxartUrl: '',
-          badge: 'ROM pendiente',
+          badge: 'Emulador externo',
           rating: 4.9,
           maxPlayers: 1,
-          multiplayerNote: 'Sin core estable',
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
         ),
         ArcadeGame(
           id: 'switch_mk8d',
-          title: 'Mario Kart 8 Deluxe (sin core)',
+          title: 'Mario Kart 8 Deluxe',
           consoleId: 'switch',
           archiveId: '',
           fileName: '',
@@ -1346,12 +1349,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Nintendo Switch: sin core libretro arm64 (yuzu/ryujinx/eden/skyline 404) ni repo libretro-thumbnails (404).',
+              'Nintendo Switch no tiene core libretro arm64; Inutix abre directamente tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) con tu copia local .nsp/.xci.',
           boxartUrl: '',
-          badge: 'ROM pendiente',
+          badge: 'Emulador externo',
           rating: 4.8,
           maxPlayers: 4,
-          multiplayerNote: 'Sin core estable',
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
         ),
       ];
 

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_console_profiles.dart';
+import '../services/arcade_device_kind_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
@@ -79,6 +80,8 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
   final _service = ArcadeCatalogService.instance;
   bool _hasSave = false;
   bool? _coreInstalled;
+  String? _externalEmulatorPkg;
+  ArcadeDeviceKind? _deviceKind;
   late List<ArcadeGame> _similar;
 
   @override
@@ -97,9 +100,40 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
   Future<void> _checkCoreInstalled() async {
     final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
     if (!console.isHeavyPlatform) return;
+    final kind = await ArcadeDeviceKindService.instance.getDeviceKind();
+    if (widget.game.consoleId == 'switch') {
+      final pkg = await ArcadeNativeRetroService.getInstalledExternalEmulator(
+        'switch',
+      );
+      if (mounted) {
+        setState(() {
+          _deviceKind = kind;
+          _externalEmulatorPkg = pkg;
+          _coreInstalled = false;
+        });
+      }
+      return;
+    }
     final exists =
         await ArcadeNativeRetroService.getCoreExists(widget.game.consoleId);
-    if (mounted) setState(() => _coreInstalled = exists);
+    if (mounted) {
+      setState(() {
+        _deviceKind = kind;
+        _coreInstalled = exists;
+      });
+    }
+  }
+
+  static String _friendlyExternalName(String pkg) {
+    final p = pkg.toLowerCase();
+    if (p.contains('eden')) return 'Eden';
+    if (p.contains('citron')) return 'Citron';
+    if (p.contains('sudachi')) return 'Sudachi';
+    if (p.contains('yuzu')) return 'Yuzu';
+    if (p.contains('kenji')) return 'Kenji-NX';
+    if (p.contains('skyline')) return 'Skyline';
+    if (p.contains('strato')) return 'Strato';
+    return 'Emulador Switch';
   }
 
   @override
@@ -684,27 +718,83 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                               builder: (_) {
                                 final profile =
                                     ArcadeConsoleProfiles.findAny(game.consoleId);
-                                final blockedHeavy = console.isHeavyPlatform &&
-                                    _coreInstalled != true;
-                                final blocked = game.isPendingRom || blockedHeavy;
-                                final label = dl.isDownloading
-                                    ? 'Descargando ${(dl.progress * 100).round()}%'
-                                    : (game.isPendingRom
-                                        ? 'ROM pendiente'
-                                        : (blockedHeavy
-                                            ? (profile?.coreFile.isEmpty == true
-                                                ? 'Sin core estable'
-                                                : 'Core no instalado')
-                                            : (_hasSave
-                                                ? 'Continuar partida'
-                                                : (downloaded
-                                                    ? 'Jugar ahora'
-                                                    : 'Descargar y jugar'))));
+                                final isSwitchBridge = game.consoleId == 'switch';
+                                final dev = _deviceKind;
+                                final missingVulkan = console.requiresVulkan &&
+                                    dev != null &&
+                                    dev.apiLevel > 0 &&
+                                    !dev.supportsVulkan;
+                                final lowApi = console.isHeavyPlatform &&
+                                    !isSwitchBridge &&
+                                    dev != null &&
+                                    dev.apiLevel > 0 &&
+                                    dev.apiLevel < console.minApi;
+                                final blockedHeavy = !isSwitchBridge &&
+                                    console.isHeavyPlatform &&
+                                    (_coreInstalled != true ||
+                                        missingVulkan ||
+                                        lowApi);
+                                final blocked =
+                                    !isSwitchBridge && (game.isPendingRom || blockedHeavy);
+                                final String label;
+                                if (isSwitchBridge) {
+                                  label = _externalEmulatorPkg != null
+                                      ? 'Abrir en ${_friendlyExternalName(_externalEmulatorPkg!)}'
+                                      : 'Instala Eden / Citron / Sudachi';
+                                } else if (dl.isDownloading) {
+                                  label = 'Descargando ${(dl.progress * 100).round()}%';
+                                } else if (game.isPendingRom) {
+                                  label = 'ROM pendiente';
+                                } else if (missingVulkan) {
+                                  label = 'Requiere Vulkan';
+                                } else if (lowApi) {
+                                  label = 'Requiere Android API ${console.minApi}+';
+                                } else if (blockedHeavy) {
+                                  label = profile?.coreFile.isEmpty == true
+                                      ? 'Sin core estable'
+                                      : 'Core no instalado';
+                                } else if (_hasSave) {
+                                  label = 'Continuar partida';
+                                } else if (downloaded) {
+                                  label = 'Jugar ahora';
+                                } else {
+                                  label = 'Descargar y jugar';
+                                }
                                 return TvFocusable(
                                   borderRadius: BorderRadius.circular(28),
                                   onTap: (dl.isDownloading || blocked)
                                       ? null
                                       : () async {
+                                          if (isSwitchBridge) {
+                                            final res =
+                                                await ArcadeNativeRetroService
+                                                    .launchExternalEmulator(
+                                              consoleId: 'switch',
+                                            );
+                                            if (res['launched'] == true) return;
+                                            if (!context.mounted) return;
+                                            await showDialog<void>(
+                                              context: context,
+                                              builder: (dCtx) => AlertDialog(
+                                                title: const Text(
+                                                  'Nintendo Switch (emulador externo)',
+                                                ),
+                                                content: const Text(
+                                                  'No existe un núcleo libretro arm64 de Switch embebible. '
+                                                  'Instala Eden, Citron, Sudachi, Yuzu o Kenji-NX en tu teléfono Android '
+                                                  'con tus prod.keys y juegos .nsp/.xci locales, y este botón lo abrirá al instante.',
+                                                ),
+                                                actions: [
+                                                  TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.of(dCtx).pop(),
+                                                    child: const Text('Entendido'),
+                                                  ),
+                                                ],
+                                              ),
+                                            );
+                                            return;
+                                          }
                                           Navigator.of(context).pop();
                                           await widget.onPlay(game);
                                         },

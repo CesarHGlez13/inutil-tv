@@ -73,7 +73,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Android teléfono muestra los 17 sistemas reales sin overflow en 360x640', (tester) async {
+    testWidgets('Android teléfono muestra los 21 sistemas (20 nativos + Switch externo) sin overflow en 360x640', (tester) async {
       await pumpConsoleMode(
         tester,
         size: const Size(360, 640),
@@ -87,7 +87,7 @@ void main() {
         tier: const ArcadeDeviceTier(tier: 'high', batteryPct: 95),
       );
 
-      expect(find.text('17 sistemas · Android'), findsOneWidget);
+      expect(find.text('21 sistemas · Android'), findsOneWidget);
       expect(find.text('PlayStation 2'), findsOneWidget);
       expect(find.text('8 GB RAM'), findsOneWidget);
       expect(tester.takeException(), isNull);

@@ -101,6 +101,9 @@ class ArcadeConsoleProfiles {
     '3ds',
     'dc',
     'saturn',
+    'xbox',
+    'xbox360',
+    'wiiu',
     'psp',
     'n64',
     'nds',
@@ -148,6 +151,8 @@ class ArcadeConsoleProfiles {
     'pcsx2_mipmapping': 'enabled',
     'pcsx2_deinterlace_mode': '1',
     'pcsx2_audio_buffer_ms': '100',
+    'pcsx2_cheats': 'enabled',
+    'pcsx2_memcard_slot1_enable': 'enabled',
   };
 
   static const Map<String, ArcadeConsoleProfile> all = {
@@ -602,31 +607,23 @@ class ArcadeConsoleProfiles {
       needsAnalogSticks: false,
       capacityNote: 'GB: 1 jugador, ROM ~64 KB–2 MB',
     ),
-  };
-
-  /// Plataformas investigadas que NO cuentan con core libretro arm64 estable
-  /// compatible con este motor (minSdk 24 + OpenGL ES 3.0 sin Vulkan).
-  ///
-  /// Las claves y valores de [coreOptions] / [coreOptionsByTier] para `xbox`,
-  /// `xbox360` y `wiiu` fueron verificados literalmente contra el ELF
-  /// `arm64-v8a` (`retro_core_option_v2_definition`) en `jniLibs/arm64-v8a/`.
-  static const Map<String, ArcadeConsoleProfile> unsupported = {
+    // ── Consolas Vulkan nativas (solo teléfono Android con presentador Vulkan C++) ──
     'xbox': ArcadeConsoleProfile(
       consoleId: 'xbox',
-      coreSo: '',
+      coreSo: 'libretro_xemu.so',
       coreFile: 'libretro_xemu.so',
       minRamGb: 8,
       recommendedRamGb: 8,
       requiresVulkan: true,
       minApi: 29,
-      statusBadge: 'Requiere Vulkan',
+      statusBadge: 'Vulkan · 8 GB',
       perfTierByDeviceTier: {
         'low': 'performance',
         'mid': 'performance',
         'high': 'auto',
       },
       coreOptions: {
-        'xemu_renderer': 'opengl',
+        'xemu_renderer': 'vulkan',
         'xemu_cpu_boost': 'enabled',
         'xemu_hard_fpu': 'enabled',
         'xemu_memory': '64',
@@ -671,19 +668,19 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'No soportada aún — xemu libretro arm64 (22.0 MB, opengl/vulkan) requiere Android API 29 (app minSdk 24), 8 GB RAM y BIOS/HDD propios — pendiente',
+          'Xbox clásico: hasta 4 jugadores (xemu Vulkan + BIOS incluida), ROM ~1–4 GB',
       isHeavy3d: true,
-      supported: false,
+      supported: true,
     ),
     'xbox360': ArcadeConsoleProfile(
       consoleId: 'xbox360',
-      coreSo: '',
+      coreSo: 'libretro_xenia_edge.so',
       coreFile: 'libretro_xenia_edge.so',
       minRamGb: 8,
       recommendedRamGb: 8,
       requiresVulkan: true,
       minApi: 28,
-      statusBadge: 'Requiere Vulkan',
+      statusBadge: 'Vulkan · 8 GB',
       perfTierByDeviceTier: {
         'low': 'performance',
         'mid': 'performance',
@@ -733,39 +730,19 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 usable — xenia 404; xenia_edge nightly (32.6 MB) requiere API 28 (minSdk 24), 8 GB RAM y solo Vulkan (0 refs GLES) — pendiente',
+          'Xbox 360: hasta 4 jugadores (xenia_edge Vulkan), ROM ~3.5–10 GB',
       isHeavy3d: true,
-      supported: false,
-    ),
-    'xbox_one': ArcadeConsoleProfile(
-      consoleId: 'xbox_one',
-      coreSo: '',
-      coreFile: '',
-      minRamGb: 12,
-      recommendedRamGb: 12,
-      requiresVulkan: true,
-      minApi: 29,
-      statusBadge: 'Sin core estable',
-      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
-      coreOptions: {},
-      biosRequired: false,
-      romExtensions: [],
-      maxPlayers: 4,
-      needsAnalogSticks: true,
-      capacityNote:
-          'Sin core libretro arm64 ni emulador móvil real (xenia_one/xbone/xwine1 HTTP 404, 12 GB RAM estimados) — pendiente',
-      isHeavy3d: true,
-      supported: false,
+      supported: true,
     ),
     'wiiu': ArcadeConsoleProfile(
       consoleId: 'wiiu',
-      coreSo: '',
+      coreSo: 'libretro_cemu.so',
       coreFile: 'libretro_cemu.so',
       minRamGb: 8,
       recommendedRamGb: 8,
       requiresVulkan: true,
       minApi: 28,
-      statusBadge: 'Requiere Vulkan',
+      statusBadge: 'Vulkan · 8 GB',
       perfTierByDeviceTier: {
         'low': 'performance',
         'mid': 'performance',
@@ -807,14 +784,40 @@ class ArcadeConsoleProfiles {
           'cemu_vk_accurate_barriers': 'disabled',
         },
       },
-      biosRequired: true,
+      biosRequired: false,
       biosFiles: ['keys.txt', 'seeprom.bin', 'otp.bin'],
       biosSubdir: 'cemu',
       romExtensions: ['.wua', '.wud', '.wux', '.zip', '.7z'],
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin soporte aún — cemu libretro arm64 (22.9 MB) requiere API 28 (minSdk 24), 8 GB RAM, keys.txt/seeprom.bin/otp.bin y Vulkan (motor solo GLES 3.0) — pendiente',
+          'Wii U: hasta 4 jugadores (Cemu Vulkan), ROM ~1.1–4.5 GB (.wua listo)',
+      isHeavy3d: true,
+      supported: true,
+    ),
+  };
+
+  /// Plataformas sin core libretro arm64 embebible:
+  /// - `switch`: puente a emulador externo Android (Eden / Citron / Sudachi / Yuzu / Kenji-NX).
+  /// - `xbox_one`: sin emulador jugable en Android ARM64 ni PC (oculta en UI).
+  static const Map<String, ArcadeConsoleProfile> unsupported = {
+    'xbox_one': ArcadeConsoleProfile(
+      consoleId: 'xbox_one',
+      coreSo: '',
+      coreFile: '',
+      minRamGb: 12,
+      recommendedRamGb: 12,
+      requiresVulkan: true,
+      minApi: 29,
+      statusBadge: 'Sin emulador',
+      perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
+      coreOptions: {},
+      biosRequired: false,
+      romExtensions: [],
+      maxPlayers: 4,
+      needsAnalogSticks: true,
+      capacityNote:
+          'Sin core libretro arm64 ni emulador móvil/PC jugable — oculta en UI por honestidad técnica',
       isHeavy3d: true,
       supported: false,
     ),
@@ -826,7 +829,7 @@ class ArcadeConsoleProfiles {
       recommendedRamGb: 8,
       requiresVulkan: true,
       minApi: 29,
-      statusBadge: 'Sin core estable',
+      statusBadge: 'Emulador externo',
       perfTierByDeviceTier: {'low': 'performance', 'mid': 'performance', 'high': 'performance'},
       coreOptions: {},
       biosRequired: true,
@@ -835,7 +838,7 @@ class ArcadeConsoleProfiles {
       maxPlayers: 4,
       needsAnalogSticks: true,
       capacityNote:
-          'Sin core libretro arm64 (yuzu/ryujinx/eden/skyline/sudachi/citron/suyu/torzu HTTP 404) ni repo libretro-thumbnails (404), 8 GB RAM estimados — pendiente',
+          'Switch: sin core libretro arm64; se abre en emulador externo Android (Eden, Citron, Sudachi, Yuzu o Kenji-NX)',
       isHeavy3d: true,
       supported: false,
     ),

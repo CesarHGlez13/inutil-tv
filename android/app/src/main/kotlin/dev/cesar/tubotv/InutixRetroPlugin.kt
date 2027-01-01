@@ -140,6 +140,10 @@ class InutixRetroPlugin(
             "nds" to "libretro_melonds.so",
             "n64" to "libretro_parallel_n64.so",
             "psp" to "libretro_ppsspp.so",
+            // Cores Vulkan arm64-v8a (presentador Vulkan nativo en inutix_vk_renderer.cpp).
+            "xbox" to "libretro_xemu.so",
+            "xbox360" to "libretro_xenia_edge.so",
+            "wiiu" to "libretro_cemu.so",
         )
 
         private val ROM_EXTENSIONS = setOf(
@@ -152,6 +156,9 @@ class InutixRetroPlugin(
             "3ds", "cci", "cxi",
             "rvz", "wbfs", "ciso", "gcm",
             "cdi", "gdi",
+            "xiso", "xex",
+            "wua", "wud", "wux",
+            "nsp", "xci",
             "chd", "pbp", "cso", "iso", "cue", "img",
         )
 
@@ -197,6 +204,10 @@ class InutixRetroPlugin(
             "dc", "saturn" -> when (perfMode) {
                 "ultra_low", "performance" -> minOf(640, screenW) to minOf(480, screenH)
                 else -> minOf(960, screenW) to minOf(720, screenH)
+            }
+            "xbox", "xbox360", "wiiu" -> when (perfMode) {
+                "ultra_low", "performance" -> minOf(960, screenW) to minOf(540, screenH)
+                else -> minOf(1280, screenW) to minOf(720, screenH)
             }
             "3ds" -> minOf(800, screenW) to minOf(480, screenH)
             "psp" -> when (perfMode) {
@@ -688,13 +699,17 @@ class InutixRetroPlugin(
                             }
                         }
                     }
-                } else if (lastConsoleId == "ps1" || lastConsoleId == "nds") {
+                } else if (lastConsoleId == "ps1" || lastConsoleId == "nds" || lastConsoleId == "xbox") {
                     ensureBundledBiosFromAssets(sysDir, lastConsoleId)
                 } else if (lastConsoleId == "ps2") {
                     // Preparar estructura esperada por PCSX2-Libretro / LRPS2 / PCEE2.
                     val ps2Sys = File(sysDir, "pcsx2").apply { mkdirs() }
                     val biosDir = File(ps2Sys, "bios").apply { mkdirs() }
                     val resDir = File(ps2Sys, "resources").apply { mkdirs() }
+                    File(ps2Sys, "cheats").mkdirs()
+                    File(ps2Sys, "memcards").mkdirs()
+                    File(saveDir, "pcsx2/memcards").mkdirs()
+                    File(saveDir, "pcsx2/sstates").mkdirs()
                     File(ps2Sys, "textures/SLUS-20946/replacements").mkdirs()
                     val romDir = File(preparedRom).parentFile
                     romDir?.listFiles()?.forEach { f ->
@@ -742,8 +757,10 @@ class InutixRetroPlugin(
                     result.error("boot_failed", "No se pudo arrancar el núcleo nativo $consoleId", null)
                     return
                 }
-                if (lastConsoleId == "ps2" && InutixRetroNative.ensureLoaded()) {
-                    // DualShock 2 (RETRO_DEVICE_ANALOG = 5): stick izq. movimiento + der. cámara.
+                if ((lastConsoleId == "ps2" || lastConsoleId == "xbox" || lastConsoleId == "xbox360" || lastConsoleId == "wiiu") &&
+                    InutixRetroNative.ensureLoaded()
+                ) {
+                    // DualShock / Xbox / GamePad analógico (RETRO_DEVICE_ANALOG = 5): stick izq. + der.
                     InutixRetroNative.nativeSetControllerPortDevice(0, 5)
                     InutixRetroNative.nativeSetControllerPortDevice(1, 5)
                 }
@@ -1209,8 +1226,53 @@ class InutixRetroPlugin(
                     ),
                 )
             }
+            "getInstalledExternalEmulator" -> {
+                val consoleId = (call.argument<String>("consoleId") ?: "").lowercase()
+                result.success(findInstalledExternalEmulator(consoleId))
+            }
+            "launchExternalEmulator" -> {
+                val consoleId = (call.argument<String>("consoleId") ?: "").lowercase()
+                val pkg = findInstalledExternalEmulator(consoleId)
+                if (pkg == null) {
+                    result.success(mapOf("launched" to false, "installed" to false, "package" to ""))
+                } else {
+                    val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val startedOk = runCatching {
+                            context.startActivity(launchIntent)
+                            true
+                        }.getOrDefault(false)
+                        result.success(mapOf("launched" to startedOk, "installed" to true, "package" to pkg))
+                    } else {
+                        result.success(mapOf("launched" to false, "installed" to true, "package" to pkg))
+                    }
+                }
+            }
             else -> result.notImplemented()
         }
+    }
+
+    private fun findInstalledExternalEmulator(consoleId: String): String? {
+        if (consoleId != "switch") return null
+        val candidates = listOf(
+            "dev.eden.eden_emulator",
+            "org.citron.citron_emu",
+            "org.sudachi.sudachi_emu",
+            "org.yuzu.yuzu_emu",
+            "org.yuzu.yuzu_emu.ea",
+            "org.kenjinx.android",
+            "skyline.emu",
+            "org.stratoemu.strato",
+        )
+        val pm = context.packageManager
+        for (pkg in candidates) {
+            val found = runCatching {
+                pm.getLaunchIntentForPackage(pkg) != null
+            }.getOrDefault(false)
+            if (found) return pkg
+        }
+        return null
     }
 
     /** `MainActivity` reenvía aquí el resultado de `ACTION_OPEN_DOCUMENT`
@@ -1346,10 +1408,47 @@ class InutixRetroPlugin(
                     }
                 }
             }
+            "xbox" -> {
+                val xemuDir = File(sysDir, "xemu").apply { mkdirs() }
+                val mcpx = File(xemuDir, "mcpx_1.0.bin")
+                if (!mcpx.exists() || mcpx.length() < 512L) {
+                    extractAssetAtomically("assets/bios/xemu/mcpx_1.0.bin", mcpx, minBytes = 256L)
+                }
+                val flash = File(xemuDir, "Complex_4627.bin")
+                if (!flash.exists() || flash.length() <= 1024L) {
+                    extractAssetAtomically("assets/bios/xemu/Complex_4627.bin", flash)
+                }
+                val hdd = File(xemuDir, "xbox_hdd.qcow2")
+                if (!hdd.exists() || hdd.length() <= 1024L) {
+                    val zipTmp = File(xemuDir, "xbox_hdd.qcow2.zip")
+                    if (extractAssetAtomically("assets/bios/xemu/xbox_hdd.qcow2.zip", zipTmp)) {
+                        runCatching {
+                            ZipFile(zipTmp).use { zf ->
+                                val entry = zf.entries().toList().firstOrNull { !it.isDirectory && it.name.lowercase().endsWith(".qcow2") }
+                                if (entry != null) {
+                                    val tmpOut = File("${hdd.absolutePath}.tmp")
+                                    zf.getInputStream(entry).use { inp ->
+                                        FileOutputStream(tmpOut).use { out -> inp.copyTo(out) }
+                                    }
+                                    if (tmpOut.length() > 1024L) {
+                                        if (hdd.exists()) hdd.delete()
+                                        tmpOut.renameTo(hdd)
+                                    }
+                                }
+                            }
+                        }
+                        runCatching { zipTmp.delete() }
+                    }
+                }
+            }
         }
     }
 
-    private fun extractAssetAtomically(assetPath: String, target: File): Boolean {
+    private fun extractAssetAtomically(
+        assetPath: String,
+        target: File,
+        minBytes: Long = 1024L,
+    ): Boolean {
         val tmp = File("${target.absolutePath}.tmp")
         return try {
             target.parentFile?.mkdirs()
@@ -1370,7 +1469,7 @@ class InutixRetroPlugin(
                     }
                 }
             }
-            if (total <= 1024L) {
+            if (total < minBytes) {
                 runCatching { tmp.delete() }
                 return false
             }

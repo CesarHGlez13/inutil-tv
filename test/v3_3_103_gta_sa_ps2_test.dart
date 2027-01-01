@@ -705,7 +705,7 @@ void main() {
       final screenDart =
           File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
       final bootIdx = screenDart.indexOf('Future<void> _bootEmulator()');
-      final bootSlice = screenDart.substring(bootIdx, bootIdx + 3500);
+      final bootSlice = screenDart.substring(bootIdx, bootIdx + 4800);
       final modsIdx = bootSlice.indexOf('_nativeRetro.setPs2Mods(');
       final startIdx = bootSlice.indexOf('_nativeRetro.startSession(');
       expect(modsIdx, greaterThan(0));
@@ -797,7 +797,7 @@ void main() {
       final screenDart =
           File('lib/screens/arcade_emulator_screen.dart').readAsStringSync();
       final bootIdx = screenDart.indexOf('Future<void> _bootEmulator()');
-      final bootSlice = screenDart.substring(bootIdx, bootIdx + 3500);
+      final bootSlice = screenDart.substring(bootIdx, bootIdx + 4800);
       final bundledIdx = bootSlice.indexOf('ensureBundledPs2BiosIfNeeded(');
       final pickerIdx = bootSlice.indexOf('_promptPs2BiosPicker()');
       final startIdx = bootSlice.indexOf('_nativeRetro.startSession(');

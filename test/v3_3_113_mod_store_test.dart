@@ -222,11 +222,16 @@ void main() {
       expect(ArcadeNativeRetroService.consoleCoreFiles['wii'], equals('libretro_dolphin.so'));
       expect(File('android/app/src/main/jniLibs/arm64-v8a/libretro_dolphin.so').existsSync(), isTrue);
 
-      for (final id in ['xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
+      for (final id in ['xbox', 'xbox360', 'wiiu']) {
+        final profile = ArcadeConsoleProfiles.all[id];
+        expect(profile, isNotNull);
+        expect(profile!.supported, isTrue);
+        expect(profile.requiresVulkan, isTrue);
+      }
+      for (final id in ['xbox_one', 'switch']) {
         final profile = ArcadeConsoleProfiles.unsupported[id];
         expect(profile, isNotNull);
         expect(profile!.supported, isFalse);
-        expect(profile.capacityNote, contains('pendiente'));
       }
     });
 

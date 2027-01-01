@@ -255,10 +255,18 @@ class ArcadeNativeRetroService {
         .cast<Uint8List>();
   }
 
-  /// Las 13 entradas de consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
-  /// Google Oboe + Rollback): 2D, Maquinitas Arcade, Nintendo DS, PS1, N64, PSP, PS2 y Wii.
+  /// Las 20 consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
+  /// Vulkan HW Render + Google Oboe + Rollback): retro 2D/3D + GC/3DS/DC/Saturn +
+  /// Xbox Clásico / Xbox 360 / Wii U (Vulkan).
   static const Set<String> nativeConsoleIds = {
     'wii',
+    'gc',
+    '3ds',
+    'dc',
+    'saturn',
+    'xbox',
+    'xbox360',
+    'wiiu',
     'psp',
     'ps2',
     'arcade',
@@ -280,6 +288,9 @@ class ArcadeNativeRetroService {
     '3ds': 'libretro_citra.so',
     'dc': 'libretro_flycast.so',
     'saturn': 'libretro_yabasanshiro.so',
+    'xbox': 'libretro_xemu.so',
+    'xbox360': 'libretro_xenia_edge.so',
+    'wiiu': 'libretro_cemu.so',
     'snes': 'libretro_snes9x.so',
     'nes': 'libretro_fceumm.so',
     'md': 'libretro_genesis_plus_gx.so',
@@ -321,6 +332,8 @@ class ArcadeNativeRetroService {
       'pcsx2_mipmapping': 'disabled',
       'pcsx2_deinterlace_mode': '1',
       'pcsx2_audio_buffer_ms': '200',
+      'pcsx2_cheats': 'enabled',
+      'pcsx2_memcard_slot1_enable': 'enabled',
     },
     'performance': {
       'pcsx2_renderer': 'software',
@@ -345,6 +358,8 @@ class ArcadeNativeRetroService {
       'pcsx2_mipmapping': 'disabled',
       'pcsx2_deinterlace_mode': '1',
       'pcsx2_audio_buffer_ms': '150',
+      'pcsx2_cheats': 'enabled',
+      'pcsx2_memcard_slot1_enable': 'enabled',
     },
     'auto': {
       'pcsx2_renderer': 'software',
@@ -369,6 +384,8 @@ class ArcadeNativeRetroService {
       'pcsx2_mipmapping': 'enabled',
       'pcsx2_deinterlace_mode': '1',
       'pcsx2_audio_buffer_ms': '100',
+      'pcsx2_cheats': 'enabled',
+      'pcsx2_memcard_slot1_enable': 'enabled',
     },
     'quality': {
       'pcsx2_renderer': 'software',
@@ -393,6 +410,8 @@ class ArcadeNativeRetroService {
       'pcsx2_mipmapping': 'enabled',
       'pcsx2_deinterlace_mode': '0',
       'pcsx2_audio_buffer_ms': '100',
+      'pcsx2_cheats': 'enabled',
+      'pcsx2_memcard_slot1_enable': 'enabled',
     },
   };
 
@@ -506,7 +525,14 @@ class ArcadeNativeRetroService {
         final is3dAnalogConsole = _activeConsoleId == 'n64' ||
             _activeConsoleId == 'ps1' ||
             _activeConsoleId == 'psp' ||
-            _activeConsoleId == 'ps2';
+            _activeConsoleId == 'ps2' ||
+            _activeConsoleId == 'wii' ||
+            _activeConsoleId == 'gc' ||
+            _activeConsoleId == 'dc' ||
+            _activeConsoleId == '3ds' ||
+            _activeConsoleId == 'xbox' ||
+            _activeConsoleId == 'xbox360' ||
+            _activeConsoleId == 'wiiu';
         if (!is3dAnalogConsole || _rollbackActive) {
           if (idx == 16) {
             mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
@@ -557,6 +583,19 @@ class ArcadeNativeRetroService {
     final rx = (raw[4] - raw[5]).clamp(-32767, 32767);
     final ry = (raw[6] - raw[7]).clamp(-32767, 32767);
     return (lx: lx, ly: ly, rx: rx, ry: ry);
+  }
+
+  /// Inyecta directamente una máscara de botones Libretro (0..15) en el puerto indicado
+  /// (usado por el inyector cuadro a cuadro de trucos GTA San Andreas PS2).
+  Future<void> setDirectInputMask(int slot, int mask) async {
+    if (!_isAndroid || slot < 0 || slot > 3) return;
+    _slotMasks[slot] = mask;
+    try {
+      await _ch.invokeMethod<bool>('setInputMask', {
+        'slot': slot,
+        'mask': mask,
+      });
+    } catch (_) {}
   }
 
   /// Envía ejes analógicos explícitos al motor C++ (`RETRO_DEVICE_ANALOG`).
@@ -1004,6 +1043,45 @@ class ArcadeNativeRetroService {
       return ArcadeNativeMetrics.fromMap(res);
     } catch (_) {
       return const ArcadeNativeMetrics();
+    }
+  }
+
+  static Future<String?> getInstalledExternalEmulator(String consoleId) async {
+    if (!_isAndroid) return null;
+    try {
+      return await _ch.invokeMethod<String>('getInstalledExternalEmulator', {
+        'consoleId': consoleId.toLowerCase(),
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> launchExternalEmulator({
+    required String consoleId,
+    String romPath = '',
+  }) async {
+    if (!_isAndroid) {
+      return const {'launched': false, 'installed': false, 'package': ''};
+    }
+    try {
+      final res = await _ch.invokeMethod<Map<Object?, Object?>>(
+        'launchExternalEmulator',
+        {
+          'consoleId': consoleId.toLowerCase(),
+          'romPath': romPath,
+        },
+      );
+      if (res == null) {
+        return const {'launched': false, 'installed': false, 'package': ''};
+      }
+      return {
+        'launched': res['launched'] == true,
+        'installed': res['installed'] == true,
+        'package': (res['package'] ?? '').toString(),
+      };
+    } catch (_) {
+      return const {'launched': false, 'installed': false, 'package': ''};
     }
   }
 

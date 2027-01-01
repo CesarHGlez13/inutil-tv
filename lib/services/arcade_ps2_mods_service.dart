@@ -182,6 +182,25 @@ class ArcadePs2ModItem {
   }
 }
 
+/// Truco oficial de GTA San Andreas (PS2) expresado como secuencia de índices
+/// Libretro (`X=0, □=1, ▲=4, ▼=5, ◀=6, ▶=7, ○=8, △=9, L1=10, R1=11, L2=12, R2=13`).
+@immutable
+class ArcadeGtaSaCheat {
+  final String id;
+  final String title;
+  final String comboLabel;
+  final String category;
+  final List<int> sequence;
+
+  const ArcadeGtaSaCheat({
+    required this.id,
+    required this.title,
+    required this.comboLabel,
+    required this.category,
+    required this.sequence,
+  });
+}
+
 /// Resultado real de aplicar mods al directorio de la ROM y al sistema PCSX2.
 @immutable
 class ArcadePs2ModsApplyResult {
@@ -252,7 +271,107 @@ class ArcadePs2ModsService extends ChangeNotifier {
     'pcsx2_mipmapping',
     'pcsx2_deinterlace_mode',
     'pcsx2_audio_buffer_ms',
+    'pcsx2_cheats',
+    'pcsx2_memcard_slot1_enable',
   };
+
+  /// Variantes de nombre `.pnach` reconocidas por PCSX2/LRPS2 para GTA SA USA
+  /// (v1.03 CRC `399A49CA` y v2.01/v3.00 CRC `2C6BE434`, con y sin prefijo serial).
+  static const List<String> gtaSaUsaPnachNames = [
+    'SLUS-20946_2C6BE434.pnach',
+    'SLUS-20946_399A49CA.pnach',
+    '2C6BE434.pnach',
+    '399A49CA.pnach',
+  ];
+
+  /// 12 trucos oficiales verificados de GTA San Andreas (PS2) listos para
+  /// inyectarse cuadro a cuadro en DualShock 2 (con cruceta digital real).
+  static const List<ArcadeGtaSaCheat> gtaSaPs2Cheats = [
+    ArcadeGtaSaCheat(
+      id: 'health_armor_money',
+      title: 'Salud, Armadura y \$250,000',
+      comboLabel: 'R1 R2 L1 × ◀ ▼ ▶ ▲ ◀ ▼ ▶ ▲',
+      category: 'Jugador',
+      sequence: [11, 13, 10, 0, 6, 5, 7, 4, 6, 5, 7, 4],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'weapons_1',
+      title: 'Pack Armas 1 (Básico)',
+      comboLabel: 'R1 R2 L1 R2 ◀ ▼ ▶ ▲ ◀ ▼ ▶ ▲',
+      category: 'Armas',
+      sequence: [11, 13, 10, 13, 6, 5, 7, 4, 6, 5, 7, 4],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'weapons_2',
+      title: 'Pack Armas 2 (Profesional)',
+      comboLabel: 'R1 R2 L1 R2 ◀ ▼ ▶ ▲ ◀ ▼ ▼ ◀',
+      category: 'Armas',
+      sequence: [11, 13, 10, 13, 6, 5, 7, 4, 6, 5, 5, 6],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'weapons_3',
+      title: 'Pack Armas 3 (Loco)',
+      comboLabel: 'R1 R2 L1 R2 ◀ ▼ ▶ ▲ ◀ ▼ ▼ ▼',
+      category: 'Armas',
+      sequence: [11, 13, 10, 13, 6, 5, 7, 4, 6, 5, 5, 5],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'infinite_ammo',
+      title: 'Munición Infinita',
+      comboLabel: 'L1 R1 □ R1 ◀ R2 R1 ◀ □ ▼ L1 L1',
+      category: 'Armas',
+      sequence: [10, 11, 1, 11, 6, 13, 11, 6, 1, 5, 10, 10],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'jetpack',
+      title: 'Jetpack',
+      comboLabel: 'L1 L2 R1 R2 ▲ ▼ ◀ ▶ L1 L2 R1 R2 ▲ ▼ ◀ ▶',
+      category: 'Vehículos',
+      sequence: [10, 12, 11, 13, 4, 5, 6, 7, 10, 12, 11, 13, 4, 5, 6, 7],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'tank_rhino',
+      title: 'Tanque Rhino',
+      comboLabel: '○ ○ L1 ○ ○ ○ L1 L2 R1 △ ○ △',
+      category: 'Vehículos',
+      sequence: [8, 8, 10, 8, 8, 8, 10, 12, 11, 9, 8, 9],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'jet_hydra',
+      title: 'Avión Hydra',
+      comboLabel: '△ △ □ ○ × L1 L1 ▼ ▲',
+      category: 'Vehículos',
+      sequence: [9, 9, 1, 8, 0, 10, 10, 5, 4],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'clear_wanted',
+      title: 'Sin Policía (Bajar estrellas)',
+      comboLabel: 'R1 R1 ○ R2 ▲ ▼ ▲ ▼ ▲ ▼',
+      category: 'Jugador',
+      sequence: [11, 11, 8, 13, 4, 5, 4, 5, 4, 5],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'super_jump',
+      title: 'Super Salto',
+      comboLabel: '▲ ▲ △ △ ▲ ▲ ◀ ▶ □ R2 R2',
+      category: 'Jugador',
+      sequence: [4, 4, 9, 9, 4, 4, 6, 7, 1, 13, 13],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'flying_cars',
+      title: 'Autos Voladores',
+      comboLabel: '□ ▼ L2 ▲ L1 ○ ▲ × ◀',
+      category: 'Mundo',
+      sequence: [1, 5, 12, 4, 10, 8, 4, 0, 6],
+    ),
+    ArcadeGtaSaCheat(
+      id: 'sunny_weather',
+      title: 'Día Soleado',
+      comboLabel: 'R2 × L1 L1 L2 L2 L2 △',
+      category: 'Mundo',
+      sequence: [13, 0, 10, 10, 12, 12, 12, 9],
+    ),
+  ];
 
   static const List<ArcadePs2ModItem> defaultMods = [
     ArcadePs2ModItem(
@@ -1036,10 +1155,12 @@ class ArcadePs2ModsService extends ChangeNotifier {
     final activePreset = overridePreset ?? _preset;
     final activeTier = overrideDeviceTier ?? _deviceTier;
 
-    // `vulkan`/`parallel-gs` (GSDeviceVK) requieren presentación Vulkan aún no implementada
-    // en el motor nativo actual (solo HW Render GLES); `software` funciona sin Vulkan.
+    // `software` mantiene 60 FPS verificados en móvil; `pcsx2_cheats` habilita
+    // parches `.pnach` y `pcsx2_memcard_slot1_enable` asegura guardado en Memory Card.
     final opts = <String, String>{
       'pcsx2_renderer': 'software',
+      'pcsx2_cheats': 'enabled',
+      'pcsx2_memcard_slot1_enable': 'enabled',
     };
 
     // 1) BASE (solo core): siempre sin descargas ni archivos externos.
@@ -1212,7 +1333,24 @@ class ArcadePs2ModsService extends ChangeNotifier {
           } else {
             final dstPath = p.join(modOutDir.path, rel);
             final count = await _copyPath(cand, dstPath, appliedFiles);
-            if (count > 0) copiedAnyForMod = true;
+            if (count > 0) {
+              copiedAnyForMod = true;
+              if (rel.toLowerCase().endsWith('.pnach')) {
+                await cheatsDir.create(recursive: true);
+                final srcFile = File(cand);
+                if (await srcFile.exists()) {
+                  final base = p.basename(rel);
+                  final targets = base.toUpperCase().contains('SLES')
+                      ? <String>[base]
+                      : <String>{base, ...gtaSaUsaPnachNames}.toList();
+                  for (final name in targets) {
+                    final cheatDst = File(p.join(cheatsDir.path, name));
+                    await srcFile.copy(cheatDst.path);
+                    appliedFiles.add(cheatDst.path);
+                  }
+                }
+              }
+            }
           }
           break;
         }

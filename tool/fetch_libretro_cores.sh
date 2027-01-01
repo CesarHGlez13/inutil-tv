@@ -29,6 +29,9 @@ ARM64_GLES_CORES=(
   flycast
   citra
   yabasanshiro
+  xemu
+  xenia_edge
+  cemu
 )
 
 for abi in arm64-v8a armeabi-v7a; do

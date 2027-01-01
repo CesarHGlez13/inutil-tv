@@ -50,18 +50,23 @@ void main() {
       'gb',
     ];
 
-    test('Las 17 consolas reales tienen perfil, core arm64, isRetroOnly y plataformas sin core en unsupported', () {
+    test('Las 17 consolas retro + 3 Vulkan tienen perfil, core arm64, y Switch/Xbox One en unsupported', () {
       final catalogIds = ArcadeCatalogService.consoles.map((c) => c.id).toSet();
       expect(catalogIds, equals(allConsoleIds.toSet()));
       for (final banned in ['ps3', 'xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
         expect(catalogIds, isNot(contains(banned)));
-        expect(ArcadeConsoleProfiles.all.containsKey(banned), isFalse);
       }
-      for (final pending in ['xbox', 'xbox360', 'xbox_one', 'wiiu', 'switch']) {
+      for (final vk in ['xbox', 'xbox360', 'wiiu']) {
+        final p = ArcadeConsoleProfiles.all[vk];
+        expect(p, isNotNull, reason: 'Falta perfil Vulkan nativo para $vk');
+        expect(p!.supported, isTrue);
+        expect(p.requiresVulkan, isTrue);
+        expect(p.coreSo, isNotEmpty);
+      }
+      for (final pending in ['xbox_one', 'switch']) {
         final u = ArcadeConsoleProfiles.unsupported[pending];
         expect(u, isNotNull, reason: 'Falta nota honesta unsupported para $pending');
         expect(u!.supported, isFalse);
-        expect(u.capacityNote, contains('pendiente'));
       }
 
       for (final c in ArcadeCatalogService.consoles) {
@@ -233,8 +238,8 @@ void main() {
       }
       expect(
         ArcadeConsoleProfiles.byId('ps2').coreOptions.length,
-        25,
-        reason: 'PCSX2 debe mantener las 25 claves verificadas',
+        27,
+        reason: 'PCSX2 debe mantener las 27 claves verificadas (+pcsx2_cheats y +pcsx2_memcard_slot1_enable)',
       );
     });
 

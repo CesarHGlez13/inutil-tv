@@ -45,7 +45,26 @@ class ArcadeDeviceKind {
     '3ds',
   };
 
-  /// Plataformas sin soporte en este motor GLES (no se exponen en la UI).
+  /// Consolas Vulkan nativas (xemu / xenia_edge / cemu) habilitadas solo en
+  /// teléfonos Android con presentador Vulkan nativo (nunca en TV / TV Box).
+  static const Set<String> androidVulkanConsoleIds = {
+    'xbox',
+    'xbox360',
+    'wiiu',
+  };
+
+  /// Consolas que abren mediante emulador externo standalone en teléfono Android
+  /// (Nintendo Switch -> Eden / Citron / Sudachi / Yuzu / Kenji-NX).
+  static const Set<String> externalBridgeConsoleIds = {
+    'switch',
+  };
+
+  /// Plataformas sin emulador real en Android ARM64 ni PC (ocultas en la UI).
+  static const Set<String> unsupportedConsoleIds = {
+    'xbox_one',
+  };
+
+  /// Conjunto legado de plataformas pesadas (excluidas siempre en TV).
   static const Set<String> heavyConsoleIds = {
     'xbox',
     'xbox360',
@@ -60,12 +79,14 @@ class ArcadeDeviceKind {
 
   /// Determina si una consola debe mostrarse en este dispositivo.
   /// - En TV (<4 GB RAM): SOLO las 13 retro arcade que corren en 1–2 GB.
-  /// - En TV (≥4 GB RAM): añade Wii, GameCube, Dreamcast y 3DS.
-  /// - En teléfono Android: muestra todas las 17 consolas reales con core y catálogo.
+  /// - En TV (≥4 GB RAM): añade Wii, GameCube, Dreamcast y 3DS (17). Nunca consolas pesadas.
+  /// - En teléfono Android: muestra las 20 consolas nativas (17 GLES/2D + Xbox/Xbox 360/Wii U
+  ///   Vulkan) + Nintendo Switch (puente externo). Oculta Xbox One (no existe emulador real).
   bool isConsoleVisible(String consoleId) {
     final id = consoleId.toLowerCase().trim();
-    if (heavyConsoleIds.contains(id)) return false;
+    if (unsupportedConsoleIds.contains(id)) return false;
     if (!isTv) return true;
+    if (heavyConsoleIds.contains(id)) return false;
     if (tvHighRamConsoleIds.contains(id)) return totalRamGb >= 4.0;
     return tvRetroConsoleIds.contains(id);
   }

@@ -724,7 +724,37 @@ class ArcadeTouchGamepad extends StatefulWidget {
             tint: Color(0xFF60A5FA),
           ),
         ];
+      case 'xbox':
+      case 'xbox360':
+        return const [
+          ArcadeFaceButtonDef(
+            label: 'Y',
+            inputIndex: 9,
+            normPos: Offset(0.50, 0.16),
+            tint: Color(0xFFFACC15),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'X',
+            inputIndex: 1,
+            normPos: Offset(0.18, 0.48),
+            tint: Color(0xFF3B82F6),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'B',
+            inputIndex: 8,
+            normPos: Offset(0.82, 0.48),
+            tint: Color(0xFFEF4444),
+          ),
+          ArcadeFaceButtonDef(
+            label: 'A',
+            inputIndex: 0,
+            normPos: Offset(0.50, 0.80),
+            tint: Color(0xFF22C55E),
+          ),
+        ];
       case 'nds':
+      case '3ds':
+      case 'wiiu':
         return const [
           ArcadeFaceButtonDef(
             label: 'X',
@@ -864,14 +894,20 @@ class ArcadeTouchGamepad extends StatefulWidget {
       consoleId == 'wii' ||
       consoleId == 'gc' ||
       consoleId == 'dc' ||
-      consoleId == 'saturn';
+      consoleId == 'saturn' ||
+      consoleId == 'xbox' ||
+      consoleId == 'xbox360' ||
+      consoleId == 'wiiu';
 
   static bool hasDualTriggers(String consoleId) =>
       consoleId == 'ps1' ||
       consoleId == 'ps2' ||
       consoleId == 'gc' ||
       consoleId == 'wii' ||
-      consoleId == '3ds';
+      consoleId == '3ds' ||
+      consoleId == 'xbox' ||
+      consoleId == 'xbox360' ||
+      consoleId == 'wiiu';
 
   static bool hasZTrigger(String consoleId) => consoleId == 'n64';
 
@@ -1155,8 +1191,11 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
 
     final items = <_PlacedControl>[];
 
-    // ── 1. D-Pad y/o Stick Analógico (+ Stick Derecho cámara en PS2) ─────
-    final bool isPs2 = widget.consoleId == 'ps2';
+    // ── 1. D-Pad y/o Stick Analógico (+ Stick Derecho cámara en PS2/Xbox/Wii U) ──
+    final bool hasDualSticks = widget.consoleId == 'ps2' ||
+        widget.consoleId == 'xbox' ||
+        widget.consoleId == 'xbox360' ||
+        widget.consoleId == 'wiiu';
     final bool dualPad = cfg.showBothDpadAndStick;
     final rawPad = (land
             ? math.min(W * 0.28, H * 0.50)
@@ -1208,7 +1247,9 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
         hidden: cfg.isElementHidden('stick'),
       ));
     } else {
-      final useLeftStick = widget.useAnalogStick || isPs2;
+      // Respeta siempre `widget.useAnalogStick`: en PS2 permite alternar en vivo
+      // entre Stick Izquierdo y Cruceta digital (necesaria para trucos en GTA SA).
+      final useLeftStick = widget.useAnalogStick;
       final padId = useLeftStick ? 'stick' : 'dpad';
       final maxPad = math.max(78.0, math.min(W * 0.48, H * 0.74));
       final padSize = (rawPad * cfg.scaleForElement(padId))
@@ -1230,8 +1271,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       ));
     }
 
-    // En PS2 (GTA San Andreas, etc.) mostrar siempre el stick derecho para cámara.
-    if (isPs2) {
+    // En consolas dual-stick (PS2, Xbox, Xbox 360, Wii U) mostrar siempre stick derecho para cámara.
+    if (hasDualSticks) {
       final rStickSize = (rawPad * 0.68 * cfg.scaleForElement('stick_r'))
           .clamp(72.0, math.max(72.0, math.min(W * 0.26, 112.0)))
           .toDouble();
@@ -1569,7 +1610,14 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           consoleId: widget.consoleId,
           useAnalog: true,
           isRightStick: isRight,
-          badgeLabel: isRight ? 'R' : (widget.consoleId == 'ps2' ? 'L' : null),
+          badgeLabel: isRight
+              ? 'R'
+              : ((widget.consoleId == 'ps2' ||
+                      widget.consoleId == 'xbox' ||
+                      widget.consoleId == 'xbox360' ||
+                      widget.consoleId == 'wiiu')
+                  ? 'L'
+                  : null),
           accent: item.tint,
           hapticsEnabled: _cfg.hapticsEnabled,
           deadzone: _cfg.deadzone,
@@ -2315,7 +2363,10 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
         widget.consoleId == 'wii' ||
         widget.consoleId == 'gc' ||
         widget.consoleId == 'dc' ||
-        widget.consoleId == '3ds';
+        widget.consoleId == '3ds' ||
+        widget.consoleId == 'xbox' ||
+        widget.consoleId == 'xbox360' ||
+        widget.consoleId == 'wiiu';
     if ((isAnalogConsole || widget.isRightStick) && widget.useAnalog) {
       // Zona muerta suave para no comerse movimientos finos de caminata o cámara.
       final dead = dist < (dz * 0.55);

@@ -12,6 +12,7 @@ add_library(
     inutix_rollback.cpp
     inutix_audio.cpp
     inutix_gl_renderer.cpp
+    inutix_vk_renderer.cpp
     inutix_retro_engine.cpp
 )
 

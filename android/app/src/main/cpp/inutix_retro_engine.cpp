@@ -1,6 +1,7 @@
 #include "libretro.h"
 #include "inutix_audio.h"
 #include "inutix_gl_renderer.h"
+#include "inutix_vk_renderer.h"
 #include "inutix_rollback.h"
 
 #include <android/log.h>
@@ -84,6 +85,7 @@ struct EngineState {
     CoreApi core;
     ANativeWindow* window = nullptr;
     inutix::GlRenderer gl;
+    inutix::VkRenderer vk;
     inutix::NativeAudioPlayer audio;
     inutix::RollbackEngine rollback;
 
@@ -111,9 +113,12 @@ struct EngineState {
     unsigned maxHeight = 480;
     float aspectRatio = 4.0f / 3.0f;
 
-    // Hardware OpenGL ES 3D render callback (PSP PPSSPP, N64 Mupen64Plus)
+    // Hardware OpenGL ES / Vulkan 3D render callback (PSP, N64, Dolphin, Flycast, Citra, PCSX2, Xemu, Xenia, Cemu)
     bool hwRenderEnabled = false;
+    bool vkRenderEnabled = false;
+    bool preferVulkanCore = false;
     struct retro_hw_render_callback hwCallback{};
+    const struct retro_hw_render_context_negotiation_interface_vulkan* vkNegotiation = nullptr;
 
     // Entradas digitales (16 botones), sticks analógicos reales (PSP/N64/PS1) y puntero (NDS)
     std::atomic<uint16_t> inputMasks[4]{0, 0, 0, 0};
@@ -239,7 +244,9 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
         }
         case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER: {
             if (data) {
-                *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_OPENGLES3;
+                const bool useVk = gEngine.preferVulkanCore && inutix::VkRenderer::isAvailable();
+                *static_cast<unsigned*>(data) =
+                    useVk ? RETRO_HW_CONTEXT_VULKAN : RETRO_HW_CONTEXT_OPENGLES3;
                 return true;
             }
             return false;
@@ -247,6 +254,17 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_HW_RENDER: {
             auto* cb = static_cast<struct retro_hw_render_callback*>(data);
             if (!cb) return false;
+            if (cb->context_type == RETRO_HW_CONTEXT_VULKAN) {
+                if (!inutix::VkRenderer::isAvailable()) return false;
+                cb->get_current_framebuffer = nullptr;
+                cb->get_proc_address = nullptr;
+                gEngine.hwCallback = *cb;
+                gEngine.hwRenderEnabled = true;
+                gEngine.vkRenderEnabled = true;
+                LOGI("HW_RENDER Vulkan enabled (ver=%u.%u)",
+                     cb->version_major, cb->version_minor);
+                return true;
+            }
             if (cb->context_type == RETRO_HW_CONTEXT_OPENGLES2 ||
                 cb->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
                 cb->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION ||
@@ -256,12 +274,39 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
                 cb->get_proc_address = hwGetProcAddressCb;
                 gEngine.hwCallback = *cb;
                 gEngine.hwRenderEnabled = true;
+                gEngine.vkRenderEnabled = false;
                 LOGI("HW_RENDER enabled (ctxType=%d depth=%d stencil=%d bottomLeft=%d)",
                      static_cast<int>(cb->context_type), cb->depth, cb->stencil,
                      cb->bottom_left_origin);
                 return true;
             }
             return false;
+        }
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE: {
+            if (!data || !gEngine.vkRenderEnabled || !gEngine.vk.isReady()) return false;
+            *static_cast<const struct retro_hw_render_interface**>(data) =
+                reinterpret_cast<const struct retro_hw_render_interface*>(gEngine.vk.interfacePtr());
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: {
+            auto* iface =
+                static_cast<const struct retro_hw_render_context_negotiation_interface*>(data);
+            if (!iface) return false;
+            if (iface->interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) {
+                gEngine.vkNegotiation =
+                    reinterpret_cast<const struct retro_hw_render_context_negotiation_interface_vulkan*>(iface);
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
+            auto* iface =
+                static_cast<struct retro_hw_render_context_negotiation_interface*>(data);
+            if (!iface || !inutix::VkRenderer::isAvailable()) return false;
+            iface->interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN;
+            iface->interface_version =
+                RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION;
+            return true;
         }
         case RETRO_ENVIRONMENT_GET_CAN_DUPE: {
             if (data) *static_cast<bool*>(data) = true;
@@ -494,6 +539,10 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
     ++gEngine.thumbFrameCounter;
 
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        if (gEngine.vkRenderEnabled) {
+            gEngine.vk.presentFrame(width, height);
+            return;
+        }
         // NUNCA ejecutar glReadPixels periódico durante juego activo (bloquea el
         // pipeline GPU móvil 15–40 ms cada vez). Capturar solo bajo demanda al guardar estado.
         if (gEngine.wantThumb.exchange(false, std::memory_order_acq_rel)) {
@@ -603,6 +652,10 @@ int16_t retroInputStateCb(unsigned port, unsigned device, unsigned index, unsign
             }
             return 0;
         }
+        if (index == RETRO_DEVICE_INDEX_ANALOG_BUTTON) {
+            uint16_t m = gEngine.inputMasks[port].load(std::memory_order_relaxed);
+            return (id < 16u && (m & (1u << id))) ? 32767 : 0;
+        }
         return 0;
     }
 
@@ -624,7 +677,8 @@ int16_t retroInputStateCb(unsigned port, unsigned device, unsigned index, unsign
 bool serializeCoreInto(std::vector<uint8_t>& outBuf) {
     if (!gEngine.core.serialize_size || !gEngine.core.serialize) return false;
     size_t sz = gEngine.core.serialize_size();
-    if (sz == 0 || sz > 32u * 1024u * 1024u) return false;
+    // PS2 / Wii / GameCube / 3DS / Xbox pueden serializar estados de 40–180 MB.
+    if (sz == 0 || sz > 256u * 1024u * 1024u) return false;
     if (outBuf.size() != sz) outBuf.resize(sz);
     return gEngine.core.serialize(outBuf.data(), sz);
 }
@@ -638,7 +692,7 @@ void saveSramToDisk() {
     if (gEngine.sramPath.empty() || !gEngine.core.get_memory_data || !gEngine.core.get_memory_size) return;
     size_t sz = gEngine.core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
     void* ptr = gEngine.core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    if (!ptr || sz == 0 || sz > 4 * 1024 * 1024) return;
+    if (!ptr || sz == 0 || sz > 16u * 1024u * 1024u) return;
     std::ofstream f(gEngine.sramPath, std::ios::binary | std::ios::trunc);
     if (f) f.write(static_cast<const char*>(ptr), static_cast<std::streamsize>(sz));
 }
@@ -731,6 +785,8 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
     gEngine.coreVars["pcsx2_mtvu"] = "enabled";
     gEngine.coreVars["pcsx2_instant_vu1"] = "enabled";
     gEngine.coreVars["pcsx2_frame_limiter"] = "frontend";
+    gEngine.coreVars["pcsx2_memcard_slot1_enable"] = "enabled";
+    gEngine.coreVars["pcsx2_cheats"] = "enabled";
     gEngine.coreVars["pcsx2_widescreen_patches"] =
         gEngine.ps2Widescreen ? "enabled" : "disabled";
     gEngine.coreVars["pcsx2_aspect_ratio"] = gEngine.ps2Widescreen ? "16:9" : "4:3";
@@ -860,6 +916,62 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
         gEngine.coreVars["yabasanshiro_rbg_resolution_mode"] = "original";
         gEngine.coreVars["yabasanshiro_rbg_use_compute_shader"] = "disabled";
         gEngine.coreVars["yabasanshiro_system_language"] = "Spanish";
+    } else if (lower.find("xemu") != std::string::npos) {
+        gEngine.coreVars["xemu_renderer"] = inutix::VkRenderer::isAvailable() ? "vulkan" : "opengl";
+        gEngine.coreVars["xemu_cpu_boost"] = "enabled";
+        gEngine.coreVars["xemu_hard_fpu"] = "enabled";
+        gEngine.coreVars["xemu_memory"] = "64";
+        gEngine.coreVars["xemu_vp_workers"] = isPerf ? "1" : "2";
+        gEngine.coreVars["xemu_audio_thread"] = "enabled";
+        gEngine.coreVars["xemu_use_dsp"] = isPerf ? "disabled" : "enabled";
+        gEngine.coreVars["xemu_hrtf"] = "disabled";
+        gEngine.coreVars["xemu_async_pipelines"] = "enabled";
+        gEngine.coreVars["xemu_skip_boot_anim"] = "enabled";
+        gEngine.coreVars["xemu_display_sync"] = "disabled";
+        gEngine.coreVars["xemu_surface_scale"] = "1";
+        gEngine.coreVars["xemu_anisotropic_filtering"] = isPerf ? "1" : "2";
+        gEngine.coreVars["xemu_texture_upscaling"] = isPerf ? "nearest" : "auto";
+        gEngine.coreVars["xemu_aspect_ratio"] = "16:9";
+        gEngine.coreVars["xemu_language"] = "spanish";
+    } else if (lower.find("xenia") != std::string::npos) {
+        gEngine.coreVars["xenia_graphics_api"] = "vulkan";
+        gEngine.coreVars["xenia_draw_resolution_scale"] = "1";
+        gEngine.coreVars["xenia_draw_resolution_scale_threshold"] = "0";
+        gEngine.coreVars["xenia_async_shader_compilation"] = "enabled";
+        gEngine.coreVars["xenia_store_shaders"] = "enabled";
+        gEngine.coreVars["xenia_anisotropic_filtering"] = isPerf ? "0" : "1";
+        gEngine.coreVars["xenia_occlusion_query"] = isPerf ? "fake" : "fast";
+        gEngine.coreVars["xenia_render_target_path"] = "performance";
+        gEngine.coreVars["xenia_readback_resolve"] = "enabled";
+        gEngine.coreVars["xenia_dedicated_xma_thread"] = isPerf ? "disabled" : "enabled";
+        gEngine.coreVars["xenia_xma_decoder"] = "new";
+        gEngine.coreVars["xenia_audio_enabled"] = "enabled";
+        gEngine.coreVars["xenia_audio_channels"] = "stereo";
+        gEngine.coreVars["xenia_widescreen"] = "enabled";
+        gEngine.coreVars["xenia_unlock_framerate"] = "disabled";
+        gEngine.coreVars["xenia_wait_for_frame"] = "disabled";
+        gEngine.coreVars["xenia_protect_zero"] = "enabled";
+        gEngine.coreVars["xenia_apply_patches"] = "enabled";
+        gEngine.coreVars["xenia_user_language"] = "Spanish";
+        gEngine.coreVars["xenia_user_country"] = "Mexico";
+        gEngine.coreVars["xenia_gpu_allow_invalid_fetch_constants"] = "enabled";
+    } else if (lower.find("cemu") != std::string::npos) {
+        gEngine.coreVars["cemu_cpu_mode"] = "multicore_recompiler";
+        gEngine.coreVars["cemu_thread_quantum"] = isPerf ? "45000" : "60000";
+        gEngine.coreVars["cemu_internal_resolution"] = isPerf ? "0.5x" : "native";
+        gEngine.coreVars["cemu_accurate_shader_mul"] = isPerf ? "disabled" : "auto";
+        gEngine.coreVars["cemu_async_shader_compile"] = "enabled";
+        gEngine.coreVars["cemu_precompiled_shaders"] = "enabled";
+        gEngine.coreVars["cemu_gx2drawdone_sync"] = "disabled";
+        gEngine.coreVars["cemu_render_ahead"] = "disabled";
+        gEngine.coreVars["cemu_bc1_16bit"] = isPerf ? "enabled" : "disabled";
+        gEngine.coreVars["cemu_vk_accurate_barriers"] = "disabled";
+        gEngine.coreVars["cemu_audio_thread"] = "enabled";
+        gEngine.coreVars["cemu_audio_channels"] = "stereo";
+        gEngine.coreVars["cemu_console_language"] = "Spanish";
+        gEngine.coreVars["cemu_gamepad_motion"] = "disabled";
+        gEngine.coreVars["cemu_number_of_screen_layouts"] = "2";
+        gEngine.coreVars["cemu_screen_layout1"] = "Default Screen";
     } else {
         return;
     }
@@ -884,23 +996,33 @@ void emulationLoop() {
     // en lugar de quedar relegado a núcleos de eficiencia LITTLE en SoCs gama alta.
     setpriority(PRIO_PROCESS, 0, -10);
 
-    // 1. Inicializar EGL/OpenGL ES 3.0+ en el MISMO hilo que corre retro_run().
-    //    CRÍTICO: OpenGL ES 3.0+ es 100% retrocompatible con ES 2.0 y PPSSPP
-    //    solicita RETRO_HW_CONTEXT_OPENGLES2 como mínimo esperando un contexto ES 3.0/3.2
-    //    para habilitar UBOs, GLSL ES 3.00, glBlitFramebuffer, PBOs y DEPTH24_STENCIL8.
-    const bool wantGles3 = gEngine.hwRenderEnabled;
-    if (!gEngine.gl.init(gEngine.window, wantGles3)) {
-        LOGE("EGL init failed on emu thread");
-        gEngine.running.store(false, std::memory_order_release);
-        if (attachedJni && gJvm) gJvm->DetachCurrentThread();
-        return;
-    }
-    if (gEngine.hwRenderEnabled) {
-        unsigned fw = 0, fh = 0;
-        computeHwFboSize(fw, fh);
-        gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+    // 1. Inicializar Vulkan HW presenter (si el core pidió RETRO_HW_CONTEXT_VULKAN)
+    //    o EGL/OpenGL ES 3.0+ en el MISMO hilo que corre retro_run().
+    if (gEngine.vkRenderEnabled) {
+        if (!gEngine.vk.init(gEngine.window, gEngine.vkNegotiation)) {
+            LOGE("Vulkan HW init failed on emu thread");
+            gEngine.running.store(false, std::memory_order_release);
+            if (attachedJni && gJvm) gJvm->DetachCurrentThread();
+            return;
+        }
         if (gEngine.hwCallback.context_reset) {
             gEngine.hwCallback.context_reset();
+        }
+    } else {
+        const bool wantGles3 = gEngine.hwRenderEnabled;
+        if (!gEngine.gl.init(gEngine.window, wantGles3)) {
+            LOGE("EGL init failed on emu thread");
+            gEngine.running.store(false, std::memory_order_release);
+            if (attachedJni && gJvm) gJvm->DetachCurrentThread();
+            return;
+        }
+        if (gEngine.hwRenderEnabled) {
+            unsigned fw = 0, fh = 0;
+            computeHwFboSize(fw, fh);
+            gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+            if (gEngine.hwCallback.context_reset) {
+                gEngine.hwCallback.context_reset();
+            }
         }
     }
 
@@ -959,13 +1081,17 @@ void emulationLoop() {
                     ANativeWindow_release(gEngine.window);
                 }
                 gEngine.window = nextWin;
-                int rec = gEngine.gl.recoverSurface(gEngine.window);
-                if (rec == 2 && gEngine.hwRenderEnabled) {
-                    unsigned fw = 0, fh = 0;
-                    computeHwFboSize(fw, fh);
-                    gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
-                    if (gEngine.hwCallback.context_reset) {
-                        gEngine.hwCallback.context_reset();
+                if (gEngine.vkRenderEnabled) {
+                    gEngine.vk.recoverSurface(gEngine.window);
+                } else {
+                    int rec = gEngine.gl.recoverSurface(gEngine.window);
+                    if (rec == 2 && gEngine.hwRenderEnabled) {
+                        unsigned fw = 0, fh = 0;
+                        computeHwFboSize(fw, fh);
+                        gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+                        if (gEngine.hwCallback.context_reset) {
+                            gEngine.hwCallback.context_reset();
+                        }
                     }
                 }
                 nextTick = steady_clock::now();
@@ -1122,11 +1248,15 @@ void emulationLoop() {
         }
     }
 
-    // Destruir contexto GL en el mismo hilo
+    // Destruir contexto HW/GL/Vulkan en el mismo hilo
     if (gEngine.hwRenderEnabled && gEngine.hwCallback.context_destroy) {
         gEngine.hwCallback.context_destroy();
     }
-    gEngine.gl.destroy();
+    if (gEngine.vkRenderEnabled) {
+        gEngine.vk.shutdown();
+    } else {
+        gEngine.gl.destroy();
+    }
     if (attachedJni && gJvm) {
         gJvm->DetachCurrentThread();
     }
@@ -1151,6 +1281,9 @@ void unloadInternal() {
         gEngine.core = CoreApi{};
     }
     gEngine.hwRenderEnabled = false;
+    gEngine.vkRenderEnabled = false;
+    gEngine.preferVulkanCore = false;
+    gEngine.vkNegotiation = nullptr;
     gEngine.hwCallback = retro_hw_render_callback{};
     gEngine.romData.clear();
     {
@@ -1315,6 +1448,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.isPs2Core = (corePath.find("pcsx2") != std::string::npos ||
                          corePath.find("pcee2") != std::string::npos ||
                          corePath.find("lrps2") != std::string::npos);
+    gEngine.preferVulkanCore = (corePath.find("xemu") != std::string::npos ||
+                                corePath.find("xenia") != std::string::npos ||
+                                corePath.find("cemu") != std::string::npos);
     // PS1 (2x NEON HD real + 60 FPS + determinismo estricto para multijugador GGPO)
     gEngine.coreVars["pcsx_rearmed_bios"] = "auto";
     gEngine.coreVars["pcsx_rearmed_drc"] = "enabled";
@@ -1523,7 +1659,10 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
         const bool wantsAnalog = gEngine.isPs2Core ||
             lowerCore.find("dolphin") != std::string::npos ||
             lowerCore.find("flycast") != std::string::npos ||
-            lowerCore.find("citra") != std::string::npos;
+            lowerCore.find("citra") != std::string::npos ||
+            lowerCore.find("xemu") != std::string::npos ||
+            lowerCore.find("xenia") != std::string::npos ||
+            lowerCore.find("cemu") != std::string::npos;
         const unsigned portDev = wantsAnalog ? RETRO_DEVICE_ANALOG : RETRO_DEVICE_JOYPAD;
         for (unsigned p = 0; p < 4; ++p) {
             api.set_controller_port_device(p, portDev);
@@ -1650,7 +1789,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSaveStateFile(
         std::unique_lock<std::mutex> lk(gEngine.snapshotMu);
         uint64_t prevSeq = gEngine.snapshotSeq;
         gEngine.wantSnapshot.store(true, std::memory_order_release);
-        gEngine.snapshotCv.wait_for(lk, std::chrono::milliseconds(80), [&] {
+        gEngine.snapshotCv.wait_for(lk, std::chrono::milliseconds(3000), [&] {
             return gEngine.snapshotSeq != prevSeq || !gEngine.running.load();
         });
         raw = gEngine.latestStateRaw;
@@ -1709,7 +1848,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeLoadStateFile(
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return JNI_FALSE;
     auto sz = f.tellg();
-    if (sz <= 0 || sz > 32 * 1024 * 1024) return JNI_FALSE;
+    if (sz <= 0 || sz > 256 * 1024 * 1024) return JNI_FALSE;
     std::vector<uint8_t> buf(static_cast<size_t>(sz));
     f.seekg(0);
     f.read(reinterpret_cast<char*>(buf.data()), sz);

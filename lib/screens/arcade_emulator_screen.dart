@@ -132,10 +132,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool _pickingPs2Bios = false;
   bool _ps2BiosDialogShown = false;
   bool _autoOpenedMultiplayer = false;
+  bool _injectingCheat = false;
+  String? _activeModdedRomLabel;
 
   bool get _isNativeActive => _nativeSession != null;
   bool get _isRollbackGuest => widget.rollbackClient != null;
   bool get _isPs2 => widget.game.consoleId == 'ps2';
+  bool get _isGtaSa => widget.game.id == 'ps2_gta_sa';
   bool get _isHeavy3dConsole =>
       widget.game.consoleId == 'ps1' ||
       widget.game.consoleId == 'ps2' ||
@@ -145,8 +148,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       widget.game.consoleId == 'gc' ||
       widget.game.consoleId == 'dc' ||
       widget.game.consoleId == 'saturn' ||
-      widget.game.consoleId == '3ds';
-  // PS1/N64/PSP/PS2/Wii/GC/DC/Saturn/3DS: 12 cubre RTT ~120 ms sin snapshot periódico.
+      widget.game.consoleId == '3ds' ||
+      widget.game.consoleId == 'xbox' ||
+      widget.game.consoleId == 'xbox360' ||
+      widget.game.consoleId == 'wiiu';
+  // PS1/N64/PSP/PS2/Wii/GC/DC/Saturn/3DS/Xbox/Wii U: 12 cubre RTT ~120 ms sin snapshot periódico.
   int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
   @override
@@ -161,7 +167,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         widget.game.consoleId == 'wii' ||
         widget.game.consoleId == 'gc' ||
         widget.game.consoleId == 'dc' ||
-        widget.game.consoleId == '3ds';
+        widget.game.consoleId == '3ds' ||
+        widget.game.consoleId == 'xbox' ||
+        widget.game.consoleId == 'xbox360' ||
+        widget.game.consoleId == 'wiiu';
     _mpHost.addListener(_onMultiplayerChanged);
     _mpHost.setProCallbacks(
       onRtcSignal: _handleHostRtcSignal,
@@ -789,10 +798,22 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           _biosMissing = !hasBios;
         }
         await _server.stop();
+        String effectiveRomPath = widget.romFile.path;
+        _activeModdedRomLabel = null;
+        if (_isGtaSa) {
+          final store = ArcadeModStoreService.instance;
+          await store.ensureLoaded();
+          final moddedRom =
+              await store.resolveActiveModdedRomPath(systemDir: systemDir);
+          if (moddedRom != null && moddedRom.isNotEmpty) {
+            effectiveRomPath = moddedRom;
+            _activeModdedRomLabel = store.activeModdedRomItem?.name;
+          }
+        }
         final sramPath = '${saveFile.path}.srm';
         final session = await _nativeRetro.startSession(
           consoleId: widget.game.consoleId,
-          romPath: widget.romFile.path,
+          romPath: effectiveRomPath,
           sramPath: sramPath,
           perfMode: effectivePerfMode,
         );
@@ -805,6 +826,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
             _ps2BootOverlayTimer = Timer(const Duration(seconds: 6), () {
               if (mounted) setState(() => _showPs2BootOverlay = false);
             });
+            if (_activeModdedRomLabel != null) {
+              _showToast('Edición Mod activa: $_activeModdedRomLabel');
+            }
           }
           setState(() {
             _nativeSession = session;
@@ -1890,6 +1914,218 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     );
   }
 
+  Future<void> _injectGtaSaCheat(ArcadeGtaSaCheat cheat) async {
+    if (!_isNativeActive || _injectingCheat) return;
+    _injectingCheat = true;
+    _showToast('Activando: ${cheat.title}…');
+    try {
+      // Asegurar que el juego esté activo (sin pausa) y el stick en reposo.
+      await _nativeRetro.setPaused(false);
+      _nativeRetro.setAnalog(slot: 0, lx: 0, ly: 0, rx: 0, ry: 0);
+      await _nativeRetro.setDirectInputMask(0, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      for (final btnIdx in cheat.sequence) {
+        if (!mounted || !_isNativeActive) break;
+        await _nativeRetro.setDirectInputMask(0, 1 << btnIdx);
+        await Future<void>.delayed(const Duration(milliseconds: 75));
+        await _nativeRetro.setDirectInputMask(0, 0);
+        await Future<void>.delayed(const Duration(milliseconds: 75));
+      }
+      if (mounted) {
+        await _nativeRetro.setDirectInputMask(0, 0);
+        _showToast('Truco enviado: ${cheat.title}');
+      }
+    } finally {
+      _injectingCheat = false;
+    }
+  }
+
+  Future<void> _openGtaSaCheatsSheet() async {
+    HapticFeedback.selectionClick();
+    setState(() => _menuOpen = false);
+    if (_isNativeActive && !_rollbackActive) {
+      unawaited(_nativeRetro.setPaused(true));
+    }
+    if (!mounted) return;
+    ArcadeGtaSaCheat? selectedCheat;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF101218),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.bolt_rounded,
+                      color: Color(0xFFF59E0B),
+                      size: 22,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Trucos GTA San Andreas (PS2)',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            'Inyección automática en DualShock 2 (o usa el botón Cruceta para introducirlos a mano)',
+                            style: TextStyle(
+                              color: Colors.white60,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(sheetCtx).pop(),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.56,
+                  ),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: ArcadePs2ModsService.gtaSaPs2Cheats.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (_, idx) {
+                      final cheat = ArcadePs2ModsService.gtaSaPs2Cheats[idx];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          selectedCheat = cheat;
+                          Navigator.of(sheetCtx).pop();
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.1),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            cheat.title,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 1.5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFF59E0B)
+                                                .withValues(alpha: 0.18),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            cheat.category,
+                                            style: const TextStyle(
+                                              color: Color(0xFFFCD34D),
+                                              fontSize: 9.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      cheat.comboLabel,
+                                      style: const TextStyle(
+                                        color: Color(0xFF93C5FD),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2563EB),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Text(
+                                  'Activar',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (mounted && _isNativeActive && !_rollbackActive && !_paused) {
+      unawaited(_nativeRetro.setPaused(false));
+    }
+    if (selectedCheat != null && mounted) {
+      unawaited(_injectGtaSaCheat(selectedCheat!));
+    }
+  }
+
   Future<void> _openPs2ModsSheet() async {
     HapticFeedback.selectionClick();
     setState(() => _menuOpen = false);
@@ -2233,6 +2469,94 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                           child: ListView(
                             shrinkWrap: true,
                             children: [
+                              if (store.installedModdedRomEditions.isNotEmpty) ...[
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1D4ED8)
+                                        .withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: const Color(0xFF60A5FA)
+                                          .withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'EDICIÓN ACTIVA DE GTA SA (ISO / CHD)',
+                                        style: TextStyle(
+                                          color: Color(0xFF93C5FD),
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 0.8,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: [
+                                          ChoiceChip(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            label: const Text(
+                                              'Original (SLUS-20946)',
+                                              style: TextStyle(fontSize: 11),
+                                            ),
+                                            selected:
+                                                store.activeModdedRomId == null,
+                                            selectedColor:
+                                                const Color(0xFF2563EB),
+                                            showCheckmark: false,
+                                            onSelected: (_) async {
+                                              await store.setActiveModdedRom(
+                                                null,
+                                              );
+                                              if (sheetCtx.mounted) {
+                                                Navigator.of(sheetCtx).pop();
+                                              }
+                                              await _bootEmulator();
+                                            },
+                                          ),
+                                          for (final ed in store
+                                              .installedModdedRomEditions)
+                                            ChoiceChip(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              label: Text(
+                                                ed.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                ),
+                                              ),
+                                              selected:
+                                                  store.activeModdedRomId ==
+                                                      ed.id,
+                                              selectedColor:
+                                                  const Color(0xFF10B981),
+                                              showCheckmark: false,
+                                              onSelected: (_) async {
+                                                await store.setActiveModdedRom(
+                                                  ed.id,
+                                                );
+                                                if (sheetCtx.mounted) {
+                                                  Navigator.of(sheetCtx).pop();
+                                                }
+                                                await _bootEmulator();
+                                              },
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               Padding(
                                 padding:
                                     const EdgeInsets.only(top: 2, bottom: 6),
@@ -3265,6 +3589,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   Future<void> _saveState() async {
     HapticFeedback.lightImpact();
     if (_isNativeActive) {
+      if (_isHeavy3dConsole) {
+        _showToast('Guardando partida (Ranura $_saveSlot)…');
+      }
       final saveFile =
           await ArcadeCatalogService.instance.saveStateFile(widget.game.id);
       final ok = await _nativeRetro.saveState(_nativeSlotPath(saveFile.path));
@@ -3880,11 +4207,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                 fit: BoxFit.contain,
                               ),
                               const SizedBox(width: 8),
-                              const Column(
+                              Column(
                                 mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
+                                  const Text(
                                     'INUTIX',
                                     style: TextStyle(
                                       color: Colors.white,
@@ -3894,8 +4221,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                     ),
                                   ),
                                   Text(
-                                    'INICIANDO PS2…',
-                                    style: TextStyle(
+                                    _activeModdedRomLabel != null
+                                        ? 'MOD: ${_activeModdedRomLabel!}'
+                                        : 'INICIANDO PS2…',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
                                       color: Color(0xFF93C5FD),
                                       fontSize: 9,
                                       fontWeight: FontWeight.w700,
@@ -4197,72 +4528,172 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                     ),
                   ),
 
-            // ── Botón discreto HUD superior ───────────────────────────────
+            // ── Botón discreto HUD superior (+ accesos rápidos PS2: Cruceta / Trucos) ──
             if (!_editingControls)
             Positioned(
               top: 8,
               left: 12,
               child: SafeArea(
-                child: TvFocusable(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () {
-                    setState(() => _menuOpen = !_menuOpen);
-                    _syncNativeGamepadConfig();
-                  },
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.65),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TvFocusable(
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.16),
+                      onTap: () {
+                        setState(() => _menuOpen = !_menuOpen);
+                        _syncNativeGamepadConfig();
+                      },
+                      child: Container(
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.16),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _menuOpen
+                                  ? Icons.close_rounded
+                                  : Icons.sports_esports_rounded,
+                              color: accent,
+                              size: 16,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              _menuOpen
+                                  ? 'Cerrar'
+                                  : (_mpHost.isRunning
+                                      ? '${console.shortName} · ${_mpHost.totalPlayers}J'
+                                      : console.shortName),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            if (!_menuOpen)
+                              ValueListenableBuilder<String?>(
+                                valueListenable: _perfBadgeNotifier,
+                                builder: (context, badge, _) {
+                                  if (badge == null) return const SizedBox.shrink();
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 7),
+                                    child: Text(
+                                      badge,
+                                      style: const TextStyle(
+                                        color: Color(0xFF94A3B8),
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _menuOpen
-                              ? Icons.close_rounded
-                              : Icons.sports_esports_rounded,
-                          color: accent,
-                          size: 16,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _menuOpen
-                              ? 'Cerrar'
-                              : (_mpHost.isRunning
-                                  ? '${console.shortName} · ${_mpHost.totalPlayers}J'
-                                  : console.shortName),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
+                    if (!_menuOpen && _isPs2 && _showTouchControls) ...[
+                      const SizedBox(width: 6),
+                      TvFocusable(
+                        key: const ValueKey('ps2-quick-dpad-toggle'),
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _useAnalogStick = !_useAnalogStick);
+                          unawaited(_savePadPrefs());
+                          _showToast(_useAnalogStick
+                              ? 'Stick izquierdo analógico activo'
+                              : 'Cruceta digital activa (lista para trucos)');
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: !_useAnalogStick
+                                ? const Color(0xFF2563EB).withValues(alpha: 0.85)
+                                : Colors.black.withValues(alpha: 0.62),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: !_useAnalogStick
+                                  ? const Color(0xFF93C5FD)
+                                  : Colors.white.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _useAnalogStick
+                                    ? Icons.control_camera_rounded
+                                    : Icons.gamepad_rounded,
+                                color: Colors.white,
+                                size: 14,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                _useAnalogStick ? 'Cruceta' : 'Stick',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        if (!_menuOpen)
-                          ValueListenableBuilder<String?>(
-                            valueListenable: _perfBadgeNotifier,
-                            builder: (context, badge, _) {
-                              if (badge == null) return const SizedBox.shrink();
-                              return Padding(
-                                padding: const EdgeInsets.only(left: 7),
-                                child: Text(
-                                  badge,
-                                  style: const TextStyle(
-                                    color: Color(0xFF94A3B8),
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
+                      ),
+                      if (_isGtaSa) ...[
+                        const SizedBox(width: 6),
+                        TvFocusable(
+                          key: const ValueKey('ps2-quick-cheats-btn'),
+                          borderRadius: BorderRadius.circular(20),
+                          onTap: _openGtaSaCheatsSheet,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B)
+                                  .withValues(alpha: 0.24),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: const Color(0xFFFCD34D)
+                                    .withValues(alpha: 0.65),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.bolt_rounded,
+                                  color: Color(0xFFFCD34D),
+                                  size: 14,
+                                ),
+                                SizedBox(width: 3),
+                                Text(
+                                  'Trucos',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
                                   ),
                                 ),
-                              );
-                            },
+                              ],
+                            ),
                           ),
+                        ),
                       ],
-                    ),
-                  ),
+                    ],
+                  ],
                 ),
               ),
             ),
@@ -4368,12 +4799,19 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             ],
                           ),
                         ),
-                        if (_isPs2 || widget.game.id == 'ps2_gta_sa')
+                        if (_isPs2 || _isGtaSa)
                           _HudActionChip(
                             icon: Icons.extension_rounded,
                             label: 'Mods GTA SA',
                             accent: const Color(0xFF3B82F6),
                             onTap: _openPs2ModsSheet,
+                          ),
+                        if (_isGtaSa)
+                          _HudActionChip(
+                            icon: Icons.bolt_rounded,
+                            label: 'Trucos GTA SA',
+                            accent: const Color(0xFFF59E0B),
+                            onTap: _openGtaSaCheatsSheet,
                           ),
                         _HudActionChip(
                           icon: Icons.tune_rounded,

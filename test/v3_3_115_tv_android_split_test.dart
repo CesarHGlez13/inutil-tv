@@ -63,7 +63,7 @@ void main() {
       }
     });
 
-    test('Teléfono Android muestra TODAS las 17 consolas reales con core arm64, catálogo y boxarts (0 sin core)', () {
+    test('Teléfono Android muestra 20 consolas nativas (17 GLES + Xbox/360/Wii U Vulkan) + Switch puente externo (oculta Xbox One)', () {
       const phone = ArcadeDeviceKind(
         isTv: false,
         totalRamGb: 8.0,
@@ -73,16 +73,26 @@ void main() {
       final visible = ArcadeCatalogService.consolesForDevice(phone);
       final ids = visible.map((c) => c.id).toSet();
 
-      expect(ids, equals({...retro1to2GbIds, ...highRam3dIds}));
-      expect(visible.length, equals(17));
+      expect(
+        ids,
+        equals({...retro1to2GbIds, ...highRam3dIds, 'xbox', 'xbox360', 'wiiu', 'switch'}),
+      );
+      expect(visible.length, equals(21));
+      expect(ids, isNot(contains('xbox_one')));
 
       for (final c in visible) {
+        if (c.id == 'switch') {
+          expect(c.statusBadge, equals('Emulador externo'));
+          continue;
+        }
         final profile = ArcadeConsoleProfiles.byId(c.id);
         expect(profile.supported, isTrue, reason: '${c.id} debe estar 100% soportada');
         expect(profile.coreSo, isNotEmpty);
         final soFile = File('android/app/src/main/jniLibs/arm64-v8a/${profile.coreSo}');
         expect(soFile.existsSync(), isTrue, reason: 'Falta ${soFile.path}');
-        expect(c.archiveId, isNotEmpty, reason: '${c.id} requiere colección Archive.org');
+        if (!c.isHeavyPlatform) {
+          expect(c.archiveId, isNotEmpty, reason: '${c.id} requiere colección Archive.org');
+        }
         expect(ArcadeConsoleShowcase.artworkUrlForConsole(c.id), isNotNull);
         expect(ArcadeConsoleShowcase.backdropUrlForConsole(c.id), isNotNull);
       }
@@ -154,7 +164,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('17 sistemas'), findsOneWidget);
+      expect(find.text('21 sistemas'), findsOneWidget);
     });
   });
 }

@@ -1,3 +1,10 @@
+## 3.3.120
+
+- Presentador nativo Vulkan (`RETRO_HW_CONTEXT_VULKAN`) en C++ para habilitar **Xbox Clásico** (`xemu` + BIOS/HDD incluidos), **Xbox 360** (`xenia_edge`) y **Nintendo Wii U** (`Cemu`) en teléfonos Android compatibles con Vulkan, más puente directo a emulador externo para **Nintendo Switch** (Eden/Citron/Sudachi/Yuzu/Kenji-NX). TV Box se mantiene estricto en retro/GLES.
+- Controles y trucos de PlayStation 2 / GTA San Andreas corregidos: soporte real de `RETRO_DEVICE_INDEX_ANALOG_BUTTON`, conmutador 1-toque **Stick ↔ Cruceta** (corregido bloqueo que impedía mostrar D-Pad en PS2) y menú integrado **Trucos GTA SA** con 12 trucos oficiales inyectados cuadro a cuadro.
+- Guardado de partidas PS2/3D reparado: límite de save states elevado de 32 MB a 256 MB, espera de snapshot de 80 ms a 3000 ms, SRAM a 16 MB, Memory Card Slot 1 (`pcsx2_memcard_slot1_enable`) y directorios `memcards/` preparados automáticamente.
+- Lógica de mods PS2 corregida: `pcsx2_cheats=enabled`, parches `.pnach` replicados en los 4 CRCs USA de GTA SA y selector de **Edición activa (ISO/CHD)** para arrancar directamente ediciones descargadas (*GTA V Legacy PS2*, *Anime Legend CHD*, etc.).
+
 ## 3.3.119
 
 - 17 consolas 100% reales y jugables con core nativo GLES, catalogo y caratulas verificadas (nuevas: GameCube, Nintendo 3DS, Sega Dreamcast y Sega Saturn + 7 clasicos extra de PS2; eliminadas consolas fantasma sin core).

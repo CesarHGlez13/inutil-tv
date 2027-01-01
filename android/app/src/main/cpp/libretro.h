@@ -38,6 +38,7 @@ extern "C" {
 
 #define RETRO_DEVICE_INDEX_ANALOG_LEFT   0
 #define RETRO_DEVICE_INDEX_ANALOG_RIGHT  1
+#define RETRO_DEVICE_INDEX_ANALOG_BUTTON 2
 #define RETRO_DEVICE_ID_ANALOG_X         0
 #define RETRO_DEVICE_ID_ANALOG_Y         1
 
@@ -123,7 +124,35 @@ struct retro_hw_render_callback {
 #define RETRO_ENVIRONMENT_SET_GEOMETRY                37
 #define RETRO_ENVIRONMENT_GET_USERNAME                38
 #define RETRO_ENVIRONMENT_GET_LANGUAGE                39
+#define RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE     41
+#define RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE 43
 #define RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS    44
+#define RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT 69
+
+enum retro_hw_render_interface_type {
+    RETRO_HW_RENDER_INTERFACE_VULKAN = 0,
+    RETRO_HW_RENDER_INTERFACE_D3D9   = 1,
+    RETRO_HW_RENDER_INTERFACE_D3D10  = 2,
+    RETRO_HW_RENDER_INTERFACE_D3D11  = 3,
+    RETRO_HW_RENDER_INTERFACE_D3D12  = 4,
+    RETRO_HW_RENDER_INTERFACE_GSKIT_PS2 = 5,
+    RETRO_HW_RENDER_INTERFACE_DUMMY  = INT32_MAX
+};
+
+struct retro_hw_render_interface {
+    enum retro_hw_render_interface_type interface_type;
+    unsigned interface_version;
+};
+
+enum retro_hw_render_context_negotiation_interface_type {
+    RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN = 0,
+    RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_DUMMY  = INT32_MAX
+};
+
+struct retro_hw_render_context_negotiation_interface {
+    enum retro_hw_render_context_negotiation_interface_type interface_type;
+    unsigned interface_version;
+};
 #define RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE      47
 #define RETRO_ENVIRONMENT_GET_INPUT_BITMASKS          (51 | 0x10000)
 #define RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION    52

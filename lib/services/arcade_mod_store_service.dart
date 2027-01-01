@@ -74,6 +74,26 @@ class ArcadeModStoreItem {
       sourceUrl.trim().startsWith('https://');
   bool get isCheatPatch => kind == 'pnach' || kind == 'cht';
 
+  /// Indica si el paquete representa una edición PS2 modificada completa
+  /// (ISO/CHD/ZIP con CHD o 7z de conversión total, excluyendo packs `.rar` de texturas).
+  bool get isFullRomEdition {
+    final low = targetFile.toLowerCase();
+    if (low.endsWith('.rar')) return false;
+    return sizeBytes >= 500 * 1024 * 1024 &&
+        (low.endsWith('.iso') ||
+            low.endsWith('.chd') ||
+            low.endsWith('.zip') ||
+            low.endsWith('.7z'));
+  }
+
+  /// Indica si la edición modificada puede arrancar directamente en PCSX2
+  /// (`.iso`, `.chd`, o `.zip` con CHD que `InutixRetroPlugin.prepareRomPath` extrae).
+  bool get isDirectlyBootableRomEdition {
+    final low = targetFile.toLowerCase();
+    return isFullRomEdition &&
+        (low.endsWith('.iso') || low.endsWith('.chd') || low.endsWith('.zip'));
+  }
+
   factory ArcadeModStoreItem.fromJson(Map<String, dynamic> j) {
     final rawTags = j['tags'];
     final rawCore = j['coreOptions'];
@@ -267,6 +287,7 @@ class ArcadeModStoreService extends ChangeNotifier {
 
   static const String indexAssetPath = 'assets/mods/gta_sa/store_index.json';
   static const String installedPrefsKey = 'ps2_gta_sa_store_installed_v1';
+  static const String activeModdedRomPrefsKey = 'ps2_gta_sa_active_modded_rom_v1';
   static const String defaultPnachName = 'SLUS-20946_2C6BE434.pnach';
   static const String defaultChtName = 'SLUS_209.46.cht';
 
@@ -289,6 +310,7 @@ class ArcadeModStoreService extends ChangeNotifier {
   List<ArcadeModStoreItem> _items = const [];
   List<String> _categories = defaultCategories;
   Set<String> _installedIds = <String>{};
+  String? _activeModdedRomId;
   final Map<String, double> _progressById = <String, double>{};
   final Map<String, ArcadeModDownloadProgress> _activeById =
       <String, ArcadeModDownloadProgress>{};
@@ -312,7 +334,92 @@ class ArcadeModStoreService extends ChangeNotifier {
   List<ArcadeModStoreItem> get items => _items;
   List<String> get categories => _categories;
   Set<String> get installedIds => Set<String>.unmodifiable(_installedIds);
+  String? get activeModdedRomId => _activeModdedRomId;
   bool get isLoaded => _loaded;
+
+  /// Ediciones ROM modificadas ya descargadas (deduplicadas por `sourceUrl`),
+  /// p. ej. *GTA V Legacy PS2 (ISO)*, *Anime Legend PS2 (CHD)*, *True Definitive v1.1*.
+  List<ArcadeModStoreItem> get installedModdedRomEditions {
+    final seenUrls = <String>{};
+    final out = <ArcadeModStoreItem>[];
+    for (final item in _items) {
+      if (!item.isFullRomEdition || !_installedIds.contains(item.id)) continue;
+      final key = item.sourceUrl.isNotEmpty ? item.sourceUrl : item.id;
+      if (seenUrls.add(key)) out.add(item);
+    }
+    return out;
+  }
+
+  /// Devuelve el ítem de la edición modificada actualmente activa (o `null` si se usa la ROM original).
+  ArcadeModStoreItem? get activeModdedRomItem {
+    final id = _activeModdedRomId;
+    if (id == null || id.isEmpty) return null;
+    for (final item in _items) {
+      if (item.id == id && _installedIds.contains(item.id)) return item;
+    }
+    return null;
+  }
+
+  /// Selecciona la edición ROM modificada activa (`null` vuelve a GTA SA original).
+  Future<void> setActiveModdedRom(String? modId) async {
+    await ensureLoaded();
+    final cleaned = (modId ?? '').trim();
+    _activeModdedRomId = cleaned.isEmpty ? null : cleaned;
+    await _persistPrefs();
+    notifyListeners();
+  }
+
+  Future<Directory> _defaultSystemDir() async {
+    final supportDir = await getApplicationSupportDirectory();
+    return Directory(p.join(supportDir.path, 'retro_system'));
+  }
+
+  /// Resuelve la ruta en disco de la edición ROM modificada activa para que PCSX2
+  /// la arranque directamente en lugar de la ROM original. Devuelve `null` si está
+  /// seleccionada la edición original o si el archivo no existe / no es bootable.
+  Future<String?> resolveActiveModdedRomPath({Directory? systemDir}) async {
+    await ensureLoaded();
+    final active = activeModdedRomItem;
+    if (active == null) return null;
+    final resolvedSystemDir = systemDir ?? await _defaultSystemDir();
+    final modsRoot = Directory(p.join(resolvedSystemDir.path, 'gta_sa', 'mods'));
+    if (!await modsRoot.exists()) return null;
+
+    // Buscar en la carpeta del ítem o en cualquier ítem hermano que comparta URL.
+    final candidateIds = <String>{active.id};
+    if (active.sourceUrl.isNotEmpty) {
+      for (final other in _items) {
+        if (other.sourceUrl == active.sourceUrl) candidateIds.add(other.id);
+      }
+    }
+
+    const bootableExts = {'.iso', '.chd', '.cso', '.gz', '.zip'};
+    for (final id in candidateIds) {
+      final dir = Directory(p.join(modsRoot.path, id));
+      if (!await dir.exists()) continue;
+      // Prioridad 1: archivo exacto `targetFile` si es bootable.
+      if (active.targetFile.isNotEmpty) {
+        final exact = File(p.join(dir.path, p.basename(active.targetFile)));
+        final ext = p.extension(exact.path).toLowerCase();
+        if (bootableExts.contains(ext) &&
+            await exact.exists() &&
+            await exact.length() > 1024 * 1024) {
+          return exact.path;
+        }
+      }
+      // Prioridad 2: cualquier `.iso`/`.chd`/`.cso`/`.zip` grande dentro del directorio.
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final lower = entity.path.toLowerCase();
+        if (lower.endsWith('.part') || lower.endsWith('.assembling')) continue;
+        final ext = p.extension(lower);
+        if (bootableExts.contains(ext) && await entity.length() > 1024 * 1024) {
+          return entity.path;
+        }
+      }
+    }
+    return null;
+  }
   bool get hasActiveDownloads => _activeById.isNotEmpty;
   ArcadeModDownloadProgress? get primaryActiveDownload =>
       _activeById.values.isEmpty ? null : _activeById.values.first;
@@ -492,6 +599,9 @@ class ArcadeModStoreService extends ChangeNotifier {
       if (saved != null) {
         _installedIds = Set<String>.from(saved);
       }
+      final activeRom = sp.getString(activeModdedRomPrefsKey);
+      _activeModdedRomId =
+          (activeRom != null && activeRom.trim().isNotEmpty) ? activeRom.trim() : null;
     } catch (_) {}
   }
 
@@ -499,6 +609,11 @@ class ArcadeModStoreService extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setStringList(installedPrefsKey, _installedIds.toList()..sort());
+      if (_activeModdedRomId == null || _activeModdedRomId!.isEmpty) {
+        await sp.remove(activeModdedRomPrefsKey);
+      } else {
+        await sp.setString(activeModdedRomPrefsKey, _activeModdedRomId!);
+      }
     } catch (_) {}
   }
 
@@ -1335,10 +1450,22 @@ class ArcadeModStoreService extends ChangeNotifier {
       final cheatFile = File(p.join(cheatsDir.path, cheatName));
       await destFile.copy(cheatFile.path);
       cheatPath = cheatFile.path;
+      // Para parches `.pnach` USA de GTA SA, replicar bajo las 4 variantes de CRC
+      // (v1.03 `399A49CA` y v2.01/v3.00 `2C6BE434`) para que PCSX2 los aplique siempre.
+      if (!isCht && !cheatName.toUpperCase().contains('SLES')) {
+        for (final alias in ArcadePs2ModsService.gtaSaUsaPnachNames) {
+          if (alias == cheatName) continue;
+          final aliasFile = File(p.join(cheatsDir.path, alias));
+          await destFile.copy(aliasFile.path);
+        }
+      }
     }
 
     // Marcar también entradas hermanas que comparten exactamente el mismo paquete remoto.
     final nextInstalled = Set<String>.from(_installedIds)..add(item.id);
+    if (item.isDirectlyBootableRomEdition) {
+      _activeModdedRomId = item.id;
+    }
     final linkedModIds = <String>{
       if (item.linkedModId.isNotEmpty) item.linkedModId,
     };
@@ -1421,10 +1548,12 @@ class ArcadeModStoreService extends ChangeNotifier {
   void resetForTest({
     List<ArcadeModStoreItem>? items,
     Set<String>? installedIds,
+    String? activeModdedRomId,
   }) {
     _items = items != null ? List<ArcadeModStoreItem>.unmodifiable(items) : const [];
     _categories = defaultCategories;
     _installedIds = installedIds != null ? Set<String>.from(installedIds) : <String>{};
+    _activeModdedRomId = activeModdedRomId;
     _progressById.clear();
     _activeById.clear();
     _errorById.clear();

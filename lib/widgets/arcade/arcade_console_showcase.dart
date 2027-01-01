@@ -63,12 +63,15 @@ class ArcadeConsoleShowcase extends StatelessWidget {
   }
 
   static String? _badgeFor(ArcadeConsole c) {
-    if (c.isHeavyPlatform) {
-      return c.requiresVulkan && c.coreFile.isNotEmpty
-          ? 'Requiere Vulkan'
-          : 'Sin core estable';
-    }
     switch (c.id) {
+      case 'xbox':
+        return 'xemu VK';
+      case 'xbox360':
+        return 'Xenia VK';
+      case 'wiiu':
+        return 'Cemu VK';
+      case 'switch':
+        return 'Externo';
       case 'wii':
         return 'Dolphin';
       case 'gc':
@@ -92,13 +95,16 @@ class ArcadeConsoleShowcase extends StatelessWidget {
       case 'n64':
         return '4J';
       default:
-        return null;
+        return c.isHeavyPlatform ? c.statusBadge : null;
     }
   }
 
   /// Nombres Libretro verificados (HTTP 200 en Named_Boxarts y Named_Snaps)
   /// por consola para garantizar arte real en todas las tarjetas y Hubs.
   static const Map<String, (String repo, String name)> _verifiedConsoleArt = {
+    'xbox': ('Microsoft_-_Xbox', 'Halo - Combat Evolved (USA)'),
+    'xbox360': ('Microsoft_-_Xbox_360', 'Bayonetta (USA)'),
+    'wiiu': ('Nintendo_-_Wii_U', 'Super Mario 3D World (USA)'),
     'wii': ('Nintendo_-_Wii', 'Mario Kart Wii (USA)'),
     'gc': ('Nintendo_-_GameCube', 'Super Smash Bros. Melee (USA) (En,Ja)'),
     '3ds': ('Nintendo_-_Nintendo_3DS', 'Mario Kart 7 (USA) (En,Fr,Es)'),
