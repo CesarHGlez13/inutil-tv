@@ -1,3 +1,7 @@
+## 3.3.110
+
+- Fix OTA: `AppInfo.appVersion` sincronizada con pubspec (3.3.110). Antes la app instalada seguia creyendo ser 3.3.108 y pedía actualización en bucle.
+
 ## 3.3.109
 
 - PS2 GTA San Andreas: modo quality sin upscale 2x (audio 100 ms, FBO acotado a pantalla) para no perder FPS ni ralentizar el audio.
