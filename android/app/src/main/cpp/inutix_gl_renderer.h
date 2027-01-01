@@ -37,6 +37,8 @@ public:
     /// Configura/redimensiona el FBO offscreen para núcleos `HW_RENDER` (PSP / N64).
     bool ensureHwFramebuffer(unsigned width, unsigned height, bool depth, bool stencil);
     uintptr_t hwFramebufferId() const { return static_cast<uintptr_t>(hwFbo_); }
+    unsigned hwWidth() const { return hwW_; }
+    unsigned hwHeight() const { return hwH_; }
 
     /// Activa o desactiva filtro visual CRT retro (scanlines sutiles).
     void setCrtFilter(bool enabled) { crtFilter_ = enabled; }

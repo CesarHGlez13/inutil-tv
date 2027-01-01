@@ -570,6 +570,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           consoleId: widget.game.consoleId,
           romPath: widget.romFile.path,
           sramPath: sramPath,
+          perfMode: _perfMode.id,
         );
         if (session != null && mounted) {
           setState(() {
@@ -1303,9 +1304,11 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       _menuOpen = false;
       _ready = false;
       _controller = null;
+      _nativeSession = null;
     });
     _lastSentInputs.clear();
     _perfBadgeNotifier.value = null;
+    await _nativeRetro.stopSession();
     await _savePadPrefs();
     _showToast('Rendimiento: ${next.label} · Aplicando…');
     await _bootEmulator();

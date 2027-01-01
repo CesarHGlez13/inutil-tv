@@ -9,6 +9,7 @@
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <atomic>
@@ -149,6 +150,9 @@ struct EngineState {
 
     // Miniatura RGBA ligera del último frame para Save States con captura real (estilo Delta/PPSSPP)
     std::mutex thumbMu;
+    std::condition_variable thumbCv;
+    std::atomic<bool> wantThumb{false};
+    uint64_t thumbSeq = 0;
     std::vector<uint8_t> lastThumbRgba;
     unsigned lastThumbW = 0;
     unsigned lastThumbH = 0;
@@ -285,6 +289,10 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
             if (data) *static_cast<bool*>(data) = false;
             return true;
         }
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: {
+            if (data) *static_cast<unsigned*>(data) = 2u;
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: {
             return true;
         }
@@ -401,17 +409,25 @@ void captureSoftwareThumb(const void* data, unsigned width, unsigned height, siz
             }
         }
     }
-    std::lock_guard<std::mutex> lk(gEngine.thumbMu);
-    gEngine.lastThumbRgba.swap(rgba);
-    gEngine.lastThumbW = tw;
-    gEngine.lastThumbH = th;
+    {
+        std::lock_guard<std::mutex> lk(gEngine.thumbMu);
+        gEngine.lastThumbRgba.swap(rgba);
+        gEngine.lastThumbW = tw;
+        gEngine.lastThumbH = th;
+        gEngine.thumbSeq++;
+    }
+    gEngine.thumbCv.notify_all();
 }
 
 void captureHwThumb(unsigned width, unsigned height, bool bottomLeftOrigin) {
     if (width == 0 || height == 0 || width > 1920 || height > 1200) return;
+    const auto fbo = static_cast<GLuint>(gEngine.gl.hwFramebufferId());
+    if (fbo == 0) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     std::vector<uint8_t> full(static_cast<size_t>(width) * height * 4u);
     glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
                  GL_RGBA, GL_UNSIGNED_BYTE, full.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     const unsigned step = std::max(1u, width / 240u);
     const unsigned tw = std::max(1u, width / step);
     const unsigned th = std::max(1u, height / step);
@@ -428,10 +444,14 @@ void captureHwThumb(unsigned width, unsigned height, bool bottomLeftOrigin) {
             dstRow[x * 4 + 3] = 255;
         }
     }
-    std::lock_guard<std::mutex> lk(gEngine.thumbMu);
-    gEngine.lastThumbRgba.swap(rgba);
-    gEngine.lastThumbW = tw;
-    gEngine.lastThumbH = th;
+    {
+        std::lock_guard<std::mutex> lk(gEngine.thumbMu);
+        gEngine.lastThumbRgba.swap(rgba);
+        gEngine.lastThumbW = tw;
+        gEngine.lastThumbH = th;
+        gEngine.thumbSeq++;
+    }
+    gEngine.thumbCv.notify_all();
 }
 
 void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size_t pitch) {
@@ -449,24 +469,34 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
         gEngine.gl.setRotate90Cw(height > width || gEngine.aspectRatio < 1.0f);
     }
     if (gEngine.thumbFrameCounter == 0) {
-        LOGI("VideoRefresh primer frame: %ux%u aspect=%.4f core=%s rotate=%d",
+        LOGI("VideoRefresh primer frame: %ux%u aspect=%.4f core=%s rotate=%d hw=%d",
              width, height, gEngine.aspectRatio, gEngine.coreName.c_str(),
-             gEngine.gl.rotate90Cw());
+             gEngine.gl.rotate90Cw(), data == RETRO_HW_FRAME_BUFFER_VALID ? 1 : 0);
     }
     gEngine.videoWidth = width;
     gEngine.videoHeight = height;
     gEngine.gl.setCrtFilter(gEngine.crtFilter.load(std::memory_order_relaxed));
-    const bool takeThumb = ((++gEngine.thumbFrameCounter) % 15u) == 1u;
+    ++gEngine.thumbFrameCounter;
 
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
-        if (takeThumb) {
+        // NUNCA ejecutar glReadPixels periódico durante juego activo (bloquea el
+        // pipeline GPU móvil 15–40 ms cada vez). Capturar solo bajo demanda al guardar estado.
+        if (gEngine.wantThumb.exchange(false, std::memory_order_acq_rel)) {
             captureHwThumb(width, height, gEngine.hwCallback.bottom_left_origin);
         }
         gEngine.gl.presentHwFrameAspect(width, height, gEngine.hwCallback.bottom_left_origin,
                                         gEngine.aspectRatio);
+        // Si el núcleo escaló por encima del FBO inicial (ej. 3x 1440x816), crecer para el siguiente frame
+        if (width > gEngine.gl.hwWidth() || height > gEngine.gl.hwHeight()) {
+            const unsigned nw = std::clamp(width, 480u, 1920u);
+            const unsigned nh = std::clamp(height, 272u, 1088u);
+            gEngine.gl.ensureHwFramebuffer(nw, nh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+        }
         return;
     }
-    if (takeThumb) {
+    const bool takeSwThumb = (gEngine.thumbFrameCounter % 60u) == 1u ||
+                             gEngine.wantThumb.exchange(false, std::memory_order_acq_rel);
+    if (takeSwThumb) {
         captureSoftwareThumb(data, width, height, pitch, gEngine.pixelFormat);
     }
     gEngine.gl.presentSoftwareFrameAspect(data, width, height, pitch, gEngine.pixelFormat,
@@ -607,9 +637,15 @@ void emulationLoop() {
         }
     }
 
-    // 1. Inicializar EGL/OpenGL ES 3.0 en el MISMO hilo que corre retro_run()
-    const bool wantGles3 = gEngine.hwRenderEnabled &&
-        (gEngine.hwCallback.context_type != RETRO_HW_CONTEXT_OPENGLES2);
+    // Prioridad alta en el planificador Android (EAS/WALT) para correr en núcleos Prime/Big
+    // en lugar de quedar relegado a núcleos de eficiencia LITTLE en SoCs gama alta.
+    setpriority(PRIO_PROCESS, 0, -10);
+
+    // 1. Inicializar EGL/OpenGL ES 3.0+ en el MISMO hilo que corre retro_run().
+    //    CRÍTICO: OpenGL ES 3.0+ es 100% retrocompatible con ES 2.0 y PPSSPP
+    //    solicita RETRO_HW_CONTEXT_OPENGLES2 como mínimo esperando un contexto ES 3.0/3.2
+    //    para habilitar UBOs, GLSL ES 3.00, glBlitFramebuffer, PBOs y DEPTH24_STENCIL8.
+    const bool wantGles3 = gEngine.hwRenderEnabled;
     if (!gEngine.gl.init(gEngine.window, wantGles3)) {
         LOGE("EGL init failed on emu thread");
         gEngine.running.store(false, std::memory_order_release);
@@ -617,8 +653,12 @@ void emulationLoop() {
         return;
     }
     if (gEngine.hwRenderEnabled) {
-        unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 960));
-        unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 720));
+        unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920));
+        unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088));
+        if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
+            fw = std::max<unsigned>(fw, 960u);
+            fh = std::max<unsigned>(fh, 544u);
+        }
         gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
         if (gEngine.hwCallback.context_reset) {
             gEngine.hwCallback.context_reset();
@@ -682,8 +722,12 @@ void emulationLoop() {
                 gEngine.window = nextWin;
                 int rec = gEngine.gl.recoverSurface(gEngine.window);
                 if (rec == 2 && gEngine.hwRenderEnabled) {
-                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 960));
-                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 720));
+                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920));
+                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088));
+                    if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
+                        fw = std::max<unsigned>(fw, 960u);
+                        fh = std::max<unsigned>(fh, 544u);
+                    }
                     gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
                     if (gEngine.hwCallback.context_reset) {
                         gEngine.hwCallback.context_reset();
@@ -706,8 +750,12 @@ void emulationLoop() {
             if (gEngine.gl.needsSurfaceRecovery() && gEngine.window != nullptr) {
                 int rec = gEngine.gl.recoverSurface(gEngine.window);
                 if (rec == 2 && gEngine.hwRenderEnabled) {
-                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 960));
-                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 720));
+                    unsigned fw = std::max<unsigned>(gEngine.videoWidth, std::min<unsigned>(gEngine.maxWidth, 1920));
+                    unsigned fh = std::max<unsigned>(gEngine.videoHeight, std::min<unsigned>(gEngine.maxHeight, 1088));
+                    if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
+                        fw = std::max<unsigned>(fw, 960u);
+                        fh = std::max<unsigned>(fh, 544u);
+                    }
                     gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
                     if (gEngine.hwCallback.context_reset) {
                         gEngine.hwCallback.context_reset();
@@ -978,7 +1026,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     jstring systemDirJ,
     jstring saveDirJ,
     jstring sramPathJ,
-    jobject surface) {
+    jobject surface,
+    jstring perfModeJ) {
     std::lock_guard<std::mutex> apiLk(gEngine.apiMu);
     unloadInternal();
 
@@ -987,18 +1036,21 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     const char* sysDirC = env->GetStringUTFChars(systemDirJ, nullptr);
     const char* saveDirC = env->GetStringUTFChars(saveDirJ, nullptr);
     const char* sramPathC = env->GetStringUTFChars(sramPathJ, nullptr);
+    const char* perfModeC = perfModeJ ? env->GetStringUTFChars(perfModeJ, nullptr) : nullptr;
 
     std::string corePath = corePathC ? corePathC : "";
     std::string romPath = romPathC ? romPathC : "";
     gEngine.systemDir = sysDirC ? sysDirC : "";
     gEngine.saveDir = saveDirC ? saveDirC : "";
     gEngine.sramPath = sramPathC ? sramPathC : "";
+    std::string perfMode = perfModeC ? perfModeC : "auto";
 
     env->ReleaseStringUTFChars(corePathJ, corePathC);
     env->ReleaseStringUTFChars(romPathJ, romPathC);
     env->ReleaseStringUTFChars(systemDirJ, sysDirC);
     env->ReleaseStringUTFChars(saveDirJ, saveDirC);
     env->ReleaseStringUTFChars(sramPathJ, sramPathC);
+    if (perfModeC) env->ReleaseStringUTFChars(perfModeJ, perfModeC);
 
     // Opciones óptimas por núcleo para 60 FPS fluidos hasta en MediaTek gama media/baja
     gEngine.coreVars.clear();
@@ -1022,14 +1074,53 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["pcsx_rearmed_multitap2"] = "disabled";
     // Arcade (FBNeo) — rotación vertical->horizontal en el frontend (GlRenderer 90° CW)
     gEngine.coreVars["fbneo-vertical-mode"] = "disabled";
-    // PSP (PPSSPP — 2x HD 960x544 con auto-frameskip seguro)
-    gEngine.coreVars["ppsspp_cpu_core"] = "jit";
-    gEngine.coreVars["ppsspp_internal_resolution"] = "960x544";
-    gEngine.coreVars["ppsspp_rendering_mode"] = "buffered";
-    gEngine.coreVars["ppsspp_auto_frameskip"] = "enabled";
-    gEngine.coreVars["ppsspp_frameskip"] = "1";
+    // PSP (PPSSPP — valores exactos case-sensitive verificados en libretro_ppsspp.so)
+    // OpenGL ES 3.x + ARM64 Dynarec JIT + GPU readback skip + pipelining 2 frames
+    gEngine.coreVars["ppsspp_cpu_core"] = "JIT";
+    gEngine.coreVars["ppsspp_backend"] = "opengl";
+    gEngine.coreVars["ppsspp_software_rendering"] = "disabled";
     gEngine.coreVars["ppsspp_fast_memory"] = "enabled";
-    gEngine.coreVars["ppsspp_language"] = "spanish";
+    gEngine.coreVars["ppsspp_ignore_bad_memory_access"] = "enabled";
+    gEngine.coreVars["ppsspp_io_timing_method"] = "Fast";
+    gEngine.coreVars["ppsspp_force_lag_sync"] = "disabled";
+    gEngine.coreVars["ppsspp_frame_duplication"] = "enabled";
+    gEngine.coreVars["ppsspp_detect_vsync_swap_interval"] = "disabled";
+    gEngine.coreVars["ppsspp_inflight_frames"] = "Up to 2";
+    gEngine.coreVars["ppsspp_depth_raster"] = "off";
+    gEngine.coreVars["ppsspp_skip_buffer_effects"] = "disabled";
+    gEngine.coreVars["ppsspp_skip_gpu_readbacks"] = "enabled";
+    gEngine.coreVars["ppsspp_mulitsample_level"] = "Disabled";
+    gEngine.coreVars["ppsspp_texture_filtering"] = "Auto";
+    gEngine.coreVars["ppsspp_texture_scaling_level"] = "disabled";
+    gEngine.coreVars["ppsspp_texture_deposterize"] = "disabled";
+    gEngine.coreVars["ppsspp_texture_shader"] = "disabled";
+    gEngine.coreVars["ppsspp_cropto16x9"] = "enabled";
+    gEngine.coreVars["ppsspp_psp_model"] = "psp_2000_3000";
+    gEngine.coreVars["ppsspp_language"] = "Spanish";
+    if (perfMode == "performance") {
+        gEngine.coreVars["ppsspp_internal_resolution"] = "480x272";
+        gEngine.coreVars["ppsspp_locked_cpu_speed"] = "disabled";
+        gEngine.coreVars["ppsspp_frameskip"] = "1";
+        gEngine.coreVars["ppsspp_auto_frameskip"] = "enabled";
+        gEngine.coreVars["ppsspp_frameskiptype"] = "Number of frames";
+        gEngine.coreVars["ppsspp_lower_resolution_for_effects"] = "Aggressive";
+        gEngine.coreVars["ppsspp_texture_anisotropic_filtering"] = "disabled";
+    } else if (perfMode == "quality") {
+        gEngine.coreVars["ppsspp_internal_resolution"] = "1440x816";
+        gEngine.coreVars["ppsspp_locked_cpu_speed"] = "333MHz";
+        gEngine.coreVars["ppsspp_frameskip"] = "disabled";
+        gEngine.coreVars["ppsspp_auto_frameskip"] = "disabled";
+        gEngine.coreVars["ppsspp_lower_resolution_for_effects"] = "Safe";
+        gEngine.coreVars["ppsspp_texture_anisotropic_filtering"] = "8x";
+    } else {
+        // Auto: 2x HD (960x544), 0 frameskip, reloj PSP 333MHz (elimina caídas de GTA LCS/VCS)
+        gEngine.coreVars["ppsspp_internal_resolution"] = "960x544";
+        gEngine.coreVars["ppsspp_locked_cpu_speed"] = "333MHz";
+        gEngine.coreVars["ppsspp_frameskip"] = "disabled";
+        gEngine.coreVars["ppsspp_auto_frameskip"] = "disabled";
+        gEngine.coreVars["ppsspp_lower_resolution_for_effects"] = "Balanced";
+        gEngine.coreVars["ppsspp_texture_anisotropic_filtering"] = "4x";
+    }
     // Nintendo 64 (ParaLLEl N64 — estable en Android 11–16 con OpenGL ES)
     gEngine.coreVars["parallel-n64-cpucore"] = "dynamic_recompiler";
     gEngine.coreVars["parallel-n64-gfxplugin"] = "gln64";
@@ -1099,6 +1190,8 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.muted.store(false);
     gEngine.fastForward.store(false);
     gEngine.pointerPressed.store(false);
+    gEngine.thumbFrameCounter = 0;
+    gEngine.wantThumb.store(false, std::memory_order_relaxed);
     gEngine.pendingControllerPortPlayers.store(0, std::memory_order_relaxed);
     for (int i = 0; i < 4; ++i) {
         gEngine.inputMasks[i].store(0);
@@ -1299,6 +1392,15 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSaveStateFile(
 
 JNIEXPORT jbyteArray JNICALL
 Java_dev_cesar_tubotv_InutixRetroNative_nativeCaptureFrameRgba(JNIEnv* env, jobject) {
+    if (gEngine.running.load(std::memory_order_acquire) &&
+        !gEngine.paused.load(std::memory_order_relaxed)) {
+        std::unique_lock<std::mutex> lk(gEngine.thumbMu);
+        const uint64_t prevSeq = gEngine.thumbSeq;
+        gEngine.wantThumb.store(true, std::memory_order_release);
+        gEngine.thumbCv.wait_for(lk, std::chrono::milliseconds(60), [&] {
+            return gEngine.thumbSeq != prevSeq || !gEngine.running.load(std::memory_order_relaxed);
+        });
+    }
     std::lock_guard<std::mutex> lk(gEngine.thumbMu);
     if (gEngine.lastThumbRgba.empty() || gEngine.lastThumbW == 0 || gEngine.lastThumbH == 0) {
         return nullptr;

@@ -1,6 +1,7 @@
 #include "inutix_gl_renderer.h"
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <algorithm>
 #include <cstring>
 
@@ -44,7 +45,23 @@ GlRenderer::~GlRenderer() {
 
 retro_proc_address_t GlRenderer::getProcAddress(const char* sym) {
     if (!sym) return nullptr;
-    return reinterpret_cast<retro_proc_address_t>(eglGetProcAddress(sym));
+    auto* p = reinterpret_cast<void*>(eglGetProcAddress(sym));
+    if (p) return reinterpret_cast<retro_proc_address_t>(p);
+    // En drivers Android EGL sin EGL_KHR_get_all_proc_addresses, eglGetProcAddress
+    // puede devolver nullptr para símbolos core GLES 3.x (glBlitFramebuffer,
+    // glGenVertexArrays, glMapBufferRange, etc.). Resolver por dlsym garantiza
+    // que PPSSPP active el camino completo GLES 3.0/3.2 hardware.
+    static void* sGles3Lib = dlopen("libGLESv3.so", RTLD_LAZY | RTLD_LOCAL);
+    static void* sGles2Lib = dlopen("libGLESv2.so", RTLD_LAZY | RTLD_LOCAL);
+    if (sGles3Lib) {
+        p = dlsym(sGles3Lib, sym);
+        if (p) return reinterpret_cast<retro_proc_address_t>(p);
+    }
+    if (sGles2Lib) {
+        p = dlsym(sGles2Lib, sym);
+        if (p) return reinterpret_cast<retro_proc_address_t>(p);
+    }
+    return reinterpret_cast<retro_proc_address_t>(dlsym(RTLD_DEFAULT, sym));
 }
 
 bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
@@ -145,7 +162,11 @@ bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
 
     ready_ = true;
     surfaceLost_ = false;
-    LOGI("EGL/GLES initialized (GLES%d, EGL %d.%d)", isGles3_ ? 3 : 2, major, minor);
+    const char* glVer = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const char* glRen = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    LOGI("EGL/GLES initialized (GLES%d, EGL %d.%d, ver=%s, gpu=%s)",
+         isGles3_ ? 3 : 2, major, minor,
+         glVer ? glVer : "unknown", glRen ? glRen : "unknown");
     return true;
 }
 

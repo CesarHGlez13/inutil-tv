@@ -147,6 +147,7 @@ class ArcadeNativeRetroService {
     required String consoleId,
     required String romPath,
     required String sramPath,
+    String perfMode = 'auto',
   }) async {
     if (!_isAndroid) return null;
     for (var i = 0; i < 4; i++) {
@@ -159,6 +160,7 @@ class ArcadeNativeRetroService {
         'consoleId': consoleId.toLowerCase(),
         'romPath': romPath,
         'sramPath': sramPath,
+        'perfMode': perfMode,
       });
       if (res == null) return null;
       final texId = (res['textureId'] as num?)?.toInt();

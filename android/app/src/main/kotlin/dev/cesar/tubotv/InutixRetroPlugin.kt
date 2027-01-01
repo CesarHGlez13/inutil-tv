@@ -45,6 +45,7 @@ object InutixRetroNative {
         saveDir: String,
         sramPath: String,
         surface: Surface,
+        perfMode: String,
     ): Boolean
 
     external fun nativeStop()
@@ -141,6 +142,18 @@ class InutixRetroPlugin(
     private var surfaceEntry: TextureRegistry.SurfaceTextureEntry? = null
     private var activeSurface: Surface? = null
     private var lastConsoleId: String = "snes"
+    private var lastPerfMode: String = "auto"
+
+    private fun surfaceBufferSizeFor(consoleId: String, perfMode: String): Pair<Int, Int> =
+        when (consoleId) {
+            "psp" -> when (perfMode) {
+                "performance" -> 480 to 272
+                "quality" -> 1440 to 816
+                else -> 960 to 544
+            }
+            "nds" -> 512 to 768
+            else -> 960 to 720
+        }
 
     // ── Soporte nativo multi-mando Bluetooth/USB (1–4J) + Control Remoto Android TV ──
     @Volatile
@@ -445,6 +458,7 @@ class InutixRetroPlugin(
                 val consoleId = call.argument<String>("consoleId") ?: ""
                 val romPath = call.argument<String>("romPath") ?: ""
                 val sramPath = call.argument<String>("sramPath") ?: ""
+                val perfMode = (call.argument<String>("perfMode") ?: "auto").lowercase()
 
                 if (!InutixRetroNative.ensureLoaded()) {
                     result.error("native_load_failed", "No se pudo cargar libinutix_retro.so", null)
@@ -458,12 +472,9 @@ class InutixRetroPlugin(
 
                 releaseSurface()
                 lastConsoleId = consoleId.lowercase()
+                lastPerfMode = perfMode
                 val entry = textureRegistry.createSurfaceTexture()
-                val (bufW, bufH) = when (lastConsoleId) {
-                    "psp" -> 960 to 544
-                    "nds" -> 512 to 768
-                    else -> 960 to 720
-                }
+                val (bufW, bufH) = surfaceBufferSizeFor(lastConsoleId, lastPerfMode)
                 entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
                 val surface = Surface(entry.surfaceTexture())
                 surfaceEntry = entry
@@ -496,6 +507,7 @@ class InutixRetroPlugin(
                     saveDir.absolutePath,
                     sramPath,
                     surface,
+                    lastPerfMode,
                 )
                 if (!started) {
                     releaseSurface()
@@ -798,11 +810,7 @@ class InutixRetroPlugin(
                 val oldSurface = activeSurface
                 val oldEntry = surfaceEntry
                 val entry = textureRegistry.createSurfaceTexture()
-                val (bufW, bufH) = when (lastConsoleId) {
-                    "psp" -> 960 to 544
-                    "nds" -> 512 to 768
-                    else -> 960 to 720
-                }
+                val (bufW, bufH) = surfaceBufferSizeFor(lastConsoleId, lastPerfMode)
                 entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
                 val surface = Surface(entry.surfaceTexture())
                 surfaceEntry = entry
