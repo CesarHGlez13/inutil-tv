@@ -1,3 +1,9 @@
+## 3.3.129
+
+- Panel **Mods GTA San Andreas (PS2)** rediseñado para pantalla horizontal y vertical: encabezado compacto fijo y desplazamiento único fluido sin textos cortados ni listas aplastadas.
+- Tienda de mods limpia y enfocada a contenido jugable: ocultados enlaces técnicos de código fuente y repositorios, eliminadas por completo etiquetas `PENDIENTE`, rutas internas (`pcsx2/textures/...`, `core_audio_stable`) y textos técnicos en descripciones.
+- Activación directa en un toque (`Usar`) en ediciones descargadas como GTA V Legacy y Anime Legend (Dragon Ball / Naruto / One Piece), con progreso de descarga en barra superior derecha sin tapar `SELECT`/`START`.
+
 ## 3.3.128
 
 - Eliminado el doble letterbox en los motores nativos C++ OpenGL ES y Vulkan (`inutix_gl_renderer` y `inutix_vk_renderer`): pantalla completa 100% real sin franjas negras internas en PS2 widescreen, Wii U, Xbox, Xbox 360, PSP, Wii, GameCube y retro; PS2 balanceado sube a buffer panorámico 854×480.

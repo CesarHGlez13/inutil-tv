@@ -376,9 +376,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
   static const List<ArcadePs2ModItem> defaultMods = [
     ArcadePs2ModItem(
       id: 'core_widescreen_base',
-      title: 'Widescreen 16:9 base (core)',
+      title: 'Pantalla panorámica 16:9',
       description:
-          'Activa parche panorámico 16:9 y relación de aspecto nativos en PCSX2 sin depender de archivos externos.',
+          'Ajusta la imagen y relación de aspecto a 16:9 panorámico al instante.',
       category: 'visual',
       modType: 'core',
       defaultEnabled: true,
@@ -392,9 +392,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'no_loading_screens',
-      title: 'Inicio rápido / Omitir duplicados',
+      title: 'Inicio rápido y menos pausas',
       description:
-          'Activa pcsx2_skip_duplicate_frames en vivo para reducir pausas de carga y frames repetidos (solo core).',
+          'Reduce pausas de carga y omite fotogramas duplicados para mayor fluidez.',
       category: 'performance',
       modType: 'core',
       defaultEnabled: true,
@@ -405,9 +405,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'core_audio_stable',
-      title: 'Audio estable base (100 ms)',
+      title: 'Audio estable sin cortes',
       description:
-          'Fija buffer PCSX2 en 100 ms (>= auto) para evitar cortes y audio lento bajo GS software (solo core).',
+          'Mantiene la música y voces sincronizadas sin tirones ni audio lento.',
       category: 'audio',
       modType: 'core',
       defaultEnabled: true,
@@ -418,9 +418,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'ee_perf_boost',
-      title: 'Perfil Fluidez EE (CPU ligera)',
+      title: 'Modo Fluidez (gama baja)',
       description:
-          'Underclock EE (-1), cycle skip 2 y descargas desactivadas para gama baja en GS software (solo core).',
+          'Reduce carga de CPU para mantener FPS estables en equipos modestos.',
       category: 'performance',
       modType: 'core',
       defaultEnabled: false,
@@ -435,9 +435,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'ps2_bilinear_sharpen',
-      title: 'Filtrado Bilineal + Mipmapping PS2',
+      title: 'Filtrado HD y Mipmapping',
       description:
-          'Aplica bilinear_forced, trilinear PS2, mipmapping y AF 2× al instante sin requerir archivos externos (solo core).',
+          'Suaviza texturas lejanas y aplica filtrado anisotrópico 2× al instante.',
       category: 'visual',
       modType: 'core',
       defaultEnabled: false,
@@ -453,9 +453,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'deinterlace_auto',
-      title: 'Desentrelazado progresivo Auto',
+      title: 'Imagen progresiva sin parpadeo',
       description:
-          'Activa pcsx2_deinterlace_mode=0 (Automático) para suavizar vibración de imagen entrelazada (solo core).',
+          'Elimina líneas entrelazadas y suaviza el movimiento en pantalla.',
       category: 'visual',
       modType: 'core',
       defaultEnabled: false,
@@ -466,9 +466,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'widescreen_16x9',
-      title: 'Widescreen 16:9 + HUD Fix (.pnach)',
+      title: 'Widescreen 16:9 + HUD corregido',
       description:
-          'Parche oficial PCSX2 SLUS-20946_2C6BE434.pnach para HUD/radar 16:9; sus coreOptions solo se suman si el archivo está aplicado.',
+          'Corrige proporciones del radar, mira y menús en pantalla panorámica 16:9.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: true,
@@ -486,7 +486,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'spanish_audio_text',
-      title: 'Idioma / Subtítulos Español',
+      title: 'Idioma y subtítulos en Español',
       description:
           'Activa automáticamente el idioma español del sistema para menús y subtítulos.',
       category: 'locale',
@@ -498,9 +498,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'hd_textures',
-      title: 'Texturas HD (SA HD Remaster ~6 GB)',
+      title: 'Texturas HD (Remaster completo)',
       description:
-          'Reemplazos HD generales en pcsx2/textures/$gameSerial/replacements/. coreOptions de carga solo se activan si el pack está instalado.',
+          'Mejora edificios, carreteras, vegetación y escenarios en alta definición.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -522,9 +522,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'sharp_post_fx',
-      title: 'Post-FX nítido (Sin blur/ghosting)',
+      title: 'Post-FX nítido (Sin desenfoque)',
       description:
-          'Elimina motion blur y ghosting de radiosity PS2 mediante .pnach de CookiePLMonster (requiere archivo local).',
+          'Quita el desenfoque de movimiento y ghosting clásico para una imagen más nítida.',
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
@@ -538,9 +538,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'high_fps_patch',
-      title: 'Parche 60 FPS (SLUS-20946)',
+      title: 'Parche 60 FPS (Alta fluidez)',
       description:
-          'Parche 60 FPS de Gabominated (requiere EE overclock en PCSX2 real); coreOptions solo se activan si el .pnach existe.',
+          'Desbloquea el límite interno de cuadros por segundo (recomendado en gama alta).',
       category: 'performance',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -561,9 +561,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'draw_distance',
-      title: 'Distancia de dibujo / LOD ampliada',
+      title: 'Distancia de dibujo ampliada',
       description:
-          'Amplía LOD/draw distance (2.0×) cuando existe patches/gta_sa_lod.pnach o user.ini local; en gama baja se recorta a 1.0×.',
+          'Aumenta el alcance visual de edificios, autos y horizonte en San Andreas.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -577,9 +577,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'weather_overhaul',
-      title: 'Atmósfera y clima SkyGFX (hybrid)',
+      title: 'Atmósfera e iluminación mejorada',
       description:
-          'Ajusta blending básico y deinterlace Auto solo si existe data/timecyc.dat / timecycp.dat local.',
+          'Mejora reflejos, mezcla de colores y luz solar en toda la ciudad.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -596,9 +596,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'sky_gfx_weather',
-      title: 'Cielo y clima realista (timecyc / color)',
+      title: 'Cielo y clima realista',
       description:
-          'Requiere data/timecyc.dat (ISO/recomp) o bloque Remove Color Filter de SLUS-20946_2C6BE434.pnach (ref AAP/skygfx).',
+          'Tonos de atardecer, lluvia y cielo más naturales sin filtro naranja excesivo.',
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
@@ -614,9 +614,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'reshade_color',
-      title: 'Color Vibrante PS2 / Sin neblina',
+      title: 'Color vibrante y menos neblina',
       description:
-          'Solo activa blending/trilinear/mipmapping si presets/reshade_sa.ini o parche sin neblina están presentes.',
+          'Aumenta contraste, nitidez y claridad del horizonte en días soleados.',
       category: 'visual',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -639,9 +639,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'hd_ped_models',
-      title: 'Personajes y peds HD (reemplazos)',
+      title: 'Personajes y peatones HD',
       description:
-          'Texturas HD para CJ, personajes principales y peatones en pcsx2/textures/$gameSerial/replacements/peds/ (extraídas del pack HD ~6.0 GiB).',
+          'Texturas de mayor detalle para CJ, personajes de historia y peatones.',
       category: 'models',
       modType: 'file',
       defaultEnabled: false,
@@ -658,9 +658,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'hd_weapons',
-      title: 'Armas HD (reemplazos)',
+      title: 'Armas HD remasterizadas',
       description:
-          'Texturas/modelos HD de arsenal en pcsx2/textures/$gameSerial/replacements/weapons/ (o weapon.dat en ISO/recomp).',
+          'Texturas en alta definición para pistolas, rifles y todo el arsenal.',
       category: 'models',
       modType: 'file',
       defaultEnabled: false,
@@ -677,9 +677,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'hd_vehicles',
-      title: 'Vehículos HD (reemplazos)',
+      title: 'Vehículos HD remasterizados',
       description:
-          'Texturas HD para autos, motos y aeronaves en pcsx2/textures/$gameSerial/replacements/vehicles/ (extraídas del pack HD ~6.0 GiB).',
+          'Mejora carrocerías, interiores y detalles de autos, motos y aeronaves.',
       category: 'models',
       modType: 'file',
       defaultEnabled: false,
@@ -696,9 +696,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'realistic_handling',
-      title: 'Handling realista (handling.cfg)',
+      title: 'Conducción y físicas realistas',
       description:
-          'Requiere data/handling.cfg ajustado (ISO parcheada o recomp). Ver editor gtahandler y ejemplo gist.',
+          'Mejora agarre, suspensión y respuesta al derrapar en autos y motos.',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
@@ -712,9 +712,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'ped_density',
-      title: 'Densidad peatonal y tráfico',
+      title: 'Mayor densidad de tráfico y calles',
       description:
-          'Requiere data/popcycle.dat para aumentar peatones y vehículos (1.5× / 1.35×; ISO/recomp).',
+          'Aumenta la vida urbana con más peatones y circulación en la ciudad.',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
@@ -727,9 +727,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'traffic_chaos',
-      title: 'Variedad vehicular / Cargrp',
+      title: 'Mayor variedad de vehículos',
       description:
-          'Requiere data/cargrp.dat y data/vehicles.ide para ampliar variedad de vehículos (ISO/recomp).',
+          'Amplía los modelos de autos y motos que aparecen circulando en el mapa.',
       category: 'gameplay',
       modType: 'file',
       defaultEnabled: false,
@@ -742,9 +742,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'cutscene_skip',
-      title: 'Saltar cinemáticas rápido',
+      title: 'Cinemáticas rápidas',
       description:
-          'Habilita VU1 instantáneo solo si patches/gta_sa_skip_cutscene.pnach está instalado localmente.',
+          'Acelera transiciones y cinemáticas para entrar directo a la acción.',
       category: 'gameplay',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -754,9 +754,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'cleo_asi_loader',
-      title: 'Scripts CLEO / Loader externo',
+      title: 'Soporte de scripts extendidos',
       description:
-          'Prepara cleo/ y scripts/cleo.ini para cargadores externos compatibles (referencia CLEO4).',
+          'Prepara compatibilidad para scripts y expansiones personalizadas.',
       category: 'scripts',
       modType: 'file',
       defaultEnabled: false,
@@ -768,9 +768,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'silentpatch_fixes',
-      title: 'Correcciones SilentPatch Lite (.pnach)',
+      title: 'Correcciones SilentPatch Lite',
       description:
-          'Incluye bloque [Silentpatch Lite Fixes] dentro de SLUS-20946_2C6BE434.pnach (ref CookiePLMonster/SilentPatch).',
+          'Corrige errores clásicos de iluminación, reflejos, clima y gameplay.',
       category: 'fixes',
       modType: 'file',
       defaultEnabled: false,
@@ -784,9 +784,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'camera_free_fov',
-      title: 'FOV / Cámara libre en vehículos',
+      title: 'Cámara amplia y FOV mejorado',
       description:
-          'Requiere patches/gta_sa_fov.pnach para ajustar campo de visión (ref WidescreenFixesPack).',
+          'Mejora el ángulo de cámara al conducir y caminar en pantalla panorámica.',
       category: 'controls',
       modType: 'file',
       defaultEnabled: false,
@@ -799,9 +799,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'low_latency_audio',
-      title: 'Audio radio personalizado / 100 ms',
+      title: 'Audio radio mejorado',
       description:
-          'Mantiene buffer 100 ms si audio/streams/ está instalado localmente (para solo core usa core_audio_stable).',
+          'Realce de bajos en la radio y reproducción estable sin cortes.',
       category: 'audio',
       modType: 'hybrid',
       defaultEnabled: false,
@@ -811,9 +811,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'opl_widescreen_cht',
-      title: 'Cheat panorámico OPL (SLUS_209.46)',
+      title: 'Parche panorámico clásico',
       description:
-          'Usa cheats .cht verificados de PS2-Widescreen/OPL-Widescreen-Cheats colocados en cht/.',
+          'Ajuste panorámico 16:9 complementario para partidas sin distorsión.',
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
@@ -827,9 +827,9 @@ class ArcadePs2ModsService extends ChangeNotifier {
     ),
     ArcadePs2ModItem(
       id: 'hd_ui_radar',
-      title: 'Radar y HUD HD (Reemplazos UI)',
+      title: 'Radar y HUD en Alta Definición',
       description:
-          'Reemplaza texturas de minimapa, iconos y menús en pcsx2/textures/$gameSerial/replacements/ui/.',
+          'Renueva el minimapa, iconos de armas, fuentes y menús en alta resolución.',
       category: 'visual',
       modType: 'file',
       defaultEnabled: false,
