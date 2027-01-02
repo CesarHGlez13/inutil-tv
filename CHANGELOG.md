@@ -1,3 +1,7 @@
+## 3.3.123
+
+- Eliminada la sección Homebrew Legal (servicio, pantalla, entradas en Arcade y Modo Consola y su test): solo se usa el catálogo real Archive.org multi-colección.
+
 ## 3.3.122
 
 - Catálogo real multi-colección Archive.org: PS2 pasa de 1 parte (~90 CHD) a 16 partes públicas verificadas (697 CHD) y Wii U de 8 clásicos a 3 colecciones eShop (2.919 WUA), cargadas en paralelo con caché v4 y fallback a clásicos. Xbox/360 quedan en clásicos (0 colecciones públicas sin login).

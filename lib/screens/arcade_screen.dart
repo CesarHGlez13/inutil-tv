@@ -6,7 +6,6 @@ import '../services/arcade_catalog_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_device_kind_service.dart';
-import '../services/arcade_homebrew_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/artwork_cache_service.dart';
@@ -24,7 +23,6 @@ import '../widgets/subscription_sheet.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_console_mode_screen.dart';
 import 'arcade_emulator_screen.dart';
-import 'arcade_homebrew_screen.dart';
 import 'arcade_multiplayer_controller_screen.dart';
 import 'arcade_qr_scanner_screen.dart';
 
@@ -1099,99 +1097,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     ),
                   ),
                 ),
-
-              // ── Entrada independiente: Homebrew Legal ───────────────────
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    appPagePaddingHorizontal,
-                    0,
-                    appPagePaddingHorizontal,
-                    10,
-                  ),
-                  child: TvFocusable(
-                    key: const ValueKey('arcade-homebrew-legal-btn'),
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      unawaited(
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const ArcadeHomebrewScreen(),
-                          ),
-                        ),
-                      );
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cardSurface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.4),
-                          width: 0.85,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF10B981)
-                                  .withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: const Icon(
-                              Icons.code_rounded,
-                              size: 17,
-                              color: Color(0xFF10B981),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  'Homebrew Legal',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: heading,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                Text(
-                                  '100% legal · sin login · ${ArcadeHomebrewService.instance.totalCount} paquetes',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: subtitle,
-                                    fontSize: 10.8,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            color: Color(0xFF10B981),
-                            size: 20,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
 
               // ── FILA 1: Plataformas limpias (SIN mezclar filtros globales) ──
               SliverToBoxAdapter(
