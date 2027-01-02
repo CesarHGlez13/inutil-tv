@@ -679,21 +679,10 @@ void VkRenderer::presentFrame(unsigned width, unsigned height) {
                 0, 0, nullptr, 0, nullptr, 1, &srcToTransfer);
         }
 
-        // Aspect-preserving destination rect
+        // Llenar swapchain completo (sin doble letterbox; Flutter controla Completa / 16:9 / Original)
         const int32_t sw = static_cast<int32_t>(swapchainExtent_.width);
         const int32_t sh = static_cast<int32_t>(swapchainExtent_.height);
-        const float srcAspect = static_cast<float>(width) / static_cast<float>(height);
-        const float dstAspect = static_cast<float>(sw) / static_cast<float>(sh);
-        int32_t dx0 = 0, dy0 = 0, dx1 = sw, dy1 = sh;
-        if (dstAspect > srcAspect) {
-            int32_t targetW = static_cast<int32_t>(static_cast<float>(sh) * srcAspect);
-            dx0 = (sw - targetW) / 2;
-            dx1 = dx0 + targetW;
-        } else if (srcAspect > dstAspect) {
-            int32_t targetH = static_cast<int32_t>(static_cast<float>(sw) / srcAspect);
-            dy0 = (sh - targetH) / 2;
-            dy1 = dy0 + targetH;
-        }
+        const int32_t dx0 = 0, dy0 = 0, dx1 = sw, dy1 = sh;
 
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

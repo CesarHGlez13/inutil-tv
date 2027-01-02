@@ -340,30 +340,14 @@ void GlRenderer::drawTexture(GLuint tex,
     const unsigned dispW = rot ? texH : texW;
     const unsigned dispH = rot ? texW : texH;
 
-    // ── ASPECT-RATIO FIT (letterbox/pillarbox): nunca estirar ──────────────────────────────
-    // Tras rotar 90°, el aspect_ratio reportado (vertical, <1) se invierte:
-    // sin esto el viewport quedaba en columna vertical aunque el quad rotara.
-    float ar = aspectRatio > 0.1f ? (rot ? 1.0f / aspectRatio : aspectRatio)
-                                  : static_cast<float>(dispW) / static_cast<float>(dispH);
-    float surfAr = static_cast<float>(surfaceW_) / static_cast<float>(surfaceH_);
-    float vpW = static_cast<float>(surfaceW_);
-    float vpH = static_cast<float>(surfaceH_);
-    if (ar > surfAr) {
-        vpH = vpW / ar;
-    } else if (ar < surfAr) {
-        vpW = vpH * ar;
-    }
-    unsigned vpWi = static_cast<unsigned>(vpW);
-    unsigned vpHi = static_cast<unsigned>(vpH);
-    if (vpWi < 16) vpWi = 16;
-    if (vpHi < 16) vpHi = 16;
-    if (vpWi > surfaceW_) vpWi = surfaceW_;
-    if (vpHi > surfaceH_) vpHi = surfaceH_;
-    const unsigned vpX = (surfaceW_ - vpWi) / 2;
-    const unsigned vpY = (surfaceH_ - vpHi) / 2;
-
-    glViewport(static_cast<GLsizei>(vpX), static_cast<GLsizei>(vpY),
-               static_cast<GLsizei>(vpWi), static_cast<GLsizei>(vpHi));
+    // ── ASPECT-RATIO FIT (letterbox/pillarbox): delega proporción exacta a Flutter ─────────
+    // Tras rotar 90°, el aspect_ratio reportado (vertical, <1) se invierte.
+    // Llenamos el SurfaceTexture completo (0,0,surfaceW_,surfaceH_) sin doble letterbox
+    // para que Flutter controle limpiamente Completa (edge-to-edge), 16:9 u Original.
+    (void)dispW;
+    (void)dispH;
+    (void)aspectRatio;
+    glViewport(0, 0, static_cast<GLsizei>(surfaceW_), static_cast<GLsizei>(surfaceH_));
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 

@@ -488,7 +488,7 @@ class ArcadePs2ModsService extends ChangeNotifier {
       id: 'spanish_audio_text',
       title: 'Idioma / Subtítulos Español',
       description:
-          'El motor pide español (RETRO_LANGUAGE_SPANISH); text/spanish.gxt personalizado queda pendiente si se aporta.',
+          'Activa automáticamente el idioma español del sistema para menús y subtítulos.',
       category: 'locale',
       modType: 'hybrid',
       defaultEnabled: true,

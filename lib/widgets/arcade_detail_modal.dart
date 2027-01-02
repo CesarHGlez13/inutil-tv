@@ -292,7 +292,13 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                 ),
                               _MetaPill(
                                 label: game.isMultiplayer
-                                    ? (game.multiplayerNote.isNotEmpty
+                                    ? (game.multiplayerNote.isNotEmpty &&
+                                            !game.multiplayerNote
+                                                .toLowerCase()
+                                                .contains('core ') &&
+                                            !game.multiplayerNote
+                                                .toLowerCase()
+                                                .contains('solo teléfono')
                                         ? '${game.playersBadge} · ${game.multiplayerNote}'
                                         : game.playersLabel)
                                     : '1 jugador',
@@ -334,12 +340,13 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                   fg: const Color(0xFFFCD34D),
                                   border: const Color(0x66F59E0B),
                                 ),
-                                _MetaPill(
-                                  label: '${console.minRamGb} GB RAM rec.',
-                                  bg: elevated,
-                                  fg: subtitle,
-                                  border: border,
-                                ),
+                                if (!console.statusBadge.contains('GB'))
+                                  _MetaPill(
+                                    label: '${console.minRamGb} GB RAM rec.',
+                                    bg: elevated,
+                                    fg: subtitle,
+                                    border: border,
+                                  ),
                                 if (_coreInstalled == false)
                                   const _MetaPill(
                                     label: 'Core no instalado',
@@ -372,7 +379,11 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Descargando ROM… ${(dl.progress * 100).round()}%',
+                              dl.totalBytes > 0
+                                  ? 'Descargando ROM… ${(dl.progress * 100).round()}% · '
+                                      '${(dl.receivedBytes / (1024 * 1024)).toStringAsFixed(0)} / '
+                                      '${(dl.totalBytes / (1024 * 1024)).toStringAsFixed(0)} MB'
+                                  : 'Descargando ROM… ${(dl.progress * 100).round()}%',
                               style: TextStyle(
                                 color: subtitle,
                                 fontSize: 12,

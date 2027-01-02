@@ -1,3 +1,10 @@
+## 3.3.128
+
+- Eliminado el doble letterbox en los motores nativos C++ OpenGL ES y Vulkan (`inutix_gl_renderer` y `inutix_vk_renderer`): pantalla completa 100% real sin franjas negras internas en PS2 widescreen, Wii U, Xbox, Xbox 360, PSP, Wii, GameCube y retro; PS2 balanceado sube a buffer panorámico 854×480.
+- Corregido el bug que forzaba D-Pad en lugar de stick analógico al abrir Wii U, PSP, Wii, GameCube, Xbox, Xbox 360, 3DS y Dreamcast (preferencia ahora independiente por consola).
+- Catálogos y carátulas pulidos: portadas HD verificadas en Xbox 360 (GTA IV, Halo 3: ODST, Gears of War 2, Dead Rising 2) y Nintendo Switch (Cuphead, Dark Souls, Switch Sports, WarioWare, Grandia, Castlevania, Zelda BOTW, Mario Kart 8 Deluxe, etc.), títulos descargables al frente de Switch, `.iso` directos en Halo 2, Burnout 3 y Bayonetta, y filtro de demos/apps promocionales en Wii U.
+- UI limpia en Detalles, Mods GTA SA y Modo Consola: eliminados textos técnicos internos (`Solo teléfono · Core ...`), chips duplicados de RAM, etiquetas `PENDIENTE ARCHIVO`, progreso de descarga en MB reales, píldora de fabricante legible con fondo oscuro y carátulas en Destacados sin recorte lateral.
+
 ## 3.3.127
 
 - Pantalla completa real en juegos y emuladores (borde a borde con soporte de notch `shortEdges`), con selector rápido `Aspecto: Completa / 16:9 / Original` en el menú del emulador y restauración limpia de orientación al salir.

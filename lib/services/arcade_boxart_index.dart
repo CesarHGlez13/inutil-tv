@@ -258,6 +258,10 @@ class ArcadeBoxartIndex extends ChangeNotifier {
   /// Igual que [resolveBoxartUrl], pero cuando el índice local ya cargó y el
   /// juego no existe en Libretro devuelve `''` para evitar peticiones 404 inútiles.
   String resolveVerifiedBoxartUrl(ArcadeGame game) {
+    if (game.boxartUrl.isNotEmpty &&
+        !game.boxartUrl.contains('libretro-thumbnails')) {
+      return game.boxartUrl;
+    }
     if (!_loaded) return '';
     final exact = resolveExactName(
       game.consoleId,

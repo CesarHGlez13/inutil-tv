@@ -1185,19 +1185,19 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                                 vertical: 3,
                                               ),
                                               decoration: BoxDecoration(
-                                                color: cAccent.withValues(
-                                                    alpha: 0.24),
+                                                color: const Color(0xC8080B14),
                                                 borderRadius:
                                                     BorderRadius.circular(7),
                                                 border: Border.all(
                                                   color: cAccent.withValues(
-                                                      alpha: 0.65),
+                                                      alpha: 0.72),
                                                 ),
                                               ),
                                               child: Text(
                                                 '${_manufacturerFor(c.id)} · ${c.yearRange}',
                                                 style: TextStyle(
-                                                  color: cAccent,
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.94),
                                                   fontSize: 9.5,
                                                   fontWeight: FontWeight.w900,
                                                   letterSpacing: 1.1,
@@ -1373,6 +1373,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                     Expanded(
                                       child: Container(
                                         decoration: BoxDecoration(
+                                          color: const Color(0xFF0A0D14),
                                           borderRadius:
                                               BorderRadius.circular(11),
                                           border: Border.all(
@@ -1381,10 +1382,16 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                           ),
                                         ),
                                         clipBehavior: Clip.antiAlias,
-                                        child: ArcadeBoxartCanvas(
-                                          game: g,
-                                          consoleColor: accent,
-                                          consoleShort: wheelConsole.shortName,
+                                        child: Center(
+                                          child: AspectRatio(
+                                            aspectRatio: 0.72,
+                                            child: ArcadeBoxartCanvas(
+                                              game: g,
+                                              consoleColor: accent,
+                                              consoleShort:
+                                                  wheelConsole.shortName,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1855,10 +1862,10 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                 vertical: 2.5,
                               ),
                               decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.22),
+                                color: const Color(0xC8080B14),
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
-                                  color: accent.withValues(alpha: 0.62),
+                                  color: accent.withValues(alpha: 0.72),
                                 ),
                               ),
                               child: Text(

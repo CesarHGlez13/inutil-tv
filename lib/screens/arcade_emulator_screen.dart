@@ -158,22 +158,27 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   // PS1/N64/PSP/PS2/Wii/GC/DC/Saturn/3DS/Xbox/Wii U: 12 cubre RTT ~120 ms sin snapshot periódico.
   int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
+  bool get _defaultAnalogForConsole =>
+      widget.game.consoleId == 'n64' ||
+      widget.game.consoleId == 'psp' ||
+      widget.game.consoleId == 'ps2' ||
+      widget.game.consoleId == 'wii' ||
+      widget.game.consoleId == 'gc' ||
+      widget.game.consoleId == 'dc' ||
+      widget.game.consoleId == '3ds' ||
+      widget.game.consoleId == 'xbox' ||
+      widget.game.consoleId == 'xbox360' ||
+      widget.game.consoleId == 'wiiu';
+
+  String get _consoleAnalogKey => '${_kAnalogKey}_${widget.game.consoleId}';
+
   @override
   void initState() {
     super.initState();
     ArcadeDailyUsageService.instance.notePlay();
     WidgetsBinding.instance.addObserver(this);
     _showTouchControls = !TvModeService.instance.isTv;
-    _useAnalogStick = widget.game.consoleId == 'n64' ||
-        widget.game.consoleId == 'psp' ||
-        widget.game.consoleId == 'ps2' ||
-        widget.game.consoleId == 'wii' ||
-        widget.game.consoleId == 'gc' ||
-        widget.game.consoleId == 'dc' ||
-        widget.game.consoleId == '3ds' ||
-        widget.game.consoleId == 'xbox' ||
-        widget.game.consoleId == 'xbox360' ||
-        widget.game.consoleId == 'wiiu';
+    _useAnalogStick = _defaultAnalogForConsole;
     _mpHost.addListener(_onMultiplayerChanged);
     _mpHost.setProCallbacks(
       onRtcSignal: _handleHostRtcSignal,
@@ -539,9 +544,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         _controlOpacity = loaded.opacity;
         _hapticsEnabled = loaded.hapticsEnabled;
         _perfMode = ArcadePerfMode.fromId(sp.getString(_kPerfModeKey));
-        if (widget.game.consoleId != 'n64' && widget.game.consoleId != 'ps2') {
-          _useAnalogStick = sp.getBool(_kAnalogKey) ?? false;
-        }
+        _useAnalogStick =
+            sp.getBool(_consoleAnalogKey) ?? _defaultAnalogForConsole;
       });
       _syncNativeGamepadConfig();
     } catch (_) {}
@@ -566,9 +570,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       await sp.setDouble(_kOpacityKey, _ctrlCfg.opacity);
       await sp.setBool(_kHapticsKey, _ctrlCfg.hapticsEnabled);
       await sp.setString(_kPerfModeKey, _perfMode.id);
-      if (widget.game.consoleId != 'n64' && widget.game.consoleId != 'ps2') {
-        await sp.setBool(_kAnalogKey, _useAnalogStick);
-      }
+      await sp.setBool(_consoleAnalogKey, _useAnalogStick);
       _syncNativeGamepadConfig();
     } catch (_) {}
   }
@@ -1615,14 +1617,14 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           const Color(0xFF93C5FD),
         ),
       ArcadePs2ModStatus.coreActiveFilePending => (
-          'CORE · ARCHIVO PENDIENTE',
-          const Color(0xFFF59E0B).withValues(alpha: 0.2),
-          const Color(0xFFFCD34D),
+          'ACTIVO (MOTOR)',
+          const Color(0xFF10B981).withValues(alpha: 0.2),
+          const Color(0xFF6EE7B7),
         ),
       ArcadePs2ModStatus.pendingFile => (
-          'PENDIENTE ARCHIVO',
-          const Color(0xFFF59E0B).withValues(alpha: 0.2),
-          const Color(0xFFFCD34D),
+          'DISPONIBLE',
+          const Color(0xFF3B82F6).withValues(alpha: 0.2),
+          const Color(0xFF93C5FD),
         ),
       ArcadePs2ModStatus.disabled => mod.isCoreOnly
           ? (
@@ -5128,13 +5130,13 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                           ),
                           decoration: BoxDecoration(
                             color: _activeMemoryCheatsCount > 0
-                                ? const Color(0xFF10B981).withValues(alpha: 0.28)
-                                : const Color(0xFFF59E0B).withValues(alpha: 0.22),
+                                ? const Color(0xCC064E3B)
+                                : const Color(0xB80B0D14),
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(
                               color: _activeMemoryCheatsCount > 0
-                                  ? const Color(0xFF6EE7B7).withValues(alpha: 0.7)
-                                  : const Color(0xFFFCD34D).withValues(alpha: 0.6),
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFFF59E0B),
                             ),
                           ),
                           child: Row(

@@ -197,8 +197,8 @@ class InutixRetroPlugin(
             "ps2" -> when (perfMode) {
                 "ultra_low" -> minOf(480, screenW) to minOf(360, screenH)
                 "performance" -> minOf(640, screenW) to minOf(480, screenH)
-                "quality" -> minOf(1280, screenW) to minOf(960, screenH)
-                else -> minOf(640, screenW) to minOf(480, screenH)
+                "quality" -> minOf(1280, screenW) to minOf(720, screenH)
+                else -> minOf(854, screenW) to minOf(480, screenH)
             }
             "wii", "gc" -> when (perfMode) {
                 "ultra_low", "performance" -> minOf(640, screenW) to minOf(528, screenH)

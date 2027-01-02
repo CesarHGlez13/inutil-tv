@@ -840,10 +840,10 @@ void main() {
       expect(nativeDart, contains("'setAnalog'"));
       expect(nativeDart, contains('setControllerPortDevice('));
 
-      // Pantalla emulador no pisa _useAnalogStick en PS2 y configura RETRO_DEVICE_ANALOG (5).
+      // Pantalla emulador guarda _useAnalogStick por consola y configura RETRO_DEVICE_ANALOG (5).
       expect(
         screenDart,
-        contains("widget.game.consoleId != 'n64' && widget.game.consoleId != 'ps2'"),
+        contains('_consoleAnalogKey'),
       );
       expect(screenDart, contains('setControllerPortDevice(0, 5)'));
 
@@ -952,7 +952,7 @@ void main() {
       expect(glHdr, contains('unsigned surfaceHeight() const'));
       expect(engineCpp, contains('maxW = std::min(maxW, surfW);'));
       expect(engineCpp, contains('maxH = std::min(maxH, surfH);'));
-      expect(pluginKt, contains('minOf(1280, screenW) to minOf(960, screenH)'));
+      expect(pluginKt, contains('minOf(1280, screenW) to minOf(720, screenH)'));
     });
 
     testWidgets('Cámara táctil R arrastra sobre área libre, respeta deadzone/minimapa y se desactiva con mando físico', (tester) async {
