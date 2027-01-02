@@ -1,3 +1,9 @@
+## 3.3.130
+
+- Rediseño visual completo del **Modo Consola** en vertical y horizontal: corregido el fondo hero en vertical para cubrir el banner de borde a borde (`SizedBox.expand`), y sustituidas las miniaturas aplastadas en la Rueda de Sistemas horizontal por tarjetas compactas legibles estilo portátil.
+- Proporción real de carátulas por sistema en Destacados, Coverflow y Hero (sin recortar logos en cajas cuadradas de GBA, PS1, GB, GBC, NDS y Dreamcast, y sin barras negras arriba/abajo), con títulos de hasta 2 líneas y margen holgado para el brillo activo.
+- Contraste AA/AAA automático en textos, etiquetas y botones de acento sobre fondo OLED oscuro, fabricantes corregidos para Xbox / Xbox 360 (`MICROSOFT`) y Wii U / Switch (`NINTENDO`), barra inferior con desvanecimiento suave y glifo vectorial limpio, y panel de Mods GTA SA limpio dentro del Modo Consola.
+
 ## 3.3.129
 
 - Panel **Mods GTA San Andreas (PS2)** rediseñado para pantalla horizontal y vertical: encabezado compacto fijo y desplazamiento único fluido sin textos cortados ni listas aplastadas.

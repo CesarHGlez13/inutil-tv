@@ -531,6 +531,34 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
   Color _onColor(Color bg) =>
       bg.computeLuminance() > 0.52 ? const Color(0xFF0A0D12) : Colors.white;
 
+  /// Garantiza contraste AA/AAA para textos e iconos de acento sobre fondo OLED oscuro.
+  static Color _readableAccent(Color c) {
+    final hsl = HSLColor.fromColor(c);
+    if (hsl.lightness >= 0.70) return c;
+    return hsl
+        .withLightness(0.75)
+        .withSaturation((hsl.saturation * 0.92).clamp(0.42, 1.0))
+        .toColor();
+  }
+
+  /// Proporción natural de carátula por consola (cajas cuadradas ~1:1 vs verticales 2:3).
+  static double _boxAspectForConsole(String id) {
+    switch (id) {
+      case 'gba':
+      case 'gb':
+      case 'gbc':
+      case 'ps1':
+      case 'dc':
+      case 'nds':
+        return 0.96;
+      case 'snes':
+      case 'n64':
+        return 0.74;
+      default:
+        return 0.71;
+    }
+  }
+
   static String _manufacturerFor(String id) {
     switch (id) {
       case 'ps2':
@@ -538,6 +566,8 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       case 'psp':
         return 'SONY';
       case 'wii':
+      case 'wiiu':
+      case 'switch':
       case 'gc':
       case '3ds':
       case 'nds':
@@ -548,6 +578,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       case 'gbc':
       case 'gb':
         return 'NINTENDO';
+      case 'xbox':
+      case 'xbox360':
+        return 'MICROSOFT';
       case 'dc':
       case 'saturn':
       case 'md':
@@ -634,21 +667,30 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
               Positioned.fill(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 420),
-                  child: Opacity(
+                  layoutBuilder: (currentChild, previousChildren) => Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ...previousChildren,
+                      if (currentChild != null) currentChild,
+                    ],
+                  ),
+                  child: SizedBox.expand(
                     key: ValueKey(
                       'console-bg-${heroConsole.id}-${_showSystemWheel ? 'wheel' : activeGame?.id ?? 'none'}',
                     ),
-                    opacity: _showSystemWheel ? 0.34 : 0.28,
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(
-                        sigmaX: _showSystemWheel ? 14 : 20,
-                        sigmaY: _showSystemWheel ? 14 : 20,
-                      ),
-                      child: FastArtwork(
-                        url: bgArtUrl,
-                        tier: ArtworkTier.backdrop,
-                        fit: BoxFit.cover,
-                        errorWidget: const SizedBox.shrink(),
+                    child: Opacity(
+                      opacity: _showSystemWheel ? 0.34 : 0.28,
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: _showSystemWheel ? 14 : 20,
+                          sigmaY: _showSystemWheel ? 14 : 20,
+                        ),
+                        child: FastArtwork(
+                          url: bgArtUrl,
+                          tier: ArtworkTier.backdrop,
+                          fit: BoxFit.cover,
+                          errorWidget: const SizedBox.shrink(),
+                        ),
                       ),
                     ),
                   ),
@@ -886,14 +928,18 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             ? Icons.grid_view_rounded
                             : Icons.view_carousel_rounded,
                         size: 14,
-                        color: _showSystemWheel ? accent : Colors.white,
+                        color: _showSystemWheel
+                            ? _readableAccent(accent)
+                            : Colors.white,
                       ),
                       if (!isNarrow) ...[
                         const SizedBox(width: 5),
                         Text(
                           _showSystemWheel ? 'Biblioteca' : 'Sistemas',
                           style: TextStyle(
-                            color: _showSystemWheel ? accent : Colors.white,
+                            color: _showSystemWheel
+                                ? _readableAccent(accent)
+                                : Colors.white,
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
                           ),
@@ -916,7 +962,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                           width: 7,
                           height: 7,
                           decoration: BoxDecoration(
-                            color: accent,
+                            color: _readableAccent(accent),
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
@@ -937,7 +983,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: accent.withValues(alpha: 0.96),
+                              color: _readableAccent(accent),
                               fontSize: 10,
                               fontWeight: FontWeight.w900,
                               letterSpacing: 1.3,
@@ -1033,9 +1079,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       children: [
         // ── Carrusel panorámico de consolas ───────────────────────────────
         Expanded(
-          flex: isPortrait ? 56 : 62,
+          flex: isPortrait ? 56 : (isCompactH ? 55 : 60),
           child: Padding(
-            padding: EdgeInsets.only(top: isCompactH ? 6 : 12),
+            padding: EdgeInsets.only(top: isCompactH ? 4 : 12),
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -1294,13 +1340,13 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
 
         // ── Tira de destacados + botón EXPLORAR SISTEMA ───────────────────
         Expanded(
-          flex: isPortrait ? 44 : 38,
+          flex: isPortrait ? 44 : (isCompactH ? 45 : 40),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               isPortrait ? 12 : 20,
-              4,
+              isCompactH ? 2 : 4,
               isPortrait ? 12 : 20,
-              isCompactH ? 6 : 10,
+              isCompactH ? 4 : 10,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1312,9 +1358,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                         'Destacados en ${wheelConsole.shortName}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: Colors.white,
-                          fontSize: 13.5,
+                          fontSize: isCompactH ? 12.5 : 13.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -1326,17 +1372,21 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                       style: FilledButton.styleFrom(
                         backgroundColor: accent,
                         foregroundColor: _onColor(accent),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isCompactH ? 11 : 14,
+                          vertical: isCompactH ? 4 : 8,
                         ),
-                        minimumSize: const Size(0, 34),
+                        minimumSize: Size(0, isCompactH ? 28 : 34),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      icon: const Icon(Icons.sports_esports_rounded, size: 16),
+                      icon: Icon(
+                        Icons.sports_esports_rounded,
+                        size: isCompactH ? 14 : 16,
+                      ),
                       label: Text(
                         'EXPLORAR (${wheelGames.length})',
-                        style: const TextStyle(
-                          fontSize: 11.5,
+                        style: TextStyle(
+                          fontSize: isCompactH ? 10.5 : 11.5,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 0.5,
                         ),
@@ -1344,7 +1394,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: isCompactH ? 5 : 8),
                 Expanded(
                   child: wheelGames.isEmpty
                       ? Center(
@@ -1356,35 +1406,143 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             ),
                           ),
                         )
-                      : ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: wheelGames.take(12).length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(width: 10),
-                          itemBuilder: (_, i) {
-                            final g = wheelGames[i];
-                            return GestureDetector(
-                              onTap: () => _openGame(g),
-                              child: SizedBox(
-                                width: isPortrait ? 136 : (isCompactH ? 96 : 118),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF0A0D14),
-                                          borderRadius:
-                                              BorderRadius.circular(11),
-                                          border: Border.all(
-                                            color: accent.withValues(
-                                                alpha: 0.35),
-                                          ),
+                      : LayoutBuilder(
+                          builder: (context, stripBox) {
+                            final availH = stripBox.maxHeight;
+                            final boxAspect =
+                                _boxAspectForConsole(wheelConsole.id);
+                            // En horizontal compacto (teléfonos rotados), usar tarjetas
+                            // horizontales estilo Steam Deck / Daijisho para evitar
+                            // miniaturas aplastadas de 15px.
+                            final useCompactHorizontalCards = availH < 118;
+                            return ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: wheelGames.take(12).length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(width: 10),
+                              itemBuilder: (_, i) {
+                                final g = wheelGames[i];
+                                if (useCompactHorizontalCards) {
+                                  final thumbH = (availH - 12).clamp(40.0, 92.0);
+                                  final thumbW = (thumbH * boxAspect)
+                                      .clamp(34.0, 88.0);
+                                  final downloaded = _catalog.isDownloaded(g);
+                                  return GestureDetector(
+                                    onTap: () => _openGame(g),
+                                    child: Container(
+                                      width: 210,
+                                      padding: const EdgeInsets.all(5),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xCC0C101A),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: accent.withValues(alpha: 0.34),
                                         ),
-                                        clipBehavior: Clip.antiAlias,
-                                        child: Center(
-                                          child: AspectRatio(
-                                            aspectRatio: 0.72,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: thumbW,
+                                            height: thumbH,
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF0A0D14),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            clipBehavior: Clip.antiAlias,
+                                            child: ArcadeBoxartCanvas(
+                                              game: g,
+                                              consoleColor: accent,
+                                              consoleShort:
+                                                  wheelConsole.shortName,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Column(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.center,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  g.title,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 11,
+                                                    height: 1.15,
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 3),
+                                                Row(
+                                                  children: [
+                                                    Flexible(
+                                                      child: Text(
+                                                        g.year.isNotEmpty
+                                                            ? '${g.genre} · ${g.year}'
+                                                            : g.genre,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          color: Colors.white54,
+                                                          fontSize: 9.5,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    if (downloaded) ...[
+                                                      const SizedBox(width: 4),
+                                                      const Icon(
+                                                        Icons
+                                                            .offline_pin_rounded,
+                                                        size: 12,
+                                                        color:
+                                                            Color(0xFF34D399),
+                                                      ),
+                                                    ],
+                                                  ],
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }
+
+                                // En vertical o TV: calcular ancho exacto a partir de
+                                // la altura disponible y proporción natural de la consola
+                                // para cero barras negras y cero recorte lateral.
+                                final imgH = (availH - 22).clamp(90.0, 250.0);
+                                final cardW = (imgH * boxAspect)
+                                    .clamp(92.0, isPortrait ? 168.0 : 152.0);
+                                return GestureDetector(
+                                  onTap: () => _openGame(g),
+                                  child: SizedBox(
+                                    width: cardW,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF0A0D14),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: accent.withValues(
+                                                    alpha: 0.38),
+                                              ),
+                                            ),
+                                            clipBehavior: Clip.antiAlias,
                                             child: ArcadeBoxartCanvas(
                                               game: g,
                                               consoleColor: accent,
@@ -1393,22 +1551,22 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                             ),
                                           ),
                                         ),
-                                      ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          g.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      g.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white70,
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                                  ),
+                                );
+                              },
                             );
                           },
                         ),
@@ -1705,14 +1863,18 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                         ? Icons.view_carousel_rounded
                         : Icons.format_list_bulleted_rounded,
                     size: 15,
-                    color: _listViewMode ? accent : Colors.white70,
+                    color: _listViewMode
+                        ? _readableAccent(accent)
+                        : Colors.white70,
                   ),
                   if (!compact) ...[
                     const SizedBox(width: 4),
                     Text(
                       _listViewMode ? 'Carátulas' : 'Lista',
                       style: TextStyle(
-                        color: _listViewMode ? accent : Colors.white70,
+                        color: _listViewMode
+                            ? _readableAccent(accent)
+                            : Colors.white70,
                         fontSize: 10.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -1773,7 +1935,14 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
           if (activeGame != null)
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 300),
-              child: KeyedSubtree(
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              child: SizedBox.expand(
                 key: ValueKey('hero-art-${heroConsole.id}-${activeGame.id}'),
                 child: ArcadeBoxartCanvas(
                   game: activeGame,
@@ -1787,21 +1956,29 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
           else if (bannerArt != null && bannerArt.isNotEmpty)
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 300),
-              child: FastArtwork(
-                key: ValueKey(
-                    'hero-art-${heroConsole.id}-none'),
-                url: bannerArt,
-                tier: ArtworkTier.backdrop,
-                fit: BoxFit.cover,
-                errorWidget: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        accent.withValues(alpha: 0.42),
-                        const Color(0xFF0B0E17),
-                      ],
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              child: SizedBox.expand(
+                key: ValueKey('hero-art-${heroConsole.id}-none'),
+                child: FastArtwork(
+                  url: bannerArt,
+                  tier: ArtworkTier.backdrop,
+                  fit: BoxFit.cover,
+                  errorWidget: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          accent.withValues(alpha: 0.42),
+                          const Color(0xFF0B0E17),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1844,9 +2021,10 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
               builder: (context, heroBox) {
                 final tightPortrait = isPortrait && heroBox.maxHeight < 210;
                 final boxH = isPortrait
-                    ? (heroBox.maxHeight - 96).clamp(50.0, 96.0)
+                    ? (heroBox.maxHeight - 96).clamp(54.0, 96.0)
                     : 98.0;
-                final boxW = (boxH * 0.74).roundToDouble();
+                final boxAspect = _boxAspectForConsole(heroConsole.id);
+                final boxW = (boxH * boxAspect).roundToDouble().clamp(52.0, 102.0);
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1862,10 +2040,10 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                 vertical: 2.5,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0xC8080B14),
+                                color: const Color(0xCC080B14),
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
-                                  color: accent.withValues(alpha: 0.72),
+                                  color: accent.withValues(alpha: 0.78),
                                 ),
                               ),
                               child: Text(
@@ -1875,7 +2053,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  color: accent,
+                                  color: Colors.white.withValues(alpha: 0.94),
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: 1.1,
@@ -1975,7 +2153,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: accent,
+                                    color: _readableAccent(accent),
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w900,
                                     letterSpacing: 0.5,
@@ -2064,14 +2242,15 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                     heroConsole.id),
                                 accent: Colors.white70,
                               ),
-                              _ConsoleMetaTag(
-                                label: autoTier,
-                                accent: const Color(0xFF6EE7B7),
-                              ),
                               if (activeGame != null && activeGame.isSpanish)
                                 const _ConsoleMetaTag(
                                   label: 'Español',
                                   accent: Color(0xFF6EE7B7),
+                                ),
+                              if (downloaded)
+                                const _ConsoleMetaTag(
+                                  label: 'Offline ✓',
+                                  accent: Color(0xFF34D399),
                                 ),
                             ],
                           ),
@@ -2343,7 +2522,11 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                         ),
                       ),
                     if (selected)
-                      Icon(Icons.play_arrow_rounded, size: 18, color: gAccent),
+                      Icon(
+                        Icons.play_arrow_rounded,
+                        size: 18,
+                        color: _readableAccent(gAccent),
+                      ),
                   ],
                 ),
               ),
@@ -2359,19 +2542,25 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       builder: (context, constraints) {
         final availW = constraints.maxWidth;
         final availH = constraints.maxHeight;
+        final boxAspect =
+            _isAllFilter ? 0.74 : _boxAspectForConsole(_selectedConsole.id);
         final cardH = (availH - 16).clamp(132.0, 390.0);
+        final titleReserve = cardH >= 190 ? 34.0 : 20.0;
+        final coverH = (cardH * 0.92 - titleReserve).clamp(92.0, 330.0);
         final cardW = isPortrait
-            ? (cardH * 0.72).clamp(112.0, (availW * 0.48).clamp(112.0, 210.0))
-            : (cardH * 0.72).clamp(108.0, (availW * 0.46).clamp(108.0, 280.0));
+            ? (coverH * boxAspect)
+                .clamp(116.0, (availW * 0.56).clamp(116.0, 240.0))
+            : (coverH * boxAspect)
+                .clamp(112.0, (availW * 0.48).clamp(112.0, 280.0));
 
         return ListView.separated(
           key: ValueKey(
               'console-games-${_isAllFilter ? 'all' : _selectedConsole.id}'),
           controller: _gamesScrollCtrl,
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
           itemCount: games.length,
-          separatorBuilder: (_, __) => SizedBox(width: isPortrait ? 12 : 14),
+          separatorBuilder: (_, __) => SizedBox(width: isPortrait ? 14 : 16),
           itemBuilder: (_, idx) {
             final g = games[idx];
             final gConsole = _consoleForGame(g);
@@ -2387,8 +2576,8 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                 downloaded: _catalog.isDownloaded(g),
                 width: cardW,
                 height: cardH * 0.92,
-                focusedScale: 1.06,
-                unfocusedScale: 0.88,
+                focusedScale: 1.05,
+                unfocusedScale: 0.89,
                 showConsoleBadge: _isAllFilter,
                 onTap: () {
                   if (selected) {
@@ -2397,7 +2586,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                     _selectGameIndex(
                       idx,
                       games,
-                      itemExtent: cardW + (isPortrait ? 12 : 14),
+                      itemExtent: cardW + (isPortrait ? 14 : 16),
                     );
                   }
                 },
@@ -2431,13 +2620,27 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       child: Row(
         children: [
           Expanded(
-            child: ListView.separated(
-              controller: _filterScrollCtrl,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              itemCount: totalCount,
-              separatorBuilder: (_, __) => const SizedBox(width: 6),
-              itemBuilder: (_, idx) {
+            child: ShaderMask(
+              shaderCallback: (bounds) => LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: isWide
+                    ? const [
+                        Colors.white,
+                        Colors.white,
+                        Colors.transparent,
+                      ]
+                    : const [Colors.white, Colors.white, Colors.white],
+                stops: const [0.0, 0.92, 1.0],
+              ).createShader(bounds),
+              blendMode: BlendMode.dstIn,
+              child: ListView.separated(
+                controller: _filterScrollCtrl,
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.fromLTRB(0, 8, isWide ? 18 : 0, 8),
+                itemCount: totalCount,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (_, idx) {
                 final isAll = idx == _allFilterIndex;
                 final selected =
                     !_showSystemWheel && idx == _filterIndex ||
@@ -2509,11 +2712,17 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                 );
               },
             ),
+            ),
           ),
           if (isWide) ...[
-            const SizedBox(width: 12),
+            Container(
+              width: 1,
+              height: 22,
+              margin: const EdgeInsets.only(left: 4, right: 10),
+              color: Colors.white.withValues(alpha: 0.14),
+            ),
             _HelpGlyph(
-              keys: '◀▶',
+              icon: Icons.swap_horiz_rounded,
               label: _showSystemWheel ? 'Sistema' : 'Juegos',
             ),
             const SizedBox(width: 8),
@@ -2624,7 +2833,8 @@ class _CarouselCoverCard extends StatelessWidget {
                               child: Text(
                                 consoleShort,
                                 style: TextStyle(
-                                  color: accent,
+                                  color: _ArcadeConsoleModeScreenState
+                                      ._readableAccent(accent),
                                   fontSize: 9,
                                   fontWeight: FontWeight.w900,
                                 ),
@@ -2657,11 +2867,12 @@ class _CarouselCoverCard extends StatelessWidget {
                 const SizedBox(height: 5),
                 Text(
                   game.title,
-                  maxLines: 1,
+                  maxLines: height >= 170 ? 2 : 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: selected ? Colors.white : Colors.white70,
                     fontSize: 11,
+                    height: 1.15,
                     fontWeight: selected ? FontWeight.w900 : FontWeight.w600,
                   ),
                 ),
@@ -2709,10 +2920,11 @@ class _TopStatusChip extends StatelessWidget {
 }
 
 class _HelpGlyph extends StatelessWidget {
-  final String keys;
+  final String? keys;
+  final IconData? icon;
   final String label;
 
-  const _HelpGlyph({required this.keys, required this.label});
+  const _HelpGlyph({this.keys, this.icon, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -2725,14 +2937,16 @@ class _HelpGlyph extends StatelessWidget {
             color: Colors.white.withValues(alpha: 0.14),
             borderRadius: BorderRadius.circular(5),
           ),
-          child: Text(
-            keys,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 9.5,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
+          child: icon != null
+              ? Icon(icon, size: 12, color: Colors.white)
+              : Text(
+                  keys ?? '',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
         ),
         const SizedBox(width: 4),
         Text(
@@ -2756,17 +2970,18 @@ class _ConsoleMetaTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg = _ArcadeConsoleModeScreenState._readableAccent(accent);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.48),
+        color: Colors.black.withValues(alpha: 0.56),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: accent.withValues(alpha: 0.48)),
+        border: Border.all(color: fg.withValues(alpha: 0.52)),
       ),
       child: Text(
         label,
         style: TextStyle(
-          color: accent,
+          color: fg,
           fontSize: 10,
           fontWeight: FontWeight.w800,
         ),
@@ -2791,186 +3006,227 @@ class _ConsoleModePs2ModsSheet extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([mods, store]),
       builder: (context, _) {
-        final items = store.items.where((i) => i.isDownloadable).toList();
+        final items = store.items
+            .where(
+              (i) =>
+                  i.isDownloadable &&
+                  !i.targetFile.toLowerCase().endsWith('.cpp') &&
+                  !i.targetFile.toLowerCase().endsWith('.md'),
+            )
+            .toList();
+        final screenH = MediaQuery.of(context).size.height;
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.extension_rounded,
-                      color: Color(0xFF60A5FA),
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'Mods GTA San Andreas (PS2)',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                        ),
+          child: SizedBox(
+            height: (screenH * 0.85).clamp(260.0, screenH),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.extension_rounded,
+                        color: Color(0xFF60A5FA),
+                        size: 20,
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.56,
-                  ),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: items.length,
-                    itemBuilder: (_, idx) {
-                      final item = items[idx];
-                      final st = store.stateFor(item);
-                      final isDl = st == ArcadeModStoreInstallState.downloading;
-                      final isInstalled =
-                          st == ArcadeModStoreInstallState.installed;
-                      return Container(
-                        key: ValueKey('console-mod-row-${item.id}'),
-                        margin: const EdgeInsets.only(bottom: 7),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isInstalled
-                              ? const Color(0xFF10B981).withValues(alpha: 0.10)
-                              : Colors.white.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isInstalled
-                                ? const Color(0xFF10B981)
-                                    .withValues(alpha: 0.40)
-                                : Colors.white.withValues(alpha: 0.09),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Mods GTA San Andreas (PS2)',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        item.name,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${item.category} · ${item.sizeLabel} · ${store.statusLabelFor(item)}',
-                                        style: TextStyle(
-                                          color: isInstalled
-                                              ? const Color(0xFF6EE7B7)
-                                              : Colors.white60,
-                                          fontSize: 10.5,
-                                          fontWeight: isInstalled
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                if (isInstalled)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF10B981)
-                                          .withValues(alpha: 0.22),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: items.length,
+                      itemBuilder: (_, idx) {
+                        final item = items[idx];
+                        final st = store.stateFor(item);
+                        final isDl =
+                            st == ArcadeModStoreInstallState.downloading;
+                        final isInstalled =
+                            st == ArcadeModStoreInstallState.installed;
+                        final isActiveEdition =
+                            item.isDirectlyBootableRomEdition &&
+                                store.activeModdedRomId == item.id;
+                        return Container(
+                          key: ValueKey('console-mod-row-${item.id}'),
+                          margin: const EdgeInsets.only(bottom: 7),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isInstalled
+                                ? const Color(0xFF10B981)
+                                    .withValues(alpha: 0.10)
+                                : Colors.white.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isInstalled
+                                  ? const Color(0xFF10B981)
+                                      .withValues(alpha: 0.40)
+                                  : Colors.white.withValues(alpha: 0.09),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        Icon(
-                                          Icons.check_circle_rounded,
-                                          color: Color(0xFF6EE7B7),
-                                          size: 14,
-                                        ),
-                                        SizedBox(width: 4),
                                         Text(
-                                          'Instalado',
+                                          item.name,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${item.category} · ${item.sizeLabel} · ${isActiveEdition ? 'Edición activa ✓' : store.statusLabelFor(item)}',
                                           style: TextStyle(
-                                            color: Color(0xFF6EE7B7),
+                                            color: isInstalled
+                                                ? const Color(0xFF6EE7B7)
+                                                : Colors.white60,
                                             fontSize: 10.5,
-                                            fontWeight: FontWeight.w800,
+                                            fontWeight: isInstalled
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
                                           ),
                                         ),
                                       ],
                                     ),
-                                  )
-                                else
-                                  FilledButton.tonal(
-                                    style: FilledButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (isInstalled &&
+                                      item.isDirectlyBootableRomEdition &&
+                                      !isActiveEdition)
+                                    FilledButton.tonalIcon(
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        backgroundColor: const Color(0xFF10B981)
+                                            .withValues(alpha: 0.25),
+                                        foregroundColor:
+                                            const Color(0xFF6EE7B7),
+                                      ),
+                                      onPressed: () => unawaited(
+                                        store.setActiveModdedRom(item.id),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.play_arrow_rounded,
+                                        size: 15,
+                                      ),
+                                      label: const Text(
+                                        'Usar',
+                                        style: TextStyle(fontSize: 10.5),
+                                      ),
+                                    )
+                                  else if (isInstalled)
+                                    Container(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
+                                        horizontal: 8,
                                         vertical: 4,
                                       ),
-                                      backgroundColor: const Color(0xFF2563EB)
-                                          .withValues(alpha: 0.36),
-                                      foregroundColor: Colors.white,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF10B981)
+                                            .withValues(alpha: 0.22),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(
+                                            Icons.check_circle_rounded,
+                                            color: Color(0xFF6EE7B7),
+                                            size: 14,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            isActiveEdition
+                                                ? 'Activa'
+                                                : 'Instalado',
+                                            style: const TextStyle(
+                                              color: Color(0xFF6EE7B7),
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  else
+                                    FilledButton.tonal(
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        backgroundColor: const Color(0xFF2563EB)
+                                            .withValues(alpha: 0.36),
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      onPressed: isDl
+                                          ? null
+                                          : () => store
+                                              .startBackgroundInstall(item),
+                                      child: Text(
+                                        isDl
+                                            ? '${(store.progressFor(item.id) * 100).round()}%'
+                                            : 'Descargar',
+                                        style: const TextStyle(fontSize: 10.5),
+                                      ),
                                     ),
-                                    onPressed: isDl
-                                        ? null
-                                        : () =>
-                                            store.startBackgroundInstall(item),
-                                    child: Text(
-                                      isDl
-                                          ? '${(store.progressFor(item.id) * 100).round()}%'
-                                          : 'Descargar',
-                                      style: const TextStyle(fontSize: 10.5),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            if (isDl) ...[
-                              const SizedBox(height: 6),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: LinearProgressIndicator(
-                                  value: store.progressFor(item.id) > 0
-                                      ? store.progressFor(item.id)
-                                      : null,
-                                  minHeight: 3,
-                                  backgroundColor:
-                                      Colors.white.withValues(alpha: 0.12),
-                                  color: const Color(0xFF3B82F6),
-                                ),
+                                ],
                               ),
+                              if (isDl) ...[
+                                const SizedBox(height: 6),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: LinearProgressIndicator(
+                                    value: store.progressFor(item.id) > 0
+                                        ? store.progressFor(item.id)
+                                        : null,
+                                    minHeight: 3,
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.12),
+                                    color: const Color(0xFF3B82F6),
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
-                        ),
-                      );
-                    },
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
