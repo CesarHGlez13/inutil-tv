@@ -1,3 +1,7 @@
+## 3.3.122
+
+- Catálogo real multi-colección Archive.org: PS2 pasa de 1 parte (~90 CHD) a 16 partes públicas verificadas (697 CHD) y Wii U de 8 clásicos a 3 colecciones eShop (2.919 WUA), cargadas en paralelo con caché v4 y fallback a clásicos. Xbox/360 quedan en clásicos (0 colecciones públicas sin login).
+
 ## 3.3.121
 
 - Nueva sección aparte **Homebrew Legal** (100% legal, sin login, sin Archive.org): 16 ítems verificados HTTP 200/206 de Open Shop Channel (Wii), ForTheUsers (Switch/Wii U) y GitHub Releases (Xbox/Xbox 360), más RetroArch 1.22.2 directo de Libretro Buildbot para PS2/Wii/Wii U/Switch.

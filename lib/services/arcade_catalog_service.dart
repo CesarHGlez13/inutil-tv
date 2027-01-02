@@ -20,6 +20,7 @@ class ArcadeConsole {
   final String fullName;
   final String ejsCore;
   final String archiveId;
+  final List<String> archiveIds;
   final String libretroRepo;
   final List<String> extensions;
   final int accentHex;
@@ -40,6 +41,7 @@ class ArcadeConsole {
     required this.fullName,
     required this.ejsCore,
     required this.archiveId,
+    this.archiveIds = const [],
     required this.libretroRepo,
     required this.extensions,
     required this.accentHex,
@@ -54,6 +56,10 @@ class ArcadeConsole {
     this.coreFile = '',
     this.minApi = 21,
   });
+
+  List<String> get effectiveArchiveIds => archiveIds.isNotEmpty
+      ? archiveIds
+      : (archiveId.isNotEmpty ? [archiveId] : const <String>[]);
 }
 
 class ArcadeGame {
@@ -328,6 +334,34 @@ class ArcadeCatalogService extends ChangeNotifier {
     return null;
   }
 
+  /// 16 partes públicas verificadas (HTTP 206) de PS2 Redump USA CHD (697 CHD).
+  /// Excluye las 12 partes bloqueadas (401/403): A, D, M, N, O, R, S, T, U, V, W, Y.
+  static const List<String> ps2PublicArchiveIds = [
+    'ps2-redump-usa-chd-part-g_202207',
+    'ps2-redump-usa-chd-part-B',
+    'ps2-redump-usa-chd-part-C',
+    'ps2-redump-usa-chd-part-E',
+    'ps2-redump-usa-chd-part-F',
+    'ps2-redump-usa-chd-part-H',
+    'ps2-redump-usa-chd-part-I',
+    'ps2-redump-usa-chd-part-J',
+    'ps2-redump-usa-chd-part-K',
+    'ps2-redump-usa-chd-part-L',
+    'ps2-redump-usa-chd-part-P',
+    'ps2-redump-usa-chd-part-Q',
+    'ps2-redump-usa-chd-part-X',
+    'ps2-redump-usa-chd-part-Z',
+    'ps2-redump-usa-chd-part-0',
+    'ps2-redump-usa-chd-part-0_202607',
+  ];
+
+  /// 3 colecciones públicas verificadas (HTTP 206) de Wii U eShop WUA (2,919 WUA).
+  static const List<String> wiiuPublicArchiveIds = [
+    'eshop_wua_archive_1',
+    'eshop_wua_archive_2',
+    'eshop_wua_archive_3',
+  ];
+
   static const List<ArcadeConsole> consoles = [
     ArcadeConsole(
       id: 'wii',
@@ -335,6 +369,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo Wii',
       ejsCore: 'dolphin',
       archiveId: 'my-wii-gamecube-rvz-rom-collection',
+      archiveIds: ['my-wii-gamecube-rvz-rom-collection'],
       libretroRepo: 'Nintendo_-_Wii',
       extensions: ['.rvz', '.wbfs', '.iso', '.ciso', '.gcm'],
       accentHex: 0xFF06B6D4,
@@ -352,6 +387,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo GameCube',
       ejsCore: 'dolphin',
       archiveId: 'gamecubecollectionbyblopez',
+      archiveIds: ['gamecubecollectionbyblopez'],
       libretroRepo: 'Nintendo_-_GameCube',
       extensions: ['.iso', '.rvz', '.ciso', '.gcm', '.zip'],
       accentHex: 0xFF6366F1,
@@ -369,6 +405,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo 3DS',
       ejsCore: 'citra',
       archiveId: '3ds-decrypted-roms321com',
+      archiveIds: ['3ds-decrypted-roms321com'],
       libretroRepo: 'Nintendo_-_Nintendo_3DS',
       extensions: ['.3ds', '.cci', '.cxi', '.zip'],
       accentHex: 0xFFEF4444,
@@ -386,6 +423,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Sega Dreamcast',
       ejsCore: 'flycast',
       archiveId: 'sega-dreamcast-redump-collection',
+      archiveIds: ['sega-dreamcast-redump-collection'],
       libretroRepo: 'Sega_-_Dreamcast',
       extensions: ['.chd', '.cdi', '.gdi', '.zip'],
       accentHex: 0xFFF97316,
@@ -403,6 +441,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Sega Saturn',
       ejsCore: 'yabasanshiro',
       archiveId: 'sega-saturn-redump-collection',
+      archiveIds: ['sega-saturn-redump-collection'],
       libretroRepo: 'Sega_-_Saturn',
       extensions: ['.chd', '.cue', '.iso', '.zip'],
       accentHex: 0xFF8B5CF6,
@@ -420,6 +459,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'PlayStation Portable',
       ejsCore: 'psp',
       archiveId: 'psp-colleccion-n',
+      archiveIds: ['psp-colleccion-n'],
       libretroRepo: 'Sony_-_PlayStation_Portable',
       extensions: ['.chd', '.cso', '.iso', '.pbp'],
       accentHex: 0xFF38BDF8,
@@ -434,6 +474,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'PlayStation 2',
       ejsCore: 'ps2',
       archiveId: 'ps2-redump-usa-chd-part-g_202207',
+      archiveIds: ps2PublicArchiveIds,
       libretroRepo: 'Sony_-_PlayStation_2',
       extensions: ['.chd', '.iso', '.cso', '.gz'],
       accentHex: 0xFF3B82F6,
@@ -448,6 +489,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Arcade (Neo Geo / Capcom)',
       ejsCore: 'fbneo',
       archiveId: 'fbneo-parent',
+      archiveIds: ['fbneo-parent'],
       libretroRepo: 'FBNeo_-_Arcade_Games',
       extensions: ['.zip'],
       accentHex: 0xFFF97316,
@@ -462,6 +504,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'PlayStation 1',
       ejsCore: 'psx',
       archiveId: 'psxgames',
+      archiveIds: ['psxgames'],
       libretroRepo: 'Sony_-_PlayStation',
       extensions: ['.chd', '.pbp', '.bin', '.iso', '.zip'],
       accentHex: 0xFF0EA5E9,
@@ -476,6 +519,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Super Nintendo',
       ejsCore: 'snes',
       archiveId: 'No-Intro_Super_Nintendo_SNES',
+      archiveIds: ['No-Intro_Super_Nintendo_SNES'],
       libretroRepo: 'Nintendo_-_Super_Nintendo_Entertainment_System',
       extensions: ['.zip', '.sfc', '.smc'],
       accentHex: 0xFF7C5CFF,
@@ -490,6 +534,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo 64',
       ejsCore: 'n64',
       archiveId: 'N64ROMsPACK',
+      archiveIds: ['N64ROMsPACK'],
       libretroRepo: 'Nintendo_-_Nintendo_64',
       extensions: ['.z64', '.n64', '.v64', '.zip'],
       accentHex: 0xFF10B981,
@@ -504,6 +549,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo DS',
       ejsCore: 'nds',
       archiveId: 'retrocollection-1g1r-nintendo-nds-games-2',
+      archiveIds: ['retrocollection-1g1r-nintendo-nds-games-2'],
       libretroRepo: 'Nintendo_-_Nintendo_DS',
       extensions: ['.nds', '.zip'],
       accentHex: 0xFFEC4899,
@@ -518,6 +564,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Game Boy Advance',
       ejsCore: 'gba',
       archiveId: 'ef_gba_no-intro_2024-02-21',
+      archiveIds: ['ef_gba_no-intro_2024-02-21'],
       libretroRepo: 'Nintendo_-_Game_Boy_Advance',
       extensions: ['.zip', '.gba'],
       accentHex: 0xFF4F46E5,
@@ -532,6 +579,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo NES',
       ejsCore: 'nes',
       archiveId: 'No-Intro_NES',
+      archiveIds: ['No-Intro_NES'],
       libretroRepo: 'Nintendo_-_Nintendo_Entertainment_System',
       extensions: ['.zip', '.nes'],
       accentHex: 0xFFEF4444,
@@ -546,6 +594,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Sega Genesis',
       ejsCore: 'segaMD',
       archiveId: 'sega-genesis-mega-drive-usa',
+      archiveIds: ['sega-genesis-mega-drive-usa'],
       libretroRepo: 'Sega_-_Mega_Drive_-_Genesis',
       extensions: ['.md', '.gen', '.bin', '.zip'],
       accentHex: 0xFF2563EB,
@@ -562,6 +611,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       // Usar 'gbc' provocaría 404 en cores/gbc-wasm.data al iniciar offline.
       ejsCore: 'gb',
       archiveId: 'game-boy-and-game-boy-color-complete-collection',
+      archiveIds: ['game-boy-and-game-boy-color-complete-collection'],
       libretroRepo: 'Nintendo_-_Game_Boy_Color',
       extensions: ['.gbc', '.zip'],
       accentHex: 0xFFF59E0B,
@@ -576,6 +626,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Game Boy',
       ejsCore: 'gb',
       archiveId: 'CentralArquivista-GameBoy',
+      archiveIds: ['CentralArquivista-GameBoy'],
       libretroRepo: 'Nintendo_-_Game_Boy',
       extensions: ['.gb', '.zip'],
       accentHex: 0xFF64748B,
@@ -596,6 +647,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Xbox clásico',
       ejsCore: 'xemu',
       archiveId: '',
+      archiveIds: [],
       libretroRepo: 'Microsoft_-_Xbox',
       extensions: ['.xiso', '.iso', '.7z', '.zip'],
       accentHex: 0xFF107C10,
@@ -617,6 +669,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Xbox 360',
       ejsCore: 'xenia_edge',
       archiveId: '',
+      archiveIds: [],
       libretroRepo: 'Microsoft_-_Xbox_360',
       extensions: ['.iso', '.xex', '.7z', '.zip'],
       accentHex: 0xFF22C55E,
@@ -638,6 +691,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Xbox One',
       ejsCore: '',
       archiveId: '',
+      archiveIds: [],
       libretroRepo: '',
       extensions: [],
       accentHex: 0xFF16A34A,
@@ -658,7 +712,8 @@ class ArcadeCatalogService extends ChangeNotifier {
       shortName: 'Wii U',
       fullName: 'Nintendo Wii U',
       ejsCore: 'cemu',
-      archiveId: '',
+      archiveId: 'eshop_wua_archive_1',
+      archiveIds: wiiuPublicArchiveIds,
       libretroRepo: 'Nintendo_-_Wii_U',
       extensions: ['.wua', '.wud', '.wux', '.zip', '.7z'],
       accentHex: 0xFF0EA5E9,
@@ -680,6 +735,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       fullName: 'Nintendo Switch',
       ejsCore: '',
       archiveId: '',
+      archiveIds: [],
       libretroRepo: '',
       extensions: ['.nsp', '.xci'],
       accentHex: 0xFFEF4444,
@@ -3551,12 +3607,59 @@ class ArcadeCatalogService extends ChangeNotifier {
   List<ArcadeGame> cachedGamesForConsole(String consoleId) =>
       _consoleCatalogs[consoleId] ?? const [];
 
+  /// Fusiona múltiples listas de juegos provenientes de colecciones Archive.org,
+  /// deduplica por `id` y por `title + fileName` (priorizando Español > USA/Mundo
+  /// > resto) y ordena alfabéticamente por título.
+  static List<ArcadeGame> mergeArchiveGames(
+    List<List<ArcadeGame>> collections,
+  ) {
+    int regionRank(ArcadeGame g) {
+      if (g.isSpanish) return 0;
+      if (g.region == 'USA' || g.region == 'Mundo') return 1;
+      return 2;
+    }
+
+    final merged = <ArcadeGame>[];
+    final idToIndex = <String, int>{};
+    final keyToIndex = <String, int>{};
+
+    for (final list in collections) {
+      for (final game in list) {
+        final idKey = game.id.trim().toLowerCase();
+        final titleFileKey =
+            '${game.title.trim().toLowerCase()}|${game.fileName.trim().toLowerCase()}';
+        final existingIdx = (idKey.isNotEmpty ? idToIndex[idKey] : null) ??
+            keyToIndex[titleFileKey];
+        if (existingIdx != null) {
+          if (regionRank(game) < regionRank(merged[existingIdx])) {
+            merged[existingIdx] = game;
+            if (idKey.isNotEmpty) idToIndex[idKey] = existingIdx;
+            keyToIndex[titleFileKey] = existingIdx;
+          }
+          continue;
+        }
+        final idx = merged.length;
+        merged.add(game);
+        if (idKey.isNotEmpty) idToIndex[idKey] = idx;
+        keyToIndex[titleFileKey] = idx;
+      }
+    }
+
+    merged.sort((a, b) {
+      final cmp = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      return cmp != 0 ? cmp : a.title.compareTo(b.title);
+    });
+    return merged;
+  }
+
   Future<List<ArcadeGame>> loadConsoleCatalog(
     String consoleId, {
     bool forceRefresh = false,
   }) async {
     await initialize();
-    if (ArcadeDeviceKind.heavyConsoleIds.contains(consoleId.toLowerCase())) {
+    final console = consoleById(consoleId);
+    final archiveIds = console.effectiveArchiveIds;
+    if (archiveIds.isEmpty) {
       final list = heavyClassics
           .where((g) => g.consoleId == consoleId.toLowerCase())
           .toList();
@@ -3575,9 +3678,8 @@ class ArcadeCatalogService extends ChangeNotifier {
 
     try {
       await ArcadeBoxartIndex.instance.ensureLoaded();
-      final console = consoleById(consoleId);
       final cacheFile =
-          File(p.join(_baseDir!.path, 'index', '${console.id}_v3_es.json'));
+          File(p.join(_baseDir!.path, 'index', '${console.id}_v4_es.json'));
 
       // 1) Índice en disco (válido 7 días -> carga en <30ms)
       if (!forceRefresh && await cacheFile.exists()) {
@@ -3623,13 +3725,30 @@ class ArcadeCatalogService extends ChangeNotifier {
           return games;
         }
       } else {
-        final uri = Uri.parse(
-            'https://archive.org/metadata/${console.archiveId}/files');
-        final res = await http
-            .get(uri, headers: const {'User-Agent': _ua})
-            .timeout(const Duration(seconds: 22));
-        if (res.statusCode == 200) {
-          var games = parseArchiveFilesJson(res.body, console);
+        final batches = await Future.wait(
+          archiveIds.map((archiveId) async {
+            try {
+              final uri = Uri.parse(
+                  'https://archive.org/metadata/$archiveId/files');
+              final res = await http
+                  .get(uri, headers: const {'User-Agent': _ua})
+                  .timeout(const Duration(seconds: 22));
+              if (res.statusCode == 200) {
+                return parseArchiveFilesJson(
+                  res.body,
+                  console,
+                  archiveIdOverride: archiveId,
+                );
+              }
+            } catch (e) {
+              debugPrint(
+                  '[Arcade] loadConsoleCatalog($consoleId/$archiveId) error: $e');
+            }
+            return const <ArcadeGame>[];
+          }),
+        );
+        var games = mergeArchiveGames(batches);
+        if (games.isNotEmpty) {
           // En SNES fusionamos la compilación pública de 600+ traducciones al Español
           // (HTTP 200 directo) reemplazando duplicados en inglés y preservando carátulas HD.
           if (console.id == 'snes') {
@@ -3697,9 +3816,27 @@ class ArcadeCatalogService extends ChangeNotifier {
           notifyListeners();
           return games;
         }
+        final fallback = heavyClassics
+            .where((g) => g.consoleId == consoleId.toLowerCase())
+            .toList();
+        if (fallback.isNotEmpty) {
+          _consoleCatalogs[consoleId] = fallback;
+          _loadingConsoles.remove(consoleId);
+          notifyListeners();
+          return fallback;
+        }
       }
     } catch (e) {
       debugPrint('[Arcade] loadConsoleCatalog($consoleId) error: $e');
+      final fallback = heavyClassics
+          .where((g) => g.consoleId == consoleId.toLowerCase())
+          .toList();
+      if (fallback.isNotEmpty) {
+        _consoleCatalogs[consoleId] = fallback;
+        _loadingConsoles.remove(consoleId);
+        notifyListeners();
+        return fallback;
+      }
     }
 
     _loadingConsoles.remove(consoleId);
@@ -3746,7 +3883,9 @@ class ArcadeCatalogService extends ChangeNotifier {
     };
     final maxAllowedBytes = console.id == 'ps2'
         ? 5 * 1024 * 1024 * 1024
-        : (console.id == 'psp' ? 2048 * 1024 * 1024 : 256 * 1024 * 1024);
+        : (console.id == 'wiiu'
+            ? 6 * 1024 * 1024 * 1024
+            : (console.id == 'psp' ? 2048 * 1024 * 1024 : 256 * 1024 * 1024));
 
     final bestByTitle = <String, (int, ArcadeGame)>{};
     for (final raw in files) {
