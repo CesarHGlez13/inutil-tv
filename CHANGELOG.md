@@ -1,3 +1,7 @@
+## 3.3.124
+
+- Catálogo ampliado: Xbox 1.458 títulos, Xbox 360 403 y Nintendo Switch 33 juegos verificados, sin revelar fuentes al usuario.
+
 ## 3.3.123
 
 - Eliminada la sección Homebrew Legal (servicio, pantalla, entradas en Arcade y Modo Consola y su test): solo se usa el catálogo real Archive.org multi-colección.

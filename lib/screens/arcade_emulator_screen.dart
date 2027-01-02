@@ -1797,7 +1797,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${item.category} · ${item.sizeLabel} · ${item.source}',
+                  '${item.category} · ${item.sizeLabel}',
                   style: const TextStyle(
                     color: Colors.white54,
                     fontSize: 10.5,

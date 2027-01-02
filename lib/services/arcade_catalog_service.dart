@@ -362,6 +362,59 @@ class ArcadeCatalogService extends ChangeNotifier {
     'eshop_wua_archive_3',
   ];
 
+  /// 11 colecciones públicas verificadas (HTTP 206) de Xbox clásico (1,458 títulos únicos).
+  static const List<String> xboxPublicArchiveIds = [
+    'XBOX-parte1-Arquivista',
+    'XBOX-parte2-Arquivista',
+    'XBOX-parte3-Arquivista',
+    'XBOX-parte4-Arquivista',
+    'XBOX-parte5-Arquivista',
+    'XBOX-parte6-Arquivista',
+    'list-of-xbox-original-games-xiso.iso-format',
+    'xbox-xiso-from-redump',
+    'microsoft_xbox_o_part1',
+    'massive-xbox-usa-rom-set-xemu-ready',
+    'xbox_essentials',
+  ];
+
+  /// 7 colecciones públicas verificadas (HTTP 206) de Xbox 360 (403+ títulos únicos ISO/XBLA + colección b3tin).
+  static const List<String> xbox360PublicArchiveIds = [
+    'CentralArquivista-XBOX360-part1',
+    'CentralArquivista-XBOX360-part2',
+    'CentralArquivista-XBOX360-part3',
+    'CentralArquivista-XBOX360-part4',
+    'xenia-xbla',
+    'XBOX-360-ISO',
+    'xbox360-b3tin.cju-collection',
+  ];
+
+  /// 3 colecciones públicas verificadas (HTTP 206) de Nintendo Switch (complementadas con clásicos verificados).
+  static const List<String> switchPublicArchiveIds = [
+    'romset-backup-switch',
+    'nspgames',
+    'am-2-r-1.5.5-0111110233330000',
+  ];
+
+  /// Límite máximo de tamaño de archivo aceptado por consola al parsear índices.
+  static int maxAllowedBytesForConsole(String consoleId) {
+    switch (consoleId.toLowerCase().trim()) {
+      case 'ps2':
+        return 5 * 1024 * 1024 * 1024;
+      case 'wiiu':
+        return 6 * 1024 * 1024 * 1024;
+      case 'xbox':
+        return 8 * 1024 * 1024 * 1024;
+      case 'xbox360':
+        return 12 * 1024 * 1024 * 1024;
+      case 'switch':
+        return 24 * 1024 * 1024 * 1024;
+      case 'psp':
+        return 2048 * 1024 * 1024;
+      default:
+        return 256 * 1024 * 1024;
+    }
+  }
+
   static const List<ArcadeConsole> consoles = [
     ArcadeConsole(
       id: 'wii',
@@ -646,8 +699,8 @@ class ArcadeCatalogService extends ChangeNotifier {
       shortName: 'Xbox',
       fullName: 'Xbox clásico',
       ejsCore: 'xemu',
-      archiveId: '',
-      archiveIds: [],
+      archiveId: 'XBOX-parte1-Arquivista',
+      archiveIds: xboxPublicArchiveIds,
       libretroRepo: 'Microsoft_-_Xbox',
       extensions: ['.xiso', '.iso', '.7z', '.zip'],
       accentHex: 0xFF107C10,
@@ -668,10 +721,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       shortName: 'Xbox 360',
       fullName: 'Xbox 360',
       ejsCore: 'xenia_edge',
-      archiveId: '',
-      archiveIds: [],
+      archiveId: 'CentralArquivista-XBOX360-part1',
+      archiveIds: xbox360PublicArchiveIds,
       libretroRepo: 'Microsoft_-_Xbox_360',
-      extensions: ['.iso', '.xex', '.7z', '.zip'],
+      extensions: ['.iso', '.xex', '.god', '.7z', '.zip'],
       accentHex: 0xFF22C55E,
       yearRange: '2005–2016',
       isRetroOnly: false,
@@ -734,10 +787,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       shortName: 'Switch',
       fullName: 'Nintendo Switch',
       ejsCore: '',
-      archiveId: '',
-      archiveIds: [],
+      archiveId: 'romset-backup-switch',
+      archiveIds: switchPublicArchiveIds,
       libretroRepo: '',
-      extensions: ['.nsp', '.xci'],
+      extensions: ['.nsp', '.xci', '.nsz'],
       accentHex: 0xFFEF4444,
       yearRange: '2017–2026',
       isRetroOnly: false,
@@ -775,7 +828,7 @@ class ArcadeCatalogService extends ChangeNotifier {
   static String buildLibretroBoxartUrl(String libretroRepo, String rawName) {
     var base = rawName.replaceAll(
       RegExp(
-          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|xiso|xex|3ds|cci|cxi|cdi|gdi|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
+          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|pbp|iso|xiso|xex|god|3ds|cci|cxi|cdi|gdi|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci|nsz)$',
           caseSensitive: false),
       '',
     );
@@ -801,7 +854,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         rawFileName.contains('/') ? rawFileName.split('/').last : rawFileName;
     var s = baseName.replaceAll(
       RegExp(
-          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|3ds|cci|cxi|cdi|gdi|iso|xiso|xex|cso|pbp|cue|img|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci)$',
+          r'\.(zip|7z|sfc|smc|gba|gbc|gb|nes|z64|n64|v64|md|gen|bin|chd|nds|3ds|cci|cxi|cdi|gdi|iso|xiso|xex|god|cso|pbp|cue|img|rvz|wbfs|ciso|gcm|wua|wud|wux|nsp|xci|nsz)$',
           caseSensitive: false),
       '',
     );
@@ -1410,6 +1463,671 @@ class ArcadeCatalogService extends ChangeNotifier {
           badge: 'Emulador externo',
           rating: 4.8,
           maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_picross_s_genesis',
+          title: 'Picross S Genesis and Master System Edition',
+          consoleId: 'switch',
+          archiveId: 'nspgames',
+          fileName: 'Picross S Genesis and Master System Edition [010089701567A000][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/nspgames/Picross%20S%20Genesis%20and%20Master%20System%20Edition%20%5B010089701567A000%5D%5Bv0%5D.nsp',
+          sizeBytes: 179760464,
+          genre: 'Puzzle',
+          year: '2021',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_cuphead',
+          title: 'Cuphead',
+          consoleId: 'switch',
+          archiveId: 'cuphead-0100-a-5-c-00-d-162000v-0-switch-xci.com',
+          fileName: 'Cuphead [0100A5C00D162000][v0] Switch-xci.com.nsp',
+          sourceUrl:
+              'https://archive.org/download/cuphead-0100-a-5-c-00-d-162000v-0-switch-xci.com/Cuphead%20%5B0100A5C00D162000%5D%5Bv0%5D%20Switch-xci.com.nsp',
+          sizeBytes: 3481747904,
+          genre: 'Plataformas',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          isFeatured: true,
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_dark_souls_remastered',
+          title: 'Dark Souls: Remastered',
+          consoleId: 'switch',
+          archiveId: 'dark-soulstm-remastered-01004-ab-00-a-260000v-0-nka-nc-nt',
+          fileName: 'DARK SOULS™_ REMASTERED [01004AB00A260000][v0] [NKA][NC][NT].xci',
+          sourceUrl:
+              'https://archive.org/download/dark-soulstm-remastered-01004-ab-00-a-260000v-0-nka-nc-nt/DARK%20SOULS%E2%84%A2_%20REMASTERED%20%5B01004AB00A260000%5D%5Bv0%5D%20%5BNKA%5D%5BNC%5D%5BNT%5D.xci',
+          sizeBytes: 7985954816,
+          genre: 'Aventura / RPG',
+          year: '2018',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          isFeatured: true,
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_sports',
+          title: 'Nintendo Switch Sports',
+          consoleId: 'switch',
+          archiveId: 'nintendo-switch-sports-xci-v1.4.0',
+          fileName: 'NSS [0100D2F00D5C0000] [v524288] (1G+1U).xci',
+          sourceUrl:
+              'https://archive.org/download/nintendo-switch-sports-xci-v1.4.0/NSS%20%5B0100D2F00D5C0000%5D%20%5Bv524288%5D%20%281G%2B1U%29.xci',
+          sizeBytes: 3232768000,
+          genre: 'Deportes',
+          year: '2022',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          isFeatured: true,
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_grandia_hd',
+          title: 'Grandia HD Collection',
+          consoleId: 'switch',
+          archiveId: 'copy-of-grandia-hd-collection-0100-e-0600-bbc-8000v-0-switch-bounty',
+          fileName: 'Copy of GRANDIA HD Collection [0100E0600BBC8000][v0][SwitchBounty].nsp',
+          sourceUrl:
+              'https://archive.org/download/copy-of-grandia-hd-collection-0100-e-0600-bbc-8000v-0-switch-bounty/Copy%20of%20GRANDIA%20HD%20Collection%20%5B0100E0600BBC8000%5D%5Bv0%5D%5BSwitchBounty%5D.nsp',
+          sizeBytes: 8390242191,
+          genre: 'RPG',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_castlevania_sotn',
+          title: 'Castlevania: Symphony of the Night',
+          consoleId: 'switch',
+          archiveId: 'castlevania-symphony-of-the-night-0153950537-f-7-e-000v-0',
+          fileName: 'Castlevania Symphony Of The Night [0153950537F7E000][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/castlevania-symphony-of-the-night-0153950537-f-7-e-000v-0/Castlevania%20Symphony%20Of%20The%20Night%20%5B0153950537F7E000%5D%5Bv0%5D.nsp',
+          sizeBytes: 610892528,
+          genre: 'Acción',
+          year: '2024',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_guilty_gear',
+          title: 'Guilty Gear',
+          consoleId: 'switch',
+          archiveId: 'guilty-gear-010045-b-00-c-702000v-0-switch-xci.com',
+          fileName: 'GUILTY GEAR [010045B00C702000][v0] Switch-xci.com.nsp',
+          sourceUrl:
+              'https://archive.org/download/guilty-gear-010045-b-00-c-702000v-0-switch-xci.com/GUILTY%20GEAR%20%5B010045B00C702000%5D%5Bv0%5D%20Switch-xci.com.nsp',
+          sizeBytes: 434854303,
+          genre: 'Peleas',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_rec_room',
+          title: 'Rec Room',
+          consoleId: 'switch',
+          archiveId: 'RecRoom-NS1-Base',
+          fileName: 'Rec Room [010044901F00E000][v0][Base].nsp',
+          sourceUrl:
+              'https://archive.org/download/RecRoom-NS1-Base/Rec%20Room%20%5B010044901F00E000%5D%5Bv0%5D%5BBase%5D.nsp',
+          sizeBytes: 2511470977,
+          genre: 'Acción',
+          year: '2024',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_warioware_move_it',
+          title: 'WarioWare: Move It!',
+          consoleId: 'switch',
+          archiveId: 'JoOdoru',
+          fileName: 'warioware-move-it-[010045b018ec2000][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/JoOdoru/warioware-move-it-%5B010045b018ec2000%5D%5Bv0%5D.nsp',
+          sizeBytes: 1403913040,
+          genre: 'Party',
+          year: '2023',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_lego_worlds',
+          title: 'LEGO Worlds',
+          consoleId: 'switch',
+          archiveId: 'lego-worlds-0100838002-aea-000-usv-0',
+          fileName: 'LEGO Worlds[0100838002AEA000][US][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/lego-worlds-0100838002-aea-000-usv-0/LEGO%20Worlds%5B0100838002AEA000%5D%5BUS%5D%5Bv0%5D.nsp',
+          sizeBytes: 2217408353,
+          genre: 'Aventura',
+          year: '2017',
+          region: 'USA',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_torchlight_ii',
+          title: 'Torchlight II',
+          consoleId: 'switch',
+          archiveId: 'torchlight-ii-nsp-pt-br',
+          fileName: 'Torchlight II [010090400D366000][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/torchlight-ii-nsp-pt-br/Torchlight%20II%20%5B010090400D366000%5D%5Bv0%5D.nsp',
+          sizeBytes: 1734968074,
+          genre: 'RPG',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_unrailed',
+          title: 'Unrailed!',
+          consoleId: 'switch',
+          archiveId: 'unrailed-010042-c-011476000v-0-base',
+          fileName: 'Unrailed [010042C011476000][v0][Base].nsp',
+          sourceUrl:
+              'https://archive.org/download/unrailed-010042-c-011476000v-0-base/Unrailed%20%5B010042C011476000%5D%5Bv0%5D%5BBase%5D.nsp',
+          sizeBytes: 539183376,
+          genre: 'Party',
+          year: '2020',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_cave_story_plus',
+          title: 'Cave Story+',
+          consoleId: 'switch',
+          archiveId: 'cave-story-nsp',
+          fileName: 'Cave Story+ [0100a55003b5c000] [v0] [EU].nsp',
+          sourceUrl:
+              'https://archive.org/download/cave-story-nsp/Cave%20Story%2B%20%5B0100a55003b5c000%5D%20%5Bv0%5D%20%5BEU%5D.nsp',
+          sizeBytes: 141412609,
+          genre: 'Plataformas',
+          year: '2017',
+          region: 'Europa',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_cave_story_santa',
+          title: 'Cave Story\'s Secret Santa',
+          consoleId: 'switch',
+          archiveId: 'cavestorysecretsantaswitch',
+          fileName: 'Cave Story\'s Secret Santa v0 (0100310017088000) (BASE).nsp',
+          sourceUrl:
+              'https://archive.org/download/cavestorysecretsantaswitch/Cave%20Story%27s%20Secret%20Santa%20v0%20%280100310017088000%29%20%28BASE%29.nsp',
+          sizeBytes: 109088000,
+          genre: 'Plataformas',
+          year: '2021',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_arcaea',
+          title: 'Arcaea',
+          consoleId: 'switch',
+          archiveId: 'arcaea-nsp',
+          fileName: 'Arcaea [0100E680149DC000][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/arcaea-nsp/Arcaea%20%5B0100E680149DC000%5D%5Bv0%5D.nsp',
+          sizeBytes: 882871620,
+          genre: 'Ritmo',
+          year: '2021',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_girls_und_panzer',
+          title: 'Girls und Panzer: Dream Tank Match DX',
+          consoleId: 'switch',
+          archiveId: 'girls-und-panzer-dream-tank-match-dx-01006-dd-00-cc-96800v-0',
+          fileName: 'GIRLS und PANZER Dream Tank Match DX [01006DD00CC96800][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/girls-und-panzer-dream-tank-match-dx-01006-dd-00-cc-96800v-0/GIRLS%20und%20PANZER%20Dream%20Tank%20Match%20DX%20%5B01006DD00CC96800%5D%5Bv0%5D.nsp',
+          sizeBytes: 6698508538,
+          genre: 'Acción',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_last_hope',
+          title: 'The Last Hope: Dead Zone Survival',
+          consoleId: 'switch',
+          archiveId: 'the-last-hope-dead-zone-survival-010088801-bdbc-000v-0-eu',
+          fileName: 'The Last Hope - Dead Zone Survival [010088801BDBC000][v0][EU].nsp',
+          sourceUrl:
+              'https://archive.org/download/the-last-hope-dead-zone-survival-010088801-bdbc-000v-0-eu/The%20Last%20Hope%20-%20Dead%20Zone%20Survival%20%5B010088801BDBC000%5D%5Bv0%5D%5BEU%5D.nsp',
+          sizeBytes: 2481444688,
+          genre: 'Acción',
+          year: '2023',
+          region: 'Europa',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_am2r_1_5_5',
+          title: 'AM2R 1.5.5',
+          consoleId: 'switch',
+          archiveId: 'am-2-r-1.5.5-0111110233330000',
+          fileName: 'AM2R 1.5.5 [0111110233330000].nsp',
+          sourceUrl:
+              'https://archive.org/download/am-2-r-1.5.5-0111110233330000/AM2R%201.5.5%20%5B0111110233330000%5D.nsp',
+          sizeBytes: 231770840,
+          genre: 'Acción',
+          year: '2020',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_mina_the_hollower',
+          title: 'Mina the Hollower',
+          consoleId: 'switch',
+          archiveId: 'romset-backup-switch',
+          fileName: 'Mina the Hollower [0100DCD01F306000][v0].nsp',
+          sourceUrl:
+              'https://archive.org/download/romset-backup-switch/Mina%20the%20Hollower%20%5B0100DCD01F306000%5D%5Bv0%5D.nsp',
+          sizeBytes: 875425557,
+          genre: 'Acción',
+          year: '2025',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_quake',
+          title: 'Quake',
+          consoleId: 'switch',
+          archiveId: 'romset-backup-switch',
+          fileName: 'QUAKE.xci',
+          sourceUrl:
+              'https://archive.org/download/romset-backup-switch/QUAKE.xci',
+          sizeBytes: 1314963456,
+          genre: 'Acción',
+          year: '2021',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_super_kirby_clash',
+          title: 'Super Kirby Clash',
+          consoleId: 'switch',
+          archiveId: 'romset-backup-switch',
+          fileName: 'Super Kirby Clash.nsp',
+          sourceUrl:
+              'https://archive.org/download/romset-backup-switch/Super%20Kirby%20Clash.nsp',
+          sizeBytes: 1153649488,
+          genre: 'Acción',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_jay_and_silent_bob',
+          title: 'Jay and Silent Bob: Chronic Blunt Punch',
+          consoleId: 'switch',
+          archiveId: 'romset-backup-switch',
+          fileName: 'Jay and Silent Bob Chronic Blunt Punch.nsp',
+          sourceUrl:
+              'https://archive.org/download/romset-backup-switch/Jay%20and%20Silent%20Bob%20Chronic%20Blunt%20Punch.nsp',
+          sizeBytes: 525845269,
+          genre: 'Acción',
+          year: '2025',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_dead_by_daylight',
+          title: 'Dead by Daylight',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Dead by Daylight [01004C400CF96000][v0].xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Dead%20by%20Daylight%20%5B01004C400CF96000%5D%5Bv0%5D.xci',
+          sizeBytes: 6395860992,
+          genre: 'Acción',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_pokemon_brilliant_diamond',
+          title: 'Pokémon Brilliant Diamond',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Pok__mon Brilliant Diamond [0100000011D90000][v0].xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Pok__mon%20Brilliant%20Diamond%20%5B0100000011D90000%5D%5Bv0%5D.xci',
+          sizeBytes: 4997734912,
+          genre: 'RPG',
+          year: '2021',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          isFeatured: true,
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_civilization_vi',
+          title: 'Sid Meier\'s Civilization VI',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Sid Meier\'s Civilization VI [010044500C182000][v0].xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Sid%20Meier%27s%20Civilization%20VI%20%5B010044500C182000%5D%5Bv0%5D.xci',
+          sizeBytes: 5644508672,
+          genre: 'Estrategia',
+          year: '2018',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_sonic_mania',
+          title: 'Sonic Mania',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Sonic Mania v131072 (01009AA000FAA000).xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Sonic%20Mania%20v131072%20%2801009AA000FAA000%29.xci',
+          sizeBytes: 786139648,
+          genre: 'Plataformas',
+          year: '2017',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          isFeatured: true,
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_friday_the_13th',
+          title: 'Friday the 13th: The Game',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Friday the 13th_ The Game v0 (010092A00C4B6000).xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Friday%20the%2013th_%20The%20Game%20v0%20%28010092A00C4B6000%29.xci',
+          sizeBytes: 4185388032,
+          genre: 'Acción',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_zombie_army_4',
+          title: 'Zombie Army 4: Dead War',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Zombie Army 4 Dead War [BASE].nsp',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Zombie%20Army%204%20Dead%20War%20%5BBASE%5D.nsp',
+          sizeBytes: 6480909697,
+          genre: 'Acción',
+          year: '2022',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_gi_joe',
+          title: 'G.I. Joe: Operation Blackout',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'G.I. Joe_ Operation Blackout [0100EB10108EA000][v0].xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/G.I.%20Joe_%20Operation%20Blackout%20%5B0100EB10108EA000%5D%5Bv0%5D.xci',
+          sizeBytes: 6455008256,
+          genre: 'Acción',
+          year: '2020',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 4,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_star_wars_pinball',
+          title: 'Star Wars Pinball',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Star Wars Pinball [BASE].nsp',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Star%20Wars%20Pinball%20%5BBASE%5D.nsp',
+          sizeBytes: 1444367919,
+          genre: 'Arcade',
+          year: '2019',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_fnaf_help_wanted',
+          title: 'Five Nights at Freddy\'s: Help Wanted',
+          consoleId: 'switch',
+          archiveId: 'friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000',
+          fileName: 'Five Nights at Freddy\'s_ Help Wanted [0100F7901118C000][v131072].xci',
+          sourceUrl:
+              'https://archive.org/download/friday-the-13th-the-game-v-0-010092-a-00-c-4-b-6000/Five%20Nights%20at%20Freddy%27s_%20Help%20Wanted%20%5B0100F7901118C000%5D%5Bv131072%5D.xci',
+          sizeBytes: 14623289344,
+          genre: 'Acción',
+          year: '2020',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 1,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_sega_rally',
+          title: 'Sega Rally Championship',
+          consoleId: 'switch',
+          archiveId: 'sega-rally-championship-saturn',
+          fileName: 'Sega Rally Championship_saturn.nsp',
+          sourceUrl:
+              'https://archive.org/download/sega-rally-championship-saturn/Sega%20Rally%20Championship_saturn.nsp',
+          sizeBytes: 514206936,
+          genre: 'Carreras',
+          year: '2024',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
+          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+        ),
+        ArcadeGame(
+          id: 'switch_contra_legacy',
+          title: 'Contra: Legacy of War',
+          consoleId: 'switch',
+          archiveId: 'contra-legacy-of-war-saturn',
+          fileName: 'Contra Legacy of War_saturn.nsp',
+          sourceUrl:
+              'https://archive.org/download/contra-legacy-of-war-saturn/Contra%20Legacy%20of%20War_saturn.nsp',
+          sizeBytes: 484666584,
+          genre: 'Acción',
+          year: '2024',
+          region: 'Global',
+          description:
+              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+          boxartUrl: '',
+          badge: 'Emulador externo',
+          rating: 4.5,
+          maxPlayers: 2,
           multiplayerNote: 'Abre en Eden / Citron / Sudachi',
         ),
       ];
@@ -3747,6 +4465,14 @@ class ArcadeCatalogService extends ChangeNotifier {
             return const <ArcadeGame>[];
           }),
         );
+        if (console.isHeavyPlatform) {
+          final verifiedClassics = heavyClassics
+              .where((g) => g.consoleId == console.id && !g.isPendingRom)
+              .toList();
+          if (verifiedClassics.isNotEmpty) {
+            batches.add(verifiedClassics);
+          }
+        }
         var games = mergeArchiveGames(batches);
         if (games.isNotEmpty) {
           // En SNES fusionamos la compilación pública de 600+ traducciones al Español
@@ -3881,11 +4607,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       'taitofx1.zip',
       'tps.zip',
     };
-    final maxAllowedBytes = console.id == 'ps2'
-        ? 5 * 1024 * 1024 * 1024
-        : (console.id == 'wiiu'
-            ? 6 * 1024 * 1024 * 1024
-            : (console.id == 'psp' ? 2048 * 1024 * 1024 : 256 * 1024 * 1024));
+    final maxAllowedBytes = maxAllowedBytesForConsole(console.id);
 
     final bestByTitle = <String, (int, ArcadeGame)>{};
     for (final raw in files) {

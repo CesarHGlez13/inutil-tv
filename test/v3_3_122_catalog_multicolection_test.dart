@@ -65,16 +65,18 @@ void main() {
       expect(wiiu.effectiveArchiveIds, equals(wiiu.archiveIds));
     });
 
-    test('Xbox, Xbox 360, Xbox One y Switch mantienen archiveIds vacíos', () {
-      for (final id in ['xbox', 'xbox360', 'xbox_one', 'switch']) {
+    test('Xbox One mantiene archiveIds vacíos; Xbox/360/Switch usan colecciones públicas', () {
+      final xboxOne = ArcadeCatalogService.consoleById('xbox_one');
+      expect(xboxOne.archiveId, isEmpty);
+      expect(xboxOne.archiveIds, isEmpty);
+      expect(xboxOne.effectiveArchiveIds, isEmpty);
+
+      for (final id in ['xbox', 'xbox360', 'switch']) {
         final c = ArcadeCatalogService.consoleById(id);
-        expect(c.archiveId, isEmpty, reason: '$id archiveId debe ser vacío');
-        expect(c.archiveIds, isEmpty, reason: '$id archiveIds debe ser vacío');
-        expect(
-          c.effectiveArchiveIds,
-          isEmpty,
-          reason: '$id effectiveArchiveIds debe ser vacío',
-        );
+        expect(c.archiveId, isNotEmpty, reason: '$id archiveId debe ser no vacío');
+        expect(c.archiveIds, isNotEmpty, reason: '$id archiveIds debe ser no vacío');
+        expect(c.archiveIds.first, equals(c.archiveId));
+        expect(c.effectiveArchiveIds, equals(c.archiveIds));
       }
     });
 
