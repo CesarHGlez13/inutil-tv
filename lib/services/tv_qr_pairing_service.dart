@@ -7,8 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:pointycastle/export.dart';
 
 import 'firebase_auth_service.dart';
-import 'license_guard.dart';
+import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
+import 'license_guard.dart';
 
 /// Sesión activa de vinculación QR en la Smart TV.
 class TvQrPairingSession {
@@ -16,12 +17,14 @@ class TvQrPairingSession {
   final Uint8List secretKey;
   final String qrUri;
   final DateTime expiresAt;
+  final List<String> activeBaseUrls;
 
   const TvQrPairingSession({
     required this.code,
     required this.secretKey,
     required this.qrUri,
     required this.expiresAt,
+    this.activeBaseUrls = const [],
   });
 
   /// Código formateado para mostrar en pantalla (`XXXX-XXXX`).
@@ -199,6 +202,26 @@ class TvQrPairingService {
     return diff == 0;
   }
 
+  /// Orden de endpoints para `tv_pairing/*`:
+  ///  1. `api.inutix.com` (o `FB_CLOUD_RELAY_HOST` explícito): canal
+  ///     autoritativo compartido entre TV sin sesión y celulares `inutix_*`,
+  ///     evitando split-brain en builds sin `--dart-define=FB_CLOUD_RELAY_HOST`
+  ///     (como `tool/build_tv_light.sh`).
+  ///  2. `firestore.googleapis.com` directo: respaldo para compatibilidad con
+  ///     celulares/TVs legacy con JWT de Firebase o si `api.inutix.com` no
+  ///     responde. Nunca se usa `backup.inutix.com` porque exige Bearer.
+  List<String> _pairingBaseUrls({bool includeDirectGoogle = true}) {
+    if (FirebaseConfig.useEmulator) {
+      return [FirebaseConfig.directFirestoreBaseUrl];
+    }
+    final urls = <String>[FirebaseConfig.inutixRelayFirestoreBaseUrl];
+    final direct = FirebaseConfig.directFirestoreBaseUrl;
+    if (includeDirectGoogle && !urls.contains(direct)) {
+      urls.add(direct);
+    }
+    return urls;
+  }
+
   // ---------------------------------------------------------------------------
   // 2. FLUJO EN SMART TV (crear sesión QR + esperar aprobación)
   // ---------------------------------------------------------------------------
@@ -207,31 +230,62 @@ class TvQrPairingService {
     final key = generateSecretKey();
     final now = DateTime.now();
     final expiresAt = now.add(sessionTtl);
-
-    try {
-      final ok = await InutilFirestoreService.instance.setDocument(
-        'tv_pairing/$code',
-        {
-          'status': 'pending',
-          'deviceId': InutilAuthService.instance.deviceId,
-          'deviceName': InutilAuthService.instance.deviceName,
-          'createdAt': now,
-          'expiresAt': expiresAt,
-        },
-        merge: false,
-        overrideToken: '',
+    final path = 'tv_pairing/$code';
+    final payload = <String, dynamic>{
+      'status': 'pending',
+      'deviceId': InutilAuthService.instance.deviceId,
+      'deviceName': InutilAuthService.instance.deviceName,
+      'createdAt': now,
+      'expiresAt': expiresAt,
+    };
+    final targets = _pairingBaseUrls();
+    final results = await Future.wait(
+      targets.map((baseUrl) async {
+        try {
+          final ok = await InutilFirestoreService.instance.setDocument(
+            path,
+            payload,
+            merge: false,
+            overrideToken: '',
+            baseUrlOverride: baseUrl,
+          );
+          if (!ok) {
+            debugPrint(
+              '[TvQrPairing] No se pudo crear sesión QR $code en $baseUrl (setDocument=false)',
+            );
+          }
+          return ok;
+        } catch (e) {
+          debugPrint(
+            '[TvQrPairing] No se pudo crear sesión QR $code en $baseUrl: $e',
+          );
+          return false;
+        }
+      }),
+    );
+    final activeBaseUrls = <String>[
+      for (var i = 0; i < targets.length; i++)
+        if (results[i]) targets[i],
+    ];
+    if (activeBaseUrls.isEmpty) return null;
+    debugPrint(
+      '[TvQrPairing] Sesión QR $code creada en '
+      '${activeBaseUrls.map((u) => Uri.parse(u).host).join(', ')} '
+      '(expira ${expiresAt.toUtc().toIso8601String()})',
+    );
+    if (targets.isNotEmpty && !activeBaseUrls.contains(targets.first)) {
+      debugPrint(
+        '[TvQrPairing] AVISO: $code no quedó en ${targets.first}; '
+        'móviles inutix_* no podrán aprobarlo.',
       );
-      if (!ok) return null;
-      return TvQrPairingSession(
-        code: code,
-        secretKey: key,
-        qrUri: buildQrUri(code, key),
-        expiresAt: expiresAt,
-      );
-    } catch (e) {
-      debugPrint('[TvQrPairing] No se pudo crear sesión QR: $e');
-      return null;
     }
+    return TvQrPairingSession(
+      code: code,
+      secretKey: key,
+      qrUri: buildQrUri(code, key),
+      expiresAt: expiresAt,
+      activeBaseUrls: activeBaseUrls,
+    );
   }
 
   /// Consulta una vez si el celular ya aprobó el código QR.
@@ -241,54 +295,73 @@ class TvQrPairingService {
   /// - otro texto si ocurrió un error para mostrar en pantalla.
   Future<String?> pollAndCompleteTvSession(TvQrPairingSession session) async {
     if (session.isExpired) return 'EXPIRED';
-    try {
-      final doc = await InutilFirestoreService.instance.getDocument(
-        'tv_pairing/${session.code}',
-        overrideToken: '',
-      );
-      if (doc == null) return null;
-      final status = (doc['status'] ?? '').toString();
-      if (status != 'approved') return null;
+    final path = 'tv_pairing/${session.code}';
+    final targets = session.activeBaseUrls.isNotEmpty
+        ? session.activeBaseUrls
+        : _pairingBaseUrls();
 
-      final encrypted = (doc['payload'] ?? '').toString();
-      if (encrypted.isEmpty) return null;
+    for (final baseUrl in targets) {
+      try {
+        final doc = await InutilFirestoreService.instance.getDocument(
+          path,
+          overrideToken: '',
+          baseUrlOverride: baseUrl,
+        );
+        if (doc == null) continue;
+        final status = (doc['status'] ?? '').toString();
+        if (status != 'approved') continue;
 
-      final mode = (doc['mode'] ?? 'qr').toString();
-      final decryptKey = mode == 'code'
-          ? deriveManualCodeKey(session.code)
-          : session.secretKey;
-      final payload = decryptPayload(encrypted, decryptKey);
-      // Limpiar inmediatamente el sobre temporal tras leerlo
-      unawaited(cleanupTvSession(session.code));
+        final encrypted = (doc['payload'] ?? '').toString();
+        if (encrypted.isEmpty) continue;
 
-      if (payload == null) {
-        return 'No se pudo validar el código de vinculación. Genera uno nuevo.';
+        final mode = (doc['mode'] ?? 'qr').toString();
+        final decryptKey = mode == 'code'
+            ? deriveManualCodeKey(session.code)
+            : session.secretKey;
+        final payload = decryptPayload(encrypted, decryptKey);
+        // Limpiar inmediatamente el sobre temporal en todos los nodos activos
+        unawaited(cleanupTvSession(session.code, baseUrls: targets));
+
+        if (payload == null) {
+          return 'No se pudo validar el código de vinculación. Genera uno nuevo.';
+        }
+
+        final refreshToken = (payload['refreshToken'] ?? '').toString();
+        final uid = (payload['uid'] ?? '').toString();
+        final email = (payload['email'] ?? '').toString();
+        final displayName = (payload['displayName'] ?? '').toString();
+        final err = await InutilAuthService.instance.signInWithPairedRefreshToken(
+          refreshToken,
+          uidHint: uid,
+          emailHint: email,
+          displayNameHint: displayName,
+        );
+        return err ?? 'OK';
+      } catch (e) {
+        debugPrint('[TvQrPairing] Error consultando sesión QR en $baseUrl: $e');
       }
-
-      final refreshToken = (payload['refreshToken'] ?? '').toString();
-      final uid = (payload['uid'] ?? '').toString();
-      final email = (payload['email'] ?? '').toString();
-      final displayName = (payload['displayName'] ?? '').toString();
-      final err = await InutilAuthService.instance.signInWithPairedRefreshToken(
-        refreshToken,
-        uidHint: uid,
-        emailHint: email,
-        displayNameHint: displayName,
-      );
-      return err ?? 'OK';
-    } catch (e) {
-      debugPrint('[TvQrPairing] Error consultando sesión QR: $e');
-      return null;
     }
+    return null;
   }
 
-  Future<void> cleanupTvSession(String code) async {
-    try {
-      await InutilFirestoreService.instance.deleteDocument(
-        'tv_pairing/$code',
-        overrideToken: '',
-      );
-    } catch (_) {}
+  Future<void> cleanupTvSession(
+    String code, {
+    List<String>? baseUrls,
+  }) async {
+    final targets = (baseUrls != null && baseUrls.isNotEmpty)
+        ? baseUrls
+        : _pairingBaseUrls();
+    await Future.wait(
+      targets.map((baseUrl) async {
+        try {
+          await InutilFirestoreService.instance.deleteDocument(
+            'tv_pairing/$code',
+            overrideToken: '',
+            baseUrlOverride: baseUrl,
+          );
+        } catch (_) {}
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -301,61 +374,15 @@ class TvQrPairingService {
     if (parsed == null) {
       return 'Este código QR no corresponde a Inutix TV.';
     }
-
-    final auth = InutilAuthService.instance;
-    final initialUser = auth.currentUser;
-    if (initialUser == null || initialUser.refreshToken.isEmpty) {
-      return 'Necesitas tener sesión iniciada en tu celular para vincular la TV.';
-    }
-    final verdict = LicenseGuard.check(ProtectedFeature.qrPairingApproval);
-    if (!verdict.allowed) {
-      return verdict.reason;
-    }
-    if (!InutilAuthService.isInutixToken(initialUser.refreshToken)) {
-      await auth.ensureFreshIdToken();
-    }
-    final user = auth.currentUser ?? initialUser;
-
-    try {
-      final existing = await InutilFirestoreService.instance.getDocument(
-        'tv_pairing/${parsed.code}',
-      );
-      if (existing == null) {
-        return 'El código expiró o ya fue usado. Genera uno nuevo en tu TV.';
-      }
-      if (existing['status'] != 'pending') {
-        return 'Este código ya fue utilizado. Genera uno nuevo en tu TV.';
-      }
-
-      final encrypted = encryptPayload(
-        {
-          'refreshToken': user.refreshToken,
-          'email': user.email,
-          'displayName': user.displayName,
-          'uid': user.uid,
-        },
-        parsed.secretKey,
-      );
-
-      final ok = await InutilFirestoreService.instance.setDocument(
-        'tv_pairing/${parsed.code}',
-        {
-          'status': 'approved',
-          'mode': 'qr',
-          'payload': encrypted,
-          'approvedByUid': user.uid,
-          'approvedAt': DateTime.now(),
-        },
-        merge: true,
-      );
-      if (!ok) {
-        return 'No se pudo autorizar la TV. Verifica tu conexión e intenta de nuevo.';
-      }
-      return null;
-    } catch (e) {
-      debugPrint('[TvQrPairing] Error aprobando TV: $e');
-      return 'Error de conexión al vincular la TV. Intenta de nuevo.';
-    }
+    return _approvePairing(
+      code: parsed.code,
+      secretKey: parsed.secretKey,
+      mode: 'qr',
+      missingMessage:
+          'El código expiró o ya fue usado. Genera uno nuevo en tu TV.',
+      usedMessage: 'Este código ya fue utilizado. Genera uno nuevo en tu TV.',
+      errorLogLabel: 'Error aprobando TV',
+    );
   }
 
   /// Alternativa sin cámara: vincula la Smart TV escribiendo el código de 8
@@ -365,7 +392,25 @@ class TvQrPairingService {
     if (code.length != 8) {
       return 'Escribe los 8 caracteres que muestra tu Smart TV (ej. 33JL-YR6D).';
     }
+    return _approvePairing(
+      code: code,
+      secretKey: deriveManualCodeKey(code),
+      mode: 'code',
+      missingMessage:
+          'No se encontró ese código en tu TV o ya expiró. Genera uno nuevo en la tele.',
+      usedMessage: 'Este código ya fue usado. Genera uno nuevo en tu TV.',
+      errorLogLabel: 'Error aprobando TV por código',
+    );
+  }
 
+  Future<String?> _approvePairing({
+    required String code,
+    required Uint8List secretKey,
+    required String mode,
+    required String missingMessage,
+    required String usedMessage,
+    required String errorLogLabel,
+  }) async {
     final auth = InutilAuthService.instance;
     final initialUser = auth.currentUser;
     if (initialUser == null || initialUser.refreshToken.isEmpty) {
@@ -379,16 +424,42 @@ class TvQrPairingService {
       await auth.ensureFreshIdToken();
     }
     final user = auth.currentUser ?? initialUser;
+    final isInutixSession = InutilAuthService.isInutixToken(user.idToken) ||
+        InutilAuthService.isInutixToken(user.refreshToken);
+    final targets = _pairingBaseUrls(includeDirectGoogle: !isInutixSession);
+    final path = 'tv_pairing/$code';
 
     try {
-      final existing = await InutilFirestoreService.instance.getDocument(
-        'tv_pairing/$code',
-      );
-      if (existing == null) {
-        return 'No se encontró ese código en tu TV o ya expiró. Genera uno nuevo en la tele.';
+      Map<String, dynamic>? existing;
+      String? matchedBaseUrl;
+      var hadError = false;
+      for (final baseUrl in targets) {
+        try {
+          final doc = await InutilFirestoreService.instance.getDocument(
+            path,
+            baseUrlOverride: baseUrl,
+          );
+          if (doc != null) {
+            existing = doc;
+            matchedBaseUrl = baseUrl;
+            break;
+          }
+          debugPrint(
+            '[TvQrPairing] Código $code no encontrado (404) en $baseUrl',
+          );
+        } catch (e) {
+          hadError = true;
+          debugPrint('[TvQrPairing] Error leyendo $path en $baseUrl: $e');
+        }
+      }
+      if (existing == null || matchedBaseUrl == null) {
+        if (hadError) {
+          return 'Error de conexión al vincular la TV. Intenta de nuevo.';
+        }
+        return missingMessage;
       }
       if (existing['status'] != 'pending') {
-        return 'Este código ya fue usado. Genera uno nuevo en tu TV.';
+        return usedMessage;
       }
 
       final encrypted = encryptPayload(
@@ -398,26 +469,27 @@ class TvQrPairingService {
           'displayName': user.displayName,
           'uid': user.uid,
         },
-        deriveManualCodeKey(code),
+        secretKey,
       );
 
       final ok = await InutilFirestoreService.instance.setDocument(
-        'tv_pairing/$code',
+        path,
         {
           'status': 'approved',
-          'mode': 'code',
+          'mode': mode,
           'payload': encrypted,
           'approvedByUid': user.uid,
           'approvedAt': DateTime.now(),
         },
         merge: true,
+        baseUrlOverride: matchedBaseUrl,
       );
       if (!ok) {
         return 'No se pudo autorizar la TV. Verifica tu conexión e intenta de nuevo.';
       }
       return null;
     } catch (e) {
-      debugPrint('[TvQrPairing] Error aprobando TV por código: $e');
+      debugPrint('[TvQrPairing] $errorLogLabel: $e');
       return 'Error de conexión al vincular la TV. Intenta de nuevo.';
     }
   }

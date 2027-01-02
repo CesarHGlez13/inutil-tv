@@ -1,4 +1,3 @@
-import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 import '../services/arcade_boxart_index.dart';
@@ -73,9 +72,10 @@ class ArcadeBoxartCanvas extends StatelessWidget {
   Widget _buildArtwork(BuildContext context) {
     final fallback = _buildTypographicFallback();
     final idx = ArcadeBoxartIndex.instance;
-    // Espera ~20 ms a que el índice local comprimido cargue antes de disparar
-    // peticiones de red con nombres sin resolver que generarían 404 innecesarios.
-    if (!idx.isLoaded && idx.isLoading) {
+    // Espera a que el índice local comprimido cargue (en isolate) solo para ROMs
+    // dinámicas o sin URL curada, evitando 404 innecesarios y sin dejar en blanco
+    // los destacados ya verificados al entrar a Arcade.
+    if (!idx.isLoaded && idx.isLoading && (!game.isFeatured || game.boxartUrl.isEmpty)) {
       return fallback;
     }
     final boxartUrl = idx.isLoaded
@@ -135,14 +135,14 @@ class ArcadeBoxartCanvas extends StatelessWidget {
       return Stack(
         fit: StackFit.expand,
         children: [
-          // Capa ambiental de fondo (llena el 2:3 con la paleta real del juego)
-          ImageFiltered(
-            imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          // Capa ambiental de fondo sin blur GPU costoso (mantiene la paleta real del juego sin saveLayer jank)
+          Opacity(
+            opacity: 0.24,
             child: Transform.scale(
               scale: 1.18,
               child: FastArtwork(
                 url: boxartUrl,
-                tier: ArtworkTier.poster,
+                tier: ArtworkTier.thumbnail,
                 cacheWidth: 160,
                 fit: BoxFit.cover,
                 placeholder: ambientFallback,
@@ -617,13 +617,22 @@ class _ArcadePosterCardState extends State<ArcadePosterCard> {
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: LinearProgressIndicator(
-                  value: widget.downloadState.progress > 0
-                      ? widget.downloadState.progress
-                      : null,
-                  minHeight: 3.5,
-                  backgroundColor: Colors.black54,
-                  color: accent,
+                child: ValueListenableBuilder<int>(
+                  valueListenable:
+                      ArcadeCatalogService.instance.downloadProgressNotifier,
+                  builder: (_, __, ___) {
+                    final live = ArcadeCatalogService.instance
+                        .downloadStateOf(widget.game.id);
+                    final p = live.isDownloading
+                        ? live.progress
+                        : widget.downloadState.progress;
+                    return LinearProgressIndicator(
+                      value: p > 0 ? p : null,
+                      minHeight: 3.5,
+                      backgroundColor: Colors.black54,
+                      color: accent,
+                    );
+                  },
                 ),
               ),
           ],

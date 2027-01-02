@@ -6,6 +6,7 @@ import '../services/arcade_catalog_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_device_kind_service.dart';
+import '../services/arcade_game_mode_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/artwork_cache_service.dart';
@@ -89,6 +90,18 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   int _visibleLimit = 60;
   int _lastFilteredCount = 0;
 
+  // Caché memoizada de pool, filtros y contadores: evita re-ordenar O(N log N)
+  // más de 22,000 juegos en cada rebuild o tick de interfaz.
+  String? _cachedPoolKey;
+  List<ArcadeGame> _cachedBasePool = const [];
+  int _cachedMpCount = 0;
+  int _cachedEspCount = 0;
+  int _cachedFavCount = 0;
+  int _cachedDlCount = 0;
+  String? _cachedFilterKey;
+  List<ArcadeGame> _cachedFilteredGames = const [];
+  bool _rebuildScheduled = false;
+
   bool get _hasAnyFilter =>
       _onlyMultiplayer ||
       _onlySpanish ||
@@ -147,6 +160,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   void initState() {
     super.initState();
     unawaited(_gateArcadeTrial());
+    unawaited(ArcadeGameModeService.instance.enterMenu(incrementDepth: true));
     _service.addListener(_onServiceChanged);
     _deviceKindService.addListener(_onDeviceKindChanged);
     _scrollCtrl.addListener(_onScroll);
@@ -202,16 +216,23 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
   }
 
   Future<void> _bootstrap() async {
-    unawaited(_deviceKindService.getDeviceKind());
+    final kind = await _deviceKindService.getDeviceKind();
     await _service.initialize();
-    unawaited(_service.loadConsoleCatalog('arcade'));
-    unawaited(_service.loadConsoleCatalog('ps1'));
-    unawaited(_service.loadConsoleCatalog('snes'));
-    unawaited(_service.loadConsoleCatalog('gba'));
+    if (!mounted) return;
+    for (final cid in const ['arcade', 'ps1', 'snes', 'gba']) {
+      if (kind.isConsoleVisible(cid)) {
+        unawaited(_service.loadConsoleCatalog(cid));
+      }
+    }
   }
 
   void _onServiceChanged() {
-    if (mounted) setState(() {});
+    if (!mounted || _rebuildScheduled) return;
+    _rebuildScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _rebuildScheduled = false;
+      if (mounted) setState(() {});
+    });
   }
 
   void _onScroll() {
@@ -224,6 +245,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   @override
   void dispose() {
+    unawaited(ArcadeGameModeService.instance.exitArcade(decrementDepth: true));
     _service.removeListener(_onServiceChanged);
     _deviceKindService.removeListener(_onDeviceKindChanged);
     _searchCtrl.dispose();
@@ -387,7 +409,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       if (_onlyMultiplayer && !g.isMultiplayer) return false;
       if (_onlySpanish && !g.isSpanish) return false;
       if (_onlyFavorites && !favIds.contains(g.id)) return false;
-      if (_onlyDownloaded && !_service.isDownloaded(g)) return false;
+      if (_onlyDownloaded && !_service.isDownloadedFast(g)) return false;
       if (_onlyFeatured && !g.isFeatured) return false;
       if (_selectedGenre != null && g.genre != _selectedGenre) return false;
       if (_selectedSaga != null &&
@@ -798,21 +820,59 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final elevated = AppColors.elevatedSurfaceFor(context);
     final border = AppColors.cardBorderFor(context);
 
-    final basePool = _consoleBasePool();
-    final games = _computeFilteredGames(basePool);
+    final poolKey =
+        '${_service.catalogVersion}|${_deviceKind.isTv}|${_deviceKind.totalRamGb}|'
+        '${ProfileService.instance.isKidsMode}|$_selectedConsole|$_searchQuery';
+    if (_cachedPoolKey != poolKey) {
+      final pool = _consoleBasePool();
+      final favIds = _service.favoriteIds;
+      var mp = 0;
+      var esp = 0;
+      var fav = 0;
+      var dl = 0;
+      for (final g in pool) {
+        if (g.isMultiplayer) mp++;
+        if (g.isSpanish) esp++;
+        if (favIds.contains(g.id)) fav++;
+        if (_service.isDownloadedFast(g)) dl++;
+      }
+      _cachedPoolKey = poolKey;
+      _cachedBasePool = pool;
+      _cachedMpCount = mp;
+      _cachedEspCount = esp;
+      _cachedFavCount = fav;
+      _cachedDlCount = dl;
+      _cachedFilterKey = null;
+    }
+    final basePool = _cachedBasePool;
+    final filterKey =
+        '$poolKey|$_onlyMultiplayer|$_onlySpanish|$_onlyFavorites|'
+        '$_onlyDownloaded|$_onlyFeatured|$_selectedGenre|$_selectedSaga|${_sortMode.index}';
+    if (_cachedFilterKey != filterKey) {
+      _cachedFilteredGames = _computeFilteredGames(basePool);
+      _cachedFilterKey = filterKey;
+    }
+    final games = _cachedFilteredGames;
     _lastFilteredCount = games.length;
     final visibleGames = games.take(_visibleLimit).toList();
 
-    // Contadores reales en vivo para la consola seleccionada
-    final mpCount = basePool.where((g) => g.isMultiplayer).length;
-    final espCount = basePool.where((g) => g.isSpanish).length;
-    final favIds = _service.favoriteIds;
-    final favCount = basePool.where((g) => favIds.contains(g.id)).length;
-    final dlCount = basePool.where((g) => _service.isDownloaded(g)).length;
+    // Contadores reales en vivo para la consola seleccionada (memoizados)
+    final mpCount = _cachedMpCount;
+    final espCount = _cachedEspCount;
+    final favCount = _cachedFavCount;
+    final dlCount = _cachedDlCount;
 
     final showEditorialDiscovery =
         _selectedConsole == 'all' && !_hasAnyFilter;
     final showConsoleHub = _selectedConsole != 'all' && !_hasAnyFilter;
+    final mpConsoleGames = (showConsoleHub && _consoleSupportsMp)
+        ? _railMultiplayerGames(consoleId: _selectedConsole)
+        : const <ArcadeGame>[];
+    final essentialsConsoleGames = showConsoleHub
+        ? _railGamesForConsoles([_selectedConsole], limit: 12)
+        : const <ArcadeGame>[];
+    final mpAllGames =
+        showEditorialDiscovery ? _railMultiplayerGames() : const <ArcadeGame>[];
     final isConsoleLoading = _selectedConsole != 'all' &&
         _service.isConsoleLoading(_selectedConsole);
     final screenW = MediaQuery.of(context).size.width;
@@ -1284,27 +1344,23 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     ),
                   ),
                 ),
-                if (_consoleSupportsMp &&
-                    _railMultiplayerGames(consoleId: _selectedConsole)
-                        .isNotEmpty)
+                if (mpConsoleGames.isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title:
                           'Multijugador en ${ArcadeCatalogService.consoleById(_selectedConsole).shortName} (2–4J)',
-                      games: _railMultiplayerGames(consoleId: _selectedConsole),
+                      games: mpConsoleGames,
                       service: _service,
                       onTap: _showGameDetails,
                       onMore: _toggleMultiplayerFilter,
                     ),
                   ),
-                if (_railGamesForConsoles([_selectedConsole], limit: 12)
-                    .isNotEmpty)
+                if (essentialsConsoleGames.isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title:
                           'Imprescindibles de ${ArcadeCatalogService.consoleById(_selectedConsole).fullName}',
-                      games:
-                          _railGamesForConsoles([_selectedConsole], limit: 12),
+                      games: essentialsConsoleGames,
                       service: _service,
                       onTap: _showGameDetails,
                       onMore: () => setState(() {
@@ -1377,11 +1433,11 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     },
                   ),
                 ),
-                if (_railMultiplayerGames().isNotEmpty)
+                if (mpAllGames.isNotEmpty)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Multijugador (2–4J · En Línea y Local)',
-                      games: _railMultiplayerGames(),
+                      games: mpAllGames,
                       service: _service,
                       onTap: _showGameDetails,
                       onMore: _selectMultiplayerSection,
@@ -1393,25 +1449,28 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     onTap: _showGameDetails,
                   ),
                 ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'Maquinitas · Neo Geo y Capcom',
-                    games: _railGamesForConsoles(const ['arcade']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('arcade'),
+                if (_deviceKind.isConsoleVisible('arcade'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Maquinitas · Neo Geo y Capcom',
+                      games: _railGamesForConsoles(const ['arcade']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('arcade'),
+                    ),
                   ),
-                ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'PlayStation 2 · Regalo Año Nuevo',
-                    games: _railGamesForConsoles(const ['ps2']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('ps2'),
+                if (_deviceKind.isConsoleVisible('ps2'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'PlayStation 2 · Regalo Año Nuevo',
+                      games: _railGamesForConsoles(const ['ps2']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('ps2'),
+                    ),
                   ),
-                ),
-                if (_deviceKind.canShowWii)
+                if (_deviceKind.canShowWii &&
+                    _deviceKind.isConsoleVisible('wii'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Nintendo Wii · Dolphin (4 GB+ RAM)',
@@ -1421,7 +1480,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('wii'),
                     ),
                   ),
-                if (!_deviceKind.isTv)
+                if (!_deviceKind.isTv && !kTvLight)
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Xbox, Wii U y Switch (Solo teléfono · Vulkan / 8 GB RAM)',
@@ -1433,51 +1492,59 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onTap: _showGameDetails,
                     ),
                   ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'PlayStation Portable (PSP · 2× HD)',
-                    games: _railGamesForConsoles(const ['psp']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('psp'),
+                if (_deviceKind.isConsoleVisible('psp'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'PlayStation Portable (PSP · 2× HD)',
+                      games: _railGamesForConsoles(const ['psp']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('psp'),
+                    ),
                   ),
-                ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'PlayStation 1 · Clásicos 32-bit HD',
-                    games: _railGamesForConsoles(const ['ps1']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('ps1'),
+                if (_deviceKind.isConsoleVisible('ps1'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'PlayStation 1 · Clásicos 32-bit HD',
+                      games: _railGamesForConsoles(const ['ps1']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('ps1'),
+                    ),
                   ),
-                ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'Imprescindibles de Super Nintendo',
-                    games: _railGamesForConsoles(const ['snes']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('snes'),
+                if (_deviceKind.isConsoleVisible('snes'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Imprescindibles de Super Nintendo',
+                      games: _railGamesForConsoles(const ['snes']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('snes'),
+                    ),
                   ),
-                ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'Clásicos de Nintendo 64',
-                    games: _railGamesForConsoles(const ['n64']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('n64'),
+                if (_deviceKind.isConsoleVisible('n64'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: 'Clásicos de Nintendo 64',
+                      games: _railGamesForConsoles(const ['n64']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('n64'),
+                    ),
                   ),
-                ),
-                SliverToBoxAdapter(
-                  child: _ArcadeContentRail(
-                    title: 'Nintendo DS y Game Boy Advance',
-                    games: _railGamesForConsoles(const ['nds', 'gba']),
-                    service: _service,
-                    onTap: _showGameDetails,
-                    onMore: () => _selectConsole('gba'),
+                if (_deviceKind.isConsoleVisible('nds') ||
+                    _deviceKind.isConsoleVisible('gba'))
+                  SliverToBoxAdapter(
+                    child: _ArcadeContentRail(
+                      title: _deviceKind.isConsoleVisible('nds')
+                          ? 'Nintendo DS y Game Boy Advance'
+                          : 'Game Boy Advance',
+                      games: _railGamesForConsoles(const ['nds', 'gba']),
+                      service: _service,
+                      onTap: _showGameDetails,
+                      onMore: () => _selectConsole('gba'),
+                    ),
                   ),
-                ),
                 SliverToBoxAdapter(
                   child: _ArcadeContentRail(
                     title: 'Sega Genesis, NES y Game Boy',
@@ -1597,7 +1664,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                         return ArcadePosterCard(
                           key: ValueKey('grid-${g.id}'),
                           game: g,
-                          downloaded: _service.isDownloaded(g),
+                          downloaded: _service.isDownloadedFast(g),
                           downloadState: _service.downloadStateOf(g.id),
                           expandInGrid: true,
                           onTap: () => _showGameDetails(g),
@@ -2260,7 +2327,7 @@ class _ArcadeHeroCarouselState extends State<_ArcadeHeroCarousel>
                         ArcadeCatalogService.consoleById(game.consoleId);
                     final consoleColor = Color(console.accentHex);
                     final dl = widget.service.downloadStateOf(game.id);
-                    final downloaded = widget.service.isDownloaded(game);
+                    final downloaded = widget.service.isDownloadedFast(game);
 
                     return Stack(
                       fit: StackFit.expand,
@@ -2403,17 +2470,37 @@ class _ArcadeHeroCarouselState extends State<_ArcadeHeroCarousel>
                                             size: 20,
                                           ),
                                           const SizedBox(width: 5),
-                                          Text(
-                                            dl.isDownloading
-                                                ? '${(dl.progress * 100).round()}%'
-                                                : 'Jugar',
-                                            style: const TextStyle(
-                                              color: AppColors
-                                                  .playbackPrimaryForeground,
-                                              fontSize: 13.5,
-                                              fontWeight: FontWeight.w800,
+                                          if (dl.isDownloading)
+                                            ValueListenableBuilder<int>(
+                                              valueListenable: widget.service
+                                                  .downloadProgressNotifier,
+                                              builder: (_, __, ___) {
+                                                final live = widget.service
+                                                    .downloadStateOf(game.id);
+                                                final pct =
+                                                    (live.progress * 100)
+                                                        .round();
+                                                return Text(
+                                                  '$pct%',
+                                                  style: const TextStyle(
+                                                    color: AppColors
+                                                        .playbackPrimaryForeground,
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                );
+                                              },
+                                            )
+                                          else
+                                            const Text(
+                                              'Jugar',
+                                              style: TextStyle(
+                                                color: AppColors
+                                                    .playbackPrimaryForeground,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w800,
+                                              ),
                                             ),
-                                          ),
                                         ],
                                       ),
                                     ),
@@ -2574,7 +2661,7 @@ class _ArcadeContinuePlayingRail extends StatelessWidget {
               final g = games[i];
               final console = ArcadeCatalogService.consoleById(g.consoleId);
               final consoleColor = Color(console.accentHex);
-              final downloaded = service.isDownloaded(g);
+              final downloaded = service.isDownloadedFast(g);
 
               return TvFocusable(
                 onTap: () => onPlay(g),
@@ -2894,7 +2981,7 @@ class _ArcadeContentRail extends StatelessWidget {
               return ArcadePosterCard(
                 key: ValueKey('rail-$title-${g.id}'),
                 game: g,
-                downloaded: service.isDownloaded(g),
+                downloaded: service.isDownloadedFast(g),
                 downloadState: service.downloadStateOf(g.id),
                 width: 128,
                 height: 188,

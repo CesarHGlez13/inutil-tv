@@ -89,8 +89,8 @@ class _InutilAuthGateState extends State<InutilAuthGate>
 
         final user = _auth.currentUser;
 
-        // 1. Sin sesión iniciada -> Pantalla de acceso / registro Firebase
-        if (user == null) {
+        // 1. Sin sesión iniciada o sin tokens válidos -> Pantalla de acceso / registro
+        if (user == null || user.idToken.isEmpty || user.refreshToken.isEmpty) {
           return const InutilAuthScreen();
         }
 
@@ -172,7 +172,7 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
   Timer? _qrPollTimer;
   Timer? _qrCountdownTimer;
   int _qrRemainingSec = 0;
-  bool _qrPolling = false;
+  int _qrGeneration = 0;
 
   static String _formatQrCountdown(int totalSec) {
     final safe = totalSec < 0 ? 0 : totalSec;
@@ -195,11 +195,17 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
   }
 
   Future<void> _startQrPairing() async {
+    final generation = ++_qrGeneration;
     _qrPollTimer?.cancel();
     _qrCountdownTimer?.cancel();
-    final oldCode = _qrSession?.code;
-    if (oldCode != null) {
-      unawaited(TvQrPairingService.instance.cleanupTvSession(oldCode));
+    final oldSession = _qrSession;
+    if (oldSession != null) {
+      unawaited(
+        TvQrPairingService.instance.cleanupTvSession(
+          oldSession.code,
+          baseUrls: oldSession.activeBaseUrls,
+        ),
+      );
     }
     if (!mounted) return;
     setState(() {
@@ -210,7 +216,17 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
       _qrRemainingSec = 0;
     });
     final session = await TvQrPairingService.instance.createTvSession();
-    if (!mounted) return;
+    if (!mounted || generation != _qrGeneration) {
+      if (session != null) {
+        unawaited(
+          TvQrPairingService.instance.cleanupTvSession(
+            session.code,
+            baseUrls: session.activeBaseUrls,
+          ),
+        );
+      }
+      return;
+    }
     if (session == null) {
       setState(() {
         _qrLoading = false;
@@ -230,15 +246,21 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
     });
 
     _qrCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || _qrSession == null) return;
-      final left = _qrSession!.expiresAt.difference(DateTime.now()).inSeconds;
+      if (!mounted ||
+          generation != _qrGeneration ||
+          !identical(_qrSession, session)) {
+        return;
+      }
+      final left = session.expiresAt.difference(DateTime.now()).inSeconds;
       if (left <= 0) {
-        final expiredCode = _qrSession?.code;
         _qrPollTimer?.cancel();
         _qrCountdownTimer?.cancel();
-        if (expiredCode != null) {
-          unawaited(TvQrPairingService.instance.cleanupTvSession(expiredCode));
-        }
+        unawaited(
+          TvQrPairingService.instance.cleanupTvSession(
+            session.code,
+            baseUrls: session.activeBaseUrls,
+          ),
+        );
         setState(() {
           _qrSession = null;
           _qrNeedsReload = true;
@@ -250,13 +272,24 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
       }
     });
 
+    var polling = false;
     _qrPollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (_qrPolling || !mounted || _qrSession == null) return;
-      _qrPolling = true;
+      if (polling ||
+          !mounted ||
+          generation != _qrGeneration ||
+          !identical(_qrSession, session)) {
+        return;
+      }
+      polling = true;
       try {
-        final res = await TvQrPairingService.instance
-            .pollAndCompleteTvSession(_qrSession!);
-        if (!mounted || res == null) return;
+        final res =
+            await TvQrPairingService.instance.pollAndCompleteTvSession(session);
+        if (!mounted ||
+            generation != _qrGeneration ||
+            !identical(_qrSession, session) ||
+            res == null) {
+          return;
+        }
         if (res == 'OK') {
           _qrPollTimer?.cancel();
           _qrCountdownTimer?.cancel();
@@ -281,18 +314,24 @@ class _InutilAuthScreenState extends State<InutilAuthScreen>
           });
         }
       } finally {
-        _qrPolling = false;
+        polling = false;
       }
     });
   }
 
   @override
   void dispose() {
+    _qrGeneration++;
     _qrPollTimer?.cancel();
     _qrCountdownTimer?.cancel();
-    final pendingCode = _qrSession?.code;
-    if (pendingCode != null && !InutilAuthService.instance.isAuthenticated) {
-      unawaited(TvQrPairingService.instance.cleanupTvSession(pendingCode));
+    final pendingSession = _qrSession;
+    if (pendingSession != null && !InutilAuthService.instance.isAuthenticated) {
+      unawaited(
+        TvQrPairingService.instance.cleanupTvSession(
+          pendingSession.code,
+          baseUrls: pendingSession.activeBaseUrls,
+        ),
+      );
     }
     _emailController.dispose();
     _passwordController.dispose();

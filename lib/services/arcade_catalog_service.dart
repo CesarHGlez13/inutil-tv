@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -219,6 +221,15 @@ class ArcadeDownloadState {
   });
 }
 
+List<ArcadeGame> _decodeCachedCatalogJson(String raw) {
+  final decoded = jsonDecode(raw);
+  if (decoded is! List || decoded.isEmpty) return const [];
+  return decoded
+      .whereType<Map>()
+      .map((m) => ArcadeGame.fromJson(Map<String, dynamic>.from(m)))
+      .toList();
+}
+
 /// Servicio maestro de Inutix Arcade:
 /// - 8 consolas clásicas verificadas (incl. PlayStation 1) con >20,000 ROMs reales en Archive.org
 /// - Carátulas oficiales HD vía Libretro Thumbnails
@@ -296,13 +307,13 @@ class ArcadeCatalogService extends ChangeNotifier {
       case 'xbox':
         return 'xemu (Vulkan)';
       case 'xbox360':
-        return 'xenia_edge (Vulkan)';
+        return 'Xendroid+ (Vulkan · Turnip)';
       case 'xbox_one':
         return 'Sin core estable';
       case 'wiiu':
         return 'Cemu (Vulkan)';
       case 'switch':
-        return 'Emulador externo (Eden/Sudachi)';
+        return 'Motor Switch Vulkan';
       default:
         return 'Libretro';
     }
@@ -362,7 +373,7 @@ class ArcadeCatalogService extends ChangeNotifier {
     'eshop_wua_archive_3',
   ];
 
-  /// 11 colecciones públicas verificadas (HTTP 206) de Xbox clásico (1,458 títulos únicos).
+  /// 12 colecciones públicas verificadas (HTTP 206) de Xbox clásico (1,458+ títulos únicos).
   static const List<String> xboxPublicArchiveIds = [
     'XBOX-parte1-Arquivista',
     'XBOX-parte2-Arquivista',
@@ -370,6 +381,7 @@ class ArcadeCatalogService extends ChangeNotifier {
     'XBOX-parte4-Arquivista',
     'XBOX-parte5-Arquivista',
     'XBOX-parte6-Arquivista',
+    '007-from-russia-with-love-usa',
     'list-of-xbox-original-games-xiso.iso-format',
     'xbox-xiso-from-redump',
     'microsoft_xbox_o_part1',
@@ -690,7 +702,7 @@ class ArcadeCatalogService extends ChangeNotifier {
     ),
   ];
 
-  /// Consolas Vulkan nativas (xemu / xenia_edge / Cemu) + puente externo Switch
+  /// Consolas Vulkan nativas integradas (xemu / xenia_edge / Cemu / Switch Vulkan)
   /// mostradas **solo en teléfono Android** (nunca en TV / TV Box).
   /// `xbox_one` permanece oculta (`isConsoleVisible == false`) al no existir emulador real.
   static const List<ArcadeConsole> heavyConsoles = [
@@ -711,10 +723,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       requiresVulkan: true,
       minApi: 29,
       statusBadge: 'Vulkan · 8 GB',
-      coreFile: 'libretro_xemu.so',
+      coreFile: 'libhakuxcore.so',
       capacityNote:
-          'Xbox clásico: hasta 4 jugadores (xemu Vulkan + BIOS incluida), ROM ~1–4 GB',
-      recommendedPerfMode: 'performance',
+          'Xbox clásico: motor nativo hakuX Vulkan + Mesa Turnip (sin BIOS), ROM ~1–4 GB',
+      recommendedPerfMode: 'auto',
     ),
     ArcadeConsole(
       id: 'xbox360',
@@ -733,9 +745,9 @@ class ArcadeCatalogService extends ChangeNotifier {
       requiresVulkan: true,
       minApi: 28,
       statusBadge: 'Vulkan · 8 GB',
-      coreFile: 'libretro_xenia_edge.so',
+      coreFile: 'libe.so',
       capacityNote:
-          'Xbox 360: hasta 4 jugadores (xenia_edge Vulkan), ROM ~3.5–10 GB',
+          'Xbox 360: hasta 4 jugadores (Xendroid+ Vulkan · Turnip), ROM ~3.5–10 GB',
       recommendedPerfMode: 'performance',
     ),
     ArcadeConsole(
@@ -790,7 +802,7 @@ class ArcadeCatalogService extends ChangeNotifier {
       archiveId: 'romset-backup-switch',
       archiveIds: switchPublicArchiveIds,
       libretroRepo: '',
-      extensions: ['.nsp', '.xci', '.nsz'],
+      extensions: ['.nsp', '.xci', '.nsz', '.nro'],
       accentHex: 0xFFEF4444,
       yearRange: '2017–2026',
       isRetroOnly: false,
@@ -798,10 +810,10 @@ class ArcadeCatalogService extends ChangeNotifier {
       minRamGb: 8,
       requiresVulkan: true,
       minApi: 29,
-      statusBadge: 'Emulador externo',
-      coreFile: '',
+      statusBadge: 'Vulkan · 8 GB',
+      coreFile: 'libyuzu-android.so',
       capacityNote:
-          'Switch: abre vía emulador externo instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX)',
+          'Switch: motor nativo Vulkan integrado (8 GB RAM recomendados)',
       recommendedPerfMode: 'performance',
     ),
   ];
@@ -810,8 +822,13 @@ class ArcadeCatalogService extends ChangeNotifier {
   static List<ArcadeConsole> get allConsoles => [...consoles, ...heavyConsoles];
 
   /// Consolas visibles según hardware real detectado (`TV` vs `Android teléfono`).
+  /// Cuando [kTvLight] es `true`, filtra además a [ArcadeDeviceKind.tvLightConsoleIds].
   static List<ArcadeConsole> consolesForDevice(ArcadeDeviceKind kind) =>
-      allConsoles.where((c) => kind.isConsoleVisible(c.id)).toList();
+      allConsoles
+          .where((c) =>
+              kind.isConsoleVisible(c.id) &&
+              (!kTvLight || ArcadeDeviceKind.tvLightConsoleIds.contains(c.id)))
+          .toList();
 
   static ArcadeConsole consoleById(String id) {
     final key = id.toLowerCase().trim();
@@ -908,10 +925,16 @@ class ArcadeCatalogService extends ChangeNotifier {
   static final List<ArcadeGame> heavyClassics = _buildHeavyClassics();
 
   /// Clásicos visibles según hardware real (`TV` vs `Android teléfono`).
+  /// Cuando [kTvLight] es `true`, filtra además a [ArcadeDeviceKind.tvLightConsoleIds].
   static List<ArcadeGame> catalogClassicsForDevice(ArcadeDeviceKind kind) => [
         ...featuredClassics,
         ...heavyClassics,
-      ].where((g) => kind.isConsoleVisible(g.consoleId)).toList();
+      ]
+          .where((g) =>
+              kind.isConsoleVisible(g.consoleId) &&
+              (!kTvLight ||
+                  ArcadeDeviceKind.tvLightConsoleIds.contains(g.consoleId)))
+          .toList();
 
   static List<ArcadeGame> _buildHeavyClassics() => const [
         // ── Xbox clásico (xemu libretro arm64 · 7 ROMs HEAD 200 + 7 boxarts 200) ──
@@ -984,14 +1007,14 @@ class ArcadeCatalogService extends ChangeNotifier {
           id: 'xbox_burnout3',
           title: 'Burnout 3: Takedown',
           consoleId: 'xbox',
-          archiveId: 'massive-xbox-usa-rom-set-xemu-ready',
-          fileName: 'Burnout 3 Takedown.iso',
+          archiveId: 'XBOX-parte1-Arquivista',
+          fileName: 'Burnout 3 - Takedown (EU).iso',
           sourceUrl:
-              'https://archive.org/download/massive-xbox-usa-rom-set-xemu-ready/Burnout%203%20Takedown.iso',
-          sizeBytes: 2222000000,
+              'https://archive.org/download/XBOX-parte1-Arquivista/Burnout%203%20-%20Takedown%20%28EU%29.iso',
+          sizeBytes: 2842689536,
           genre: 'Carreras',
           year: '2004',
-          region: 'USA',
+          region: 'Español',
           description:
               'Velocidad arcade extrema y choques espectaculares en los circuitos urbanos más intensos.',
           boxartUrl:
@@ -1430,7 +1453,7 @@ class ArcadeCatalogService extends ChangeNotifier {
           maxPlayers: 1,
           multiplayerNote: '1 jugador',
         ),
-        // ── Nintendo Switch (puente a emulador externo Android: Eden/Citron/Sudachi/Yuzu) ──
+        // ── Nintendo Switch (motor nativo Vulkan integrado en Android arm64) ──
         ArcadeGame(
           id: 'switch_cuphead',
           title: 'Cuphead',
@@ -1448,10 +1471,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           boxartUrl:
               'https://cdn.cloudflare.steamstatic.com/steam/apps/268910/library_600x900.jpg',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.8,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_dark_souls_remastered',
@@ -1470,10 +1493,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           boxartUrl:
               'https://cdn.cloudflare.steamstatic.com/steam/apps/570940/library_600x900.jpg',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.9,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_sports',
@@ -1491,10 +1514,10 @@ class ArcadeCatalogService extends ChangeNotifier {
               'Compite en fútbol, bolos, tenis, voleibol, bádminton y chambara con hasta 4 jugadores.',
           boxartUrl: 'https://art.gametdb.com/switch/coverHQ/US/AS8SA.jpg',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.6,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_grandia_hd',
@@ -1513,10 +1536,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           boxartUrl:
               'https://cdn.cloudflare.steamstatic.com/steam/apps/1034860/library_600x900.jpg',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.6,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_castlevania_sotn',
@@ -1535,10 +1558,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           boxartUrl:
               'https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation/master/Named_Boxarts/Castlevania%20-%20Symphony%20of%20the%20Night%20(USA).png',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.9,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_warioware_move_it',
@@ -1556,10 +1579,10 @@ class ArcadeCatalogService extends ChangeNotifier {
               'Más de 200 microjuegos frenéticos de Wario para jugar solo o con amigos.',
           boxartUrl: 'https://art.gametdb.com/switch/coverHQ/US/A9QEA.jpg',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.6,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_guilty_gear',
@@ -1577,10 +1600,10 @@ class ArcadeCatalogService extends ChangeNotifier {
               'El juego de lucha 2D original de Arc System Works con combos frenéticos y rock pesado.',
           boxartUrl:
               'https://cdn.cloudflare.steamstatic.com/steam/apps/1059980/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_picross_s_genesis',
@@ -1597,10 +1620,10 @@ class ArcadeCatalogService extends ChangeNotifier {
           description:
               'Cientos de puzles Picross inspirados en los clásicos de SEGA Genesis y Master System.',
           boxartUrl: 'https://art.gametdb.com/switch/coverHQ/US/A3T8A.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_rec_room',
@@ -1618,10 +1641,10 @@ class ArcadeCatalogService extends ChangeNotifier {
               'Minijuegos sociales y mundos creativos para jugar con amigos.',
           boxartUrl:
               'https://cdn.cloudflare.steamstatic.com/steam/apps/471710/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_botw',
@@ -1635,12 +1658,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Abre tu copia local (.nsp/.xci) directamente en tu emulador Android instalado (Eden, Citron, Sudachi o Yuzu).',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (soporta controles táctiles y mando BT/USB).',
           boxartUrl: 'https://art.gametdb.com/switch/coverHQ/US/AAAAA.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.9,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_mk8d',
@@ -1654,12 +1677,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Abre tu copia local (.nsp/.xci) directamente en tu emulador Android instalado (Eden, Citron, Sudachi o Yuzu).',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (soporta controles táctiles y mando BT/USB).',
           boxartUrl: 'https://art.gametdb.com/switch/coverHQ/US/AABPA.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.8,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_lego_worlds',
@@ -1674,12 +1697,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'USA',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: 'https://cdn.cloudflare.steamstatic.com/steam/apps/332310/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_torchlight_ii',
@@ -1694,12 +1717,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2019',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: 'https://cdn.cloudflare.steamstatic.com/steam/apps/200710/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_unrailed',
@@ -1714,12 +1737,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2020',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: 'https://cdn.cloudflare.steamstatic.com/steam/apps/1016920/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_cave_story_plus',
@@ -1734,12 +1757,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Europa',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: 'https://cdn.cloudflare.steamstatic.com/steam/apps/200900/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_cave_story_santa',
@@ -1754,12 +1777,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2021',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_arcaea',
@@ -1774,12 +1797,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2021',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_girls_und_panzer',
@@ -1794,12 +1817,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2019',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_last_hope',
@@ -1814,12 +1837,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2023',
           region: 'Europa',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_am2r_1_5_5',
@@ -1834,12 +1857,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2020',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_mina_the_hollower',
@@ -1854,12 +1877,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2025',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: 'https://cdn.cloudflare.steamstatic.com/steam/apps/1875580/library_600x900.jpg',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_quake',
@@ -1874,12 +1897,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2021',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_super_kirby_clash',
@@ -1894,12 +1917,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2019',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_jay_and_silent_bob',
@@ -1914,12 +1937,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2025',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_dead_by_daylight',
@@ -1934,12 +1957,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2019',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_pokemon_brilliant_diamond',
@@ -1954,13 +1977,13 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2021',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_civilization_vi',
@@ -1975,12 +1998,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2018',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_sonic_mania',
@@ -1995,13 +2018,13 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2017',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
           isFeatured: true,
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_friday_the_13th',
@@ -2016,12 +2039,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2019',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_zombie_army_4',
@@ -2036,12 +2059,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2022',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_gi_joe',
@@ -2056,12 +2079,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2020',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 4,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_star_wars_pinball',
@@ -2076,12 +2099,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2019',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_fnaf_help_wanted',
@@ -2096,12 +2119,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2020',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 1,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_sega_rally',
@@ -2116,12 +2139,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2024',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
         ArcadeGame(
           id: 'switch_contra_legacy',
@@ -2136,12 +2159,12 @@ class ArcadeCatalogService extends ChangeNotifier {
           year: '2024',
           region: 'Global',
           description:
-              'Abre en tu emulador Android instalado (Eden, Citron, Sudachi, Yuzu o Kenji-NX) en formato .nsp/.xci.',
+              'Ejecútalo directamente dentro de Inutix TV con el motor nativo Vulkan de Nintendo Switch (controles táctiles Pro y mando BT/USB).',
           boxartUrl: '',
-          badge: 'Emulador externo',
+          badge: 'Vulkan · 8 GB',
           rating: 4.5,
           maxPlayers: 2,
-          multiplayerNote: 'Abre en Eden / Citron / Sudachi',
+          multiplayerNote: 'Motor Vulkan integrado',
         ),
       ];
 
@@ -3919,6 +3942,23 @@ class ArcadeCatalogService extends ChangeNotifier {
   final Map<String, ArcadeGame> _downloadedGames = {};
   final Map<String, ArcadeGame> _favoriteGames = {};
   List<ArcadeGame> _recentGames = [];
+  int _catalogVersion = 0;
+
+  /// Versión estructural del catálogo (solo incrementa cuando cambia la lista
+  /// de juegos, favoritos, descargados o estado inicio/fin de descarga — NUNCA
+  /// en cada chunk de progreso). Permite memoizar filtros/ordenamientos O(N log N).
+  int get catalogVersion => _catalogVersion;
+
+  /// Notificador liviano exclusivo para ticks de progreso de descargas ROM.
+  /// Evita reconstruir los catálogos de 22,000+ juegos de `ArcadeScreen` y
+  /// `ArcadeConsoleModeScreen` en cada paquete de red.
+  final ValueNotifier<int> downloadProgressNotifier = ValueNotifier<int>(0);
+
+  @override
+  void notifyListeners() {
+    _catalogVersion++;
+    super.notifyListeners();
+  }
 
   List<ArcadeGame> get recentGames => List.unmodifiable(_recentGames);
   List<ArcadeGame> get downloadedGames =>
@@ -3971,6 +4011,10 @@ class ArcadeCatalogService extends ChangeNotifier {
     return f != null && f.existsSync() && f.lengthSync() > 1024;
   }
 
+  /// Comprobación O(1) en memoria (cero syscalls `existsSync`/`lengthSync`)
+  /// para loops de filtrado y render de listas/cuadrículas en UI.
+  bool isDownloadedFast(ArcadeGame game) => _downloadedGames.containsKey(game.id);
+
   int get totalDownloadedBytes {
     var total = 0;
     for (final g in _downloadedGames.values) {
@@ -3991,6 +4035,23 @@ class ArcadeCatalogService extends ChangeNotifier {
       await Directory(p.join(_baseDir!.path, 'saves')).create(recursive: true);
       await Directory(p.join(_baseDir!.path, 'index')).create(recursive: true);
 
+      // Limpiar copia legada incompleta de Burnout 3 (sin _EATrax0.xwb, 2222850048 B)
+      // para liberar 2.1 GB y que se descargue la Redump XISO completa en Español.
+      try {
+        final legacyBurnout = File(
+          p.join(_baseDir!.path, 'roms', 'xbox', 'Burnout 3 Takedown.iso'),
+        );
+        if (legacyBurnout.existsSync() && legacyBurnout.lengthSync() == 2222850048) {
+          legacyBurnout.deleteSync();
+        }
+      } catch (_) {}
+
+      final curatedById = <String, ArcadeGame>{
+        for (final g in featuredClassics) g.id: g,
+        for (final g in heavyClassics) g.id: g,
+      };
+      ArcadeGame reconcile(ArcadeGame g) => curatedById[g.id] ?? g;
+
       final sp = await SharedPreferences.getInstance();
       final rawRecent = sp.getString(_kRecentKey);
       if (rawRecent != null && rawRecent.isNotEmpty) {
@@ -3998,7 +4059,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         if (list is List) {
           _recentGames = list
               .whereType<Map>()
-              .map((m) => ArcadeGame.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => reconcile(ArcadeGame.fromJson(Map<String, dynamic>.from(m))))
               .toList();
         }
       }
@@ -4008,7 +4069,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         final decoded = jsonDecode(rawFav);
         if (decoded is List) {
           for (final item in decoded.whereType<Map>()) {
-            final g = ArcadeGame.fromJson(Map<String, dynamic>.from(item));
+            final g = reconcile(ArcadeGame.fromJson(Map<String, dynamic>.from(item)));
             if (g.id.isNotEmpty) _favoriteGames[g.id] = g;
           }
         }
@@ -4019,7 +4080,7 @@ class ArcadeCatalogService extends ChangeNotifier {
         final decoded = jsonDecode(rawDl);
         if (decoded is List) {
           for (final item in decoded.whereType<Map>()) {
-            final g = ArcadeGame.fromJson(Map<String, dynamic>.from(item));
+            final g = reconcile(ArcadeGame.fromJson(Map<String, dynamic>.from(item)));
             final f = localRomFileSync(g);
             if (f != null && f.existsSync() && f.lengthSync() > 1024) {
               _downloadedGames[g.id] = g;
@@ -4032,11 +4093,9 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
     _initialized = true;
     notifyListeners();
-    unawaited(
-      ArcadeBoxartIndex.instance.ensureLoaded().then((_) {
-        notifyListeners();
-      }),
-    );
+    // `ArcadeBoxartCanvas` escucha directamente a `ArcadeBoxartIndex.instance`;
+    // no re-notificar aquí evita bump innecesario de `_catalogVersion` y rebuild total.
+    unawaited(ArcadeBoxartIndex.instance.ensureLoaded());
   }
 
   static String localRomFileName(ArcadeGame game) {
@@ -4056,26 +4115,67 @@ class ArcadeCatalogService extends ChangeNotifier {
     return safeName;
   }
 
-  /// Descarga silenciosamente `neogeo.zip` una sola vez para que juegos Neo Geo
-  /// (KOF, Metal Slug, Garou, Samurai Shodown) arranquen sin pedir BIOS al usuario.
+  /// Descarga silenciosamente los BIOS esenciales de Maquinitas (`neogeo.zip`,
+  /// `qsound.zip`, `qsound_hle.zip` y `pgm.zip` si aplica) para que juegos Neo Geo,
+  /// CPS-1/CPS-2 QSound y PGM arranquen sin pedir BIOS al usuario.
   Future<void> ensureArcadeBiosIfNeeded(ArcadeGame game) async {
     if (game.consoleId != 'arcade') return;
     await initialize();
     final dir = Directory(p.join(_baseDir!.path, 'roms', 'arcade'));
     if (!await dir.exists()) await dir.create(recursive: true);
-    final biosFile = File(p.join(dir.path, 'neogeo.zip'));
-    if (biosFile.existsSync() && biosFile.lengthSync() > 100000) return;
-    try {
-      final uri = Uri.parse(
+
+    Future<void> fetchBios(String fileName, String url, int minBytes) async {
+      final f = File(p.join(dir.path, fileName));
+      if (f.existsSync() && f.lengthSync() >= minBytes) return;
+      try {
+        final resp = await http
+            .get(Uri.parse(url), headers: const {'User-Agent': _ua})
+            .timeout(const Duration(seconds: 20));
+        if (resp.statusCode == 200 && resp.bodyBytes.length >= minBytes) {
+          await f.writeAsBytes(resp.bodyBytes, flush: true);
+        }
+      } catch (_) {}
+    }
+
+    final jobs = <Future<void>>[
+      fetchBios(
+        'neogeo.zip',
         'https://archive.org/download/fbneo-parent/fbneo_1_0_0_3_Parent/Parent%20games/neogeo/neogeo.zip',
+        100000,
+      ),
+      fetchBios(
+        'qsound.zip',
+        'https://archive.org/download/mame-merged/mame-merged/qsound.zip',
+        1024,
+      ),
+      fetchBios(
+        'qsound_hle.zip',
+        'https://archive.org/download/mame-merged/mame-merged/qsound_hle.zip',
+        1024,
+      ),
+    ];
+
+    final hint = '${game.fileName} ${game.id} ${game.title}'.toLowerCase();
+    if (hint.contains('pgm') ||
+        hint.contains('kov') ||
+        hint.contains('knights of valour') ||
+        hint.contains('dfront') ||
+        hint.contains('demon front') ||
+        hint.contains('martmast') ||
+        hint.contains('martial masters') ||
+        hint.contains('orlegend') ||
+        hint.contains('oriental legend') ||
+        hint.contains('ddp2')) {
+      jobs.add(
+        fetchBios(
+          'pgm.zip',
+          'https://archive.org/download/mame-merged/mame-merged/pgm.zip',
+          500000,
+        ),
       );
-      final resp = await http
-          .get(uri, headers: const {'User-Agent': _ua})
-          .timeout(const Duration(seconds: 25));
-      if (resp.statusCode == 200 && resp.bodyBytes.length > 100000) {
-        await biosFile.writeAsBytes(resp.bodyBytes, flush: true);
-      }
-    } catch (_) {}
+    }
+
+    await Future.wait(jobs);
   }
 
   static const String bundledPs2BiosAsset = 'assets/bios/scph30001r.bin';
@@ -4405,34 +4505,34 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
 
     _loadingConsoles.add(consoleId);
-    notifyListeners();
 
     try {
-      await ArcadeBoxartIndex.instance.ensureLoaded();
       final cacheFile =
           File(p.join(_baseDir!.path, 'index', '${console.id}_v4_es.json'));
 
-      // 1) Índice en disco (válido 7 días -> carga en <30ms)
+      // 1) Índice en disco (válido 7 días): decodifica en isolate sin disparar
+      // rebuild intermedio de carga ni bloquear el hilo UI.
       if (!forceRefresh && await cacheFile.exists()) {
         final stat = await cacheFile.stat();
         if (DateTime.now().difference(stat.modified) <
             const Duration(days: 7)) {
           final raw = await cacheFile.readAsString();
-          final decoded = jsonDecode(raw);
-          if (decoded is List && decoded.isNotEmpty) {
-            final parsed = decoded
-                .whereType<Map>()
-                .map((m) => ArcadeGame.fromJson(Map<String, dynamic>.from(m)))
-                .toList();
+          final parsed = await Isolate.run(() => _decodeCachedCatalogJson(raw));
+          if (parsed.isNotEmpty) {
             _consoleCatalogs[consoleId] = parsed;
             _loadingConsoles.remove(consoleId);
+            unawaited(ArcadeBoxartIndex.instance.ensureLoaded());
             notifyListeners();
             return parsed;
           }
         }
       }
 
-      // 2) Descargar índice real desde Archive.org
+      // 2) Cache ausente o expirada: notificar estado de carga antes de red.
+      notifyListeners();
+      await ArcadeBoxartIndex.instance.ensureLoaded();
+
+      // 3) Descargar índice real desde Archive.org
       if (console.id == 'ps1') {
         final uri = Uri.parse(
           'https://archive.org/advancedsearch.php'
@@ -5506,146 +5606,120 @@ class ArcadeCatalogService extends ChangeNotifier {
     }
 
     const maxAttempts = 3;
+    final receivePort = ReceivePort();
+    Isolate? worker;
     try {
-      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-        final client = http.Client();
-        IOSink? sink;
-        try {
-          existingBytes = await tmpFile.exists() ? await tmpFile.length() : 0;
-          final req = http.Request('GET', Uri.parse(game.downloadUrl))
-            ..headers['User-Agent'] = _ua;
-          if (existingBytes > 0) {
-            req.headers['Range'] = 'bytes=$existingBytes-';
-          }
-          final res =
-              await client.send(req).timeout(const Duration(seconds: 45));
+      worker = await Isolate.spawn<List<dynamic>>(
+        _romDownloadWorkerEntry,
+        <dynamic>[
+          receivePort.sendPort,
+          game.downloadUrl,
+          tmpFile.path,
+          target.path,
+          game.sizeBytes,
+          _ua,
+          maxAttempts,
+        ],
+        debugName: 'inutix_rom_dl_${game.id}',
+      );
 
-          if (res.statusCode == 416) {
-            // Rango inválido (archivo parcial desfasado): reiniciamos limpio
-            try {
-              if (await tmpFile.exists()) await tmpFile.delete();
-            } catch (_) {}
-            existingBytes = 0;
-            continue;
-          }
-          if (res.statusCode != 200 && res.statusCode != 206) {
-            throw HttpException('HTTP ${res.statusCode}');
-          }
-
-          final isResumed = res.statusCode == 206 && existingBytes > 0;
-          int total = game.sizeBytes;
-          if (isResumed) {
-            final cr = res.headers['content-range'] ?? '';
-            final slashIdx = cr.lastIndexOf('/');
-            final parsedTotal =
-                slashIdx > 0 ? int.tryParse(cr.substring(slashIdx + 1)) : null;
-            if (parsedTotal != null && parsedTotal > 0) {
-              total = parsedTotal;
-            } else if ((res.contentLength ?? 0) > 0) {
-              total = existingBytes + res.contentLength!;
-            }
-          } else {
-            existingBytes = 0;
-            if ((res.contentLength ?? 0) > 0) {
-              total = res.contentLength!;
-            }
-          }
-
-          sink = tmpFile.openWrite(
-            mode: isResumed ? FileMode.append : FileMode.write,
-          );
-          var received = existingBytes;
-          var lastNotify = DateTime.now();
-
-          await for (final chunk in res.stream) {
-            sink.add(chunk);
-            received += chunk.length;
-            final now = DateTime.now();
-            if (now.difference(lastNotify).inMilliseconds >= 120) {
-              lastNotify = now;
-              final progress =
-                  total > 0 ? (received / total).clamp(0.0, 0.99) : 0.5;
-              _downloads[game.id] = ArcadeDownloadState(
-                progress: progress,
-                receivedBytes: received,
-                totalBytes: total,
-                isDownloading: true,
-              );
-              notifyListeners();
-              final pct = (progress * 100).round().clamp(0, 100);
-              BackgroundDownloadService.instance.reportProgress(
-                taskId: bgTaskId,
-                title: displayTitle,
-                subtitle: total > 0
-                    ? '$pct% · ${fmtMb(received)} / ${fmtMb(total)}'
-                    : '$pct% · ${fmtMb(received)}',
-                progress: progress,
-                indeterminate: false,
-              );
-            }
-          }
-          await sink.flush();
-          await sink.close();
-          sink = null;
-
-          if (await target.exists()) await target.delete();
-          await tmpFile.rename(target.path);
-
-          _downloads.remove(game.id);
-          final finalBytes = await target.length();
-          _downloadedGames[game.id] = ArcadeGame(
-            id: game.id,
-            title: game.title,
-            consoleId: game.consoleId,
-            fileName: game.fileName,
-            archiveId: game.archiveId,
-            sizeBytes: finalBytes,
-            genre: game.genre,
-            year: game.year,
-            region: game.region,
-            description: game.description,
-            boxartUrl: game.boxartUrl,
-            isFeatured: game.isFeatured,
-            isNewYearGift: game.isNewYearGift,
-            badge: game.badge,
-            rating: game.rating,
-            maxPlayers: game.maxPlayers,
-            multiplayerNote: game.multiplayerNote,
-            sourceUrl: game.sourceUrl,
-          );
-          await _persistDownloadedMeta();
-          notifyListeners();
-          BackgroundDownloadService.instance.reportCompleted(
-            taskId: bgTaskId,
-            title: displayTitle,
-            subtitle: 'ROM lista offline (${fmtMb(finalBytes)})',
-          );
-          return target;
-        } catch (e) {
-          try {
-            await sink?.flush();
-            await sink?.close();
-          } catch (_) {}
-          debugPrint(
-            '[Arcade] downloadRom(${game.title}) attempt $attempt/$maxAttempts failed: $e',
-          );
-          if (attempt < maxAttempts) {
+      final completer = Completer<int?>();
+      late final StreamSubscription<dynamic> sub;
+      sub = receivePort.listen(
+        (dynamic msg) {
+          if (msg is! List || msg.isEmpty) return;
+          final kind = msg[0];
+          if (kind == 'progress' && msg.length >= 3) {
+            final received = (msg[1] as num).toInt();
+            final total = (msg[2] as num).toInt();
+            final progress =
+                total > 0 ? (received / total).clamp(0.0, 0.99) : 0.5;
+            _downloads[game.id] = ArcadeDownloadState(
+              progress: progress,
+              receivedBytes: received,
+              totalBytes: total,
+              isDownloading: true,
+            );
+            downloadProgressNotifier.value++;
+            final pct = (progress * 100).round().clamp(0, 100);
             BackgroundDownloadService.instance.reportProgress(
               taskId: bgTaskId,
               title: displayTitle,
-              subtitle: 'Reintentando conexión ($attempt/$maxAttempts)…',
+              subtitle: total > 0
+                  ? '$pct% · ${fmtMb(received)} / ${fmtMb(total)}'
+                  : '$pct% · ${fmtMb(received)}',
+              progress: progress,
+              indeterminate: false,
+            );
+          } else if (kind == 'retry' && msg.length >= 4) {
+            final attempt = (msg[1] as num).toInt();
+            final totalAttempts = (msg[2] as num).toInt();
+            debugPrint(
+              '[Arcade] downloadRom(${game.title}) attempt $attempt/$totalAttempts failed: ${msg[3]}',
+            );
+            BackgroundDownloadService.instance.reportProgress(
+              taskId: bgTaskId,
+              title: displayTitle,
+              subtitle: 'Reintentando conexión ($attempt/$totalAttempts)…',
               progress: _downloads[game.id]?.progress ?? 0.05,
               indeterminate: true,
             );
-            await Future<void>.delayed(Duration(milliseconds: 1400 * attempt));
-          } else {
-            rethrow;
+          } else if (kind == 'done' && msg.length >= 2) {
+            if (!completer.isCompleted) {
+              completer.complete((msg[1] as num).toInt());
+            }
+          } else if (kind == 'error') {
+            if (!completer.isCompleted) {
+              completer.completeError(
+                Exception(msg.length >= 2 ? '${msg[1]}' : 'Download error'),
+              );
+            }
           }
-        } finally {
-          client.close();
-        }
+        },
+        onError: (Object err) {
+          if (!completer.isCompleted) completer.completeError(err);
+        },
+        onDone: () {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+      );
+
+      final finalBytes = await completer.future;
+      await sub.cancel();
+      if (finalBytes == null || finalBytes <= 0) {
+        return null;
       }
-      return null;
+
+      _downloads.remove(game.id);
+      downloadProgressNotifier.value++;
+      _downloadedGames[game.id] = ArcadeGame(
+        id: game.id,
+        title: game.title,
+        consoleId: game.consoleId,
+        fileName: game.fileName,
+        archiveId: game.archiveId,
+        sizeBytes: finalBytes,
+        genre: game.genre,
+        year: game.year,
+        region: game.region,
+        description: game.description,
+        boxartUrl: game.boxartUrl,
+        isFeatured: game.isFeatured,
+        isNewYearGift: game.isNewYearGift,
+        badge: game.badge,
+        rating: game.rating,
+        maxPlayers: game.maxPlayers,
+        multiplayerNote: game.multiplayerNote,
+        sourceUrl: game.sourceUrl,
+      );
+      await _persistDownloadedMeta();
+      notifyListeners();
+      BackgroundDownloadService.instance.reportCompleted(
+        taskId: bgTaskId,
+        title: displayTitle,
+        subtitle: 'ROM lista offline (${fmtMb(finalBytes)})',
+      );
+      return target;
     } catch (e) {
       debugPrint('[Arcade] downloadRom(${game.title}) failed: $e');
       // Conservamos `.part` válido para poder reanudar en el siguiente intento
@@ -5653,9 +5727,12 @@ class ArcadeCatalogService extends ChangeNotifier {
         isDownloading: false,
         error: 'Descarga pausada por red. Toca de nuevo para reanudar.',
       );
+      downloadProgressNotifier.value++;
       notifyListeners();
       return null;
     } finally {
+      receivePort.close();
+      worker?.kill(priority: Isolate.beforeNextEvent);
       BackgroundDownloadService.instance.finishTask(bgTaskId);
     }
   }
@@ -5775,4 +5852,126 @@ class ArcadeCatalogService extends ChangeNotifier {
       );
     } catch (_) {}
   }
+}
+
+/// Worker aislado (`Isolate.spawn`) para descargas ROM de varios GB:
+/// ejecuta descifrado TLS, streaming HTTP y escritura a disco con buffer de
+/// 256 KB en un hilo de fondo dedicado, dejando el hilo principal UI al ~0% CPU.
+Future<void> _romDownloadWorkerEntry(List<dynamic> args) async {
+  final sendPort = args[0] as SendPort;
+  final url = args[1] as String;
+  final tmpPath = args[2] as String;
+  final targetPath = args[3] as String;
+  final fallbackSizeBytes = (args[4] as num).toInt();
+  final userAgent = args[5] as String;
+  final maxAttempts = (args[6] as num).toInt();
+
+  final tmpFile = File(tmpPath);
+  final targetFile = File(targetPath);
+
+  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+    final client = HttpClient()
+      ..autoUncompress = false
+      ..connectionTimeout = const Duration(seconds: 30)
+      ..idleTimeout = const Duration(seconds: 30);
+    RandomAccessFile? raf;
+    try {
+      var existingBytes = tmpFile.existsSync() ? tmpFile.lengthSync() : 0;
+      final req = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 35));
+      req.followRedirects = true;
+      req.maxRedirects = 6;
+      req.headers.set(HttpHeaders.userAgentHeader, userAgent);
+      req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (existingBytes > 0) {
+        req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
+      }
+      final res = await req.close().timeout(const Duration(seconds: 45));
+
+      if (res.statusCode == 416) {
+        try {
+          if (tmpFile.existsSync()) tmpFile.deleteSync();
+        } catch (_) {}
+        await res.drain<void>();
+        continue;
+      }
+      if (res.statusCode != 200 && res.statusCode != 206) {
+        await res.drain<void>();
+        throw HttpException('HTTP ${res.statusCode}');
+      }
+
+      final isResumed = res.statusCode == 206 && existingBytes > 0;
+      var total = fallbackSizeBytes;
+      if (isResumed) {
+        final cr = res.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+        final slashIdx = cr.lastIndexOf('/');
+        final parsedTotal =
+            slashIdx > 0 ? int.tryParse(cr.substring(slashIdx + 1)) : null;
+        if (parsedTotal != null && parsedTotal > 0) {
+          total = parsedTotal;
+        } else if (res.contentLength > 0) {
+          total = existingBytes + res.contentLength;
+        }
+      } else {
+        existingBytes = 0;
+        if (res.contentLength > 0) {
+          total = res.contentLength;
+        }
+      }
+
+      raf = tmpFile.openSync(
+        mode: isResumed ? FileMode.append : FileMode.write,
+      );
+      var received = existingBytes;
+      final writeBuf = BytesBuilder(copy: false);
+      const flushThreshold = 256 * 1024;
+      final sw = Stopwatch()..start();
+      var lastSentMs = 0;
+
+      await for (final chunk in res) {
+        if (chunk.isEmpty) continue;
+        writeBuf.add(chunk);
+        received += chunk.length;
+        if (writeBuf.length >= flushThreshold) {
+          raf.writeFromSync(writeBuf.takeBytes());
+        }
+        final elapsed = sw.elapsedMilliseconds;
+        if (elapsed - lastSentMs >= 450) {
+          lastSentMs = elapsed;
+          sendPort.send(<dynamic>['progress', received, total]);
+        }
+      }
+
+      if (writeBuf.isNotEmpty) {
+        raf.writeFromSync(writeBuf.takeBytes());
+      }
+      raf.flushSync();
+      raf.closeSync();
+      raf = null;
+
+      if (targetFile.existsSync()) targetFile.deleteSync();
+      tmpFile.renameSync(targetPath);
+
+      final finalBytes = targetFile.lengthSync();
+      sendPort.send(<dynamic>['done', finalBytes]);
+      return;
+    } catch (e) {
+      try {
+        raf?.flushSync();
+        raf?.closeSync();
+      } catch (_) {}
+      raf = null;
+      if (attempt < maxAttempts) {
+        sendPort.send(<dynamic>['retry', attempt, maxAttempts, '$e']);
+        await Future<void>.delayed(Duration(milliseconds: 1400 * attempt));
+      } else {
+        sendPort.send(<dynamic>['error', '$e']);
+        return;
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+  sendPort.send(<dynamic>['error', 'Download exhausted attempts']);
 }

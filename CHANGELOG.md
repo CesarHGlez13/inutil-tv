@@ -1,3 +1,9 @@
+## 3.3.131
+
+- Edición **TV Light** (`flavor tv`, `TV_LIGHT=true`) con actualización OTA dedicada por flavor (`armeabi_v7a_tv` / `arm64_v8a_tv`) y respaldo automático a las claves ABI estándar para mantener compatibilidad total con teléfonos (`flavor phone`) y versiones anteriores.
+- Correcciones de **Arcade** y compatibilidad con el **Modo Juego** nativo de Android (rendimiento/batería, protección térmica, mejoras de catálogo, emuladores y controles), compilado con numeración unificada para actualización directa sobre instalaciones 7400.
+- Reparada la vinculación de Smart TV por **código QR** y manejo de sesión 401 entre TV sin sesión y celular con sesión activa (`api.inutix.com` con respaldo automático para clientes previos).
+
 ## 3.3.130
 
 - Rediseño visual completo del **Modo Consola** en vertical y horizontal: corregido el fondo hero en vertical para cubrir el banner de borde a borde (`SizedBox.expand`), y sustituidas las miniaturas aplastadas en la Rueda de Sistemas horizontal por tarjetas compactas legibles estilo portátil.

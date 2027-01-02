@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/app_info.dart';
+import 'arcade_device_kind_service.dart';
 import 'firebase_auth_service.dart';
 import 'firebase_config.dart';
 import 'firebase_firestore_service.dart';
@@ -69,9 +70,16 @@ class InutilTvReleaseInfo {
       .replaceAll(RegExp(r'[\s\-]+'), '_')
       .replaceAll(RegExp(r'[^a-z0-9_]'), '');
 
-  String apkUrlForAbi(String abi) {
+  String apkUrlForAbi(String abi, {bool? isTvLight}) {
+    final tvLight = isTvLight ?? kTvLight;
     final norm = normalizeAbiKey(abi);
-    for (final key in <String>[norm, 'universal', 'split_universal']) {
+    final candidates = <String>[
+      if (tvLight && norm.isNotEmpty) '${norm}_tv',
+      norm,
+      'universal',
+      'split_universal',
+    ];
+    for (final key in candidates) {
       if (key.isEmpty) continue;
       final url = androidDownloads[key]?.trim() ?? '';
       if (url.isNotEmpty) return url;
@@ -79,14 +87,19 @@ class InutilTvReleaseInfo {
     return apkDownloadUrl.trim();
   }
 
-  String apkUrlForSupportedAbis(List<String> abis) {
+  String apkUrlForSupportedAbis(List<String> abis, {bool? isTvLight}) {
+    final tvLight = isTvLight ?? kTvLight;
     for (final abi in abis) {
       final key = normalizeAbiKey(abi);
       if (key.isEmpty) continue;
+      if (tvLight) {
+        final tvUrl = androidDownloads['${key}_tv']?.trim() ?? '';
+        if (tvUrl.isNotEmpty) return tvUrl;
+      }
       final url = androidDownloads[key]?.trim() ?? '';
       if (url.isNotEmpty) return url;
     }
-    return apkUrlForAbi('');
+    return apkUrlForAbi('', isTvLight: tvLight);
   }
 
   String expectedSha256ForUrl(String url) {

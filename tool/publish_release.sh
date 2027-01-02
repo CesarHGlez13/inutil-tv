@@ -35,21 +35,28 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$VERSION" ] || { echo "uso: tool/publish_release.sh <version> [--github] [--urgent|--optional] [--notes-file NOTAS] [--dry-run]" >&2; exit 2; }
 
-APK_DIR="$PROY/build/app/outputs/flutter-apk"
+APK_DIR="${APK_DIR:-$PROY/build/app/outputs/flutter-apk}"
 declare -A FILES=()
-declare -A ABI_OF_KEY=()
 add_artifact() {
   [ -f "$2" ] || return 0
   FILES["$1"]="$2"
-  ABI_OF_KEY["$1"]="${3:-}"
 }
-add_artifact universal   "$APK_DIR/app-universal-release.apk"   "universal"
+# APKs por flavor (prioritarios desde v3.3.131+)
+add_artifact arm64_v8a_phone   "$APK_DIR/app-arm64-v8a-phone-release.apk"
+add_artifact armeabi_v7a_phone "$APK_DIR/app-armeabi-v7a-phone-release.apk"
+add_artifact x86_64_phone      "$APK_DIR/app-x86_64-phone-release.apk"
+add_artifact arm64_v8a_tv      "$APK_DIR/app-arm64-v8a-tv-release.apk"
+add_artifact armeabi_v7a_tv    "$APK_DIR/app-armeabi-v7a-tv-release.apk"
+add_artifact x86_64_tv         "$APK_DIR/app-x86_64-tv-release.apk"
+
+# Fallbacks / APKs sin flavor (compatibilidad con releases viejos)
+add_artifact universal   "$APK_DIR/app-universal-release.apk"
 if [ -z "${FILES[universal]:-}" ]; then
-  add_artifact universal "$APK_DIR/app-release.apk"             "universal"
+  add_artifact universal "$APK_DIR/app-release.apk"
 fi
-add_artifact arm64_v8a   "$APK_DIR/app-arm64-v8a-release.apk"   "arm64_v8a"
-add_artifact armeabi_v7a "$APK_DIR/app-armeabi-v7a-release.apk" "armeabi_v7a"
-add_artifact x86_64      "$APK_DIR/app-x86_64-release.apk"      "x86_64"
+add_artifact arm64_v8a   "$APK_DIR/app-arm64-v8a-release.apk"
+add_artifact armeabi_v7a "$APK_DIR/app-armeabi-v7a-release.apk"
+add_artifact x86_64      "$APK_DIR/app-x86_64-release.apk"
 
 if [ ${#FILES[@]} -eq 0 ]; then
   echo "no hay APKs construidos en $APK_DIR (corre flutter build apk --release --split-per-abi)" >&2
@@ -104,7 +111,7 @@ MANIFEST="$MANIFEST_DIR/release.json"
 ARTIFACTS_LIST="$MANIFEST_DIR/artifacts.tsv"
 : > "$ARTIFACTS_LIST"
 for key in $(printf '%s\n' "${!FILES[@]}" | sort); do
-  printf '%s\t%s\t%s\n' "$key" "${FILES[$key]}" "${ABI_OF_KEY[$key]:-}" >> "$ARTIFACTS_LIST"
+  printf '%s\t%s\n' "$key" "${FILES[$key]}" >> "$ARTIFACTS_LIST"
 done
 printf '%s' "$NOTES_JSON" > "$MANIFEST_DIR/notes.json"
 
@@ -130,22 +137,36 @@ def sha256(path):
             h.update(blk)
     return h.hexdigest()
 
+raw_entries = {}
 downloads, sizes, checksums = {}, {}, {}
 for line in (manifest_dir / "artifacts.tsv").read_text().splitlines():
     if not line.strip():
         continue
-    key, path, abi = (line.split("\t") + [""])[:3]
+    key, path = (line.split("\t") + [""])[:2]
     if not os.path.exists(path):
         continue
     name = os.path.basename(path)
     size = os.path.getsize(path)
     checksums[name] = sha256(path)
     url = f"https://github.com/{repo}/releases/download/v{version}/{name}"
+    raw_entries[key] = (url, size)
     downloads[key] = url
     sizes[key] = size
-    if abi:
-        downloads[abi] = url
-        sizes[abi] = size
+
+# Claves ABI canónicas para compatibilidad con clientes previos (sin lookup *_tv):
+# - arm64_v8a: prioriza phone sobre legacy (nunca sobrescribe con TV Light).
+# - armeabi_v7a: prioriza phone > legacy > tv (permite migrar TV Box 32-bit a TV Light).
+# - x86_64: prioriza phone > legacy.
+abi_alias_priority = {
+    "arm64_v8a": ("arm64_v8a_phone", "arm64_v8a"),
+    "armeabi_v7a": ("armeabi_v7a_phone", "armeabi_v7a", "armeabi_v7a_tv"),
+    "x86_64": ("x86_64_phone", "x86_64"),
+}
+for abi_key, candidates in abi_alias_priority.items():
+    for cand in candidates:
+        if cand in raw_entries:
+            downloads[abi_key], sizes[abi_key] = raw_entries[cand]
+            break
 
 manifest = {
     "schemaVersion": 1,
@@ -153,10 +174,22 @@ manifest = {
     "minSupportedVersion": min_supported,
     "mandatory": mandatory,
     "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-    "apkDownloadUrl": downloads.get("universal") or downloads.get("arm64_v8a") or next(iter(downloads.values()), ""),
+    "apkDownloadUrl": (
+        downloads.get("universal")
+        or downloads.get("arm64_v8a")
+        or downloads.get("arm64_v8a_phone")
+        or downloads.get("armeabi_v7a")
+        or downloads.get("armeabi_v7a_tv")
+        or next(iter(downloads.values()), "")
+    ),
     "androidDownloads": downloads,
     "androidDownloadSizes": sizes,
-    "packageSizeBytes": sizes.get("arm64_v8a") or sizes.get("universal") or next(iter(sizes.values()), 0),
+    "packageSizeBytes": (
+        sizes.get("arm64_v8a")
+        or sizes.get("arm64_v8a_phone")
+        or sizes.get("universal")
+        or next(iter(sizes.values()), 0)
+    ),
     "releaseNotes": notes,
     "checksums": checksums,
 }
@@ -184,7 +217,14 @@ open(sys.argv[2], "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
 
 FILES_ARGS=()
-for key in "${!FILES[@]}"; do FILES_ARGS+=("${FILES[$key]}"); done
+declare -A SEEN_FILES=()
+for key in $(printf '%s\n' "${!FILES[@]}" | sort); do
+  p="${FILES[$key]}"
+  if [ -z "${SEEN_FILES[$p]:-}" ]; then
+    SEEN_FILES["$p"]=1
+    FILES_ARGS+=("$p")
+  fi
+done
 FILES_ARGS+=("$MANIFEST")
 
 # El tag tiene que señalar EXACTAMENTE el commit del que salieron estos APKs.

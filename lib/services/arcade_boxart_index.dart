@@ -1,11 +1,92 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'arcade_catalog_service.dart';
+
+class _ParsedBoxartIndex {
+  final Map<String, Set<String>> exact;
+  final Map<String, Map<String, String>> byNorm;
+  final Map<String, Map<String, String>> byLoose;
+  final Map<String, String> arcadeRoms;
+
+  const _ParsedBoxartIndex({
+    required this.exact,
+    required this.byNorm,
+    required this.byLoose,
+    required this.arcadeRoms,
+  });
+}
+
+_ParsedBoxartIndex? _parseAndBuildIndex(Uint8List gzBytes) {
+  final rawJson = utf8.decode(gzip.decode(gzBytes));
+  final decoded = jsonDecode(rawJson);
+  if (decoded is! Map<String, dynamic>) return null;
+
+  final exact = <String, Set<String>>{};
+  final byNorm = <String, Map<String, String>>{};
+  final byLoose = <String, Map<String, String>>{};
+  final arcadeRoms = <String, String>{};
+
+  final rawArcadeRoms = decoded['_arcade_roms'];
+  if (rawArcadeRoms is Map) {
+    for (final e in rawArcadeRoms.entries) {
+      final k = e.key.toString().toLowerCase().trim();
+      final v = e.value?.toString().trim() ?? '';
+      if (k.isNotEmpty && v.isNotEmpty) {
+        arcadeRoms[k] = v;
+      }
+    }
+  }
+
+  for (final entry in decoded.entries) {
+    final cid = entry.key;
+    if (cid.startsWith('_')) continue;
+    final list = entry.value;
+    if (list is! List) continue;
+
+    final exactSet = <String>{};
+    final normBest = <String, (int, String)>{};
+    final looseBest = <String, (int, String)>{};
+
+    for (final item in list) {
+      if (item is! String || item.isEmpty) continue;
+      exactSet.add(item);
+      final score = ArcadeBoxartIndex._regionPriority(item);
+
+      final nk = ArcadeBoxartIndex.normalizeStrict(item);
+      if (nk.isNotEmpty) {
+        final prev = normBest[nk];
+        if (prev == null || score < prev.$1) {
+          normBest[nk] = (score, item);
+        }
+      }
+
+      final lk = ArcadeBoxartIndex.normalizeLoose(item);
+      if (lk.isNotEmpty) {
+        final prev = looseBest[lk];
+        if (prev == null || score < prev.$1) {
+          looseBest[lk] = (score, item);
+        }
+      }
+    }
+
+    exact[cid] = exactSet;
+    byNorm[cid] = {for (final e in normBest.entries) e.key: e.value.$2};
+    byLoose[cid] = {for (final e in looseBest.entries) e.key: e.value.$2};
+  }
+
+  return _ParsedBoxartIndex(
+    exact: exact,
+    byNorm: byNorm,
+    byLoose: byLoose,
+    arcadeRoms: arcadeRoms,
+  );
+}
 
 /// Índice local comprimido (`assets/arcade_boxarts_index.bin`, ~724 KB)
 /// con los nombres exactos reales de `Named_Boxarts` en los **16 repos
@@ -41,17 +122,30 @@ class ArcadeBoxartIndex extends ChangeNotifier {
     return _loadingFuture ??= _loadInternal();
   }
 
+  void _applyParsed(_ParsedBoxartIndex parsed) {
+    _exact
+      ..clear()
+      ..addAll(parsed.exact);
+    _byNorm
+      ..clear()
+      ..addAll(parsed.byNorm);
+    _byLoose
+      ..clear()
+      ..addAll(parsed.byLoose);
+    _arcadeRoms
+      ..clear()
+      ..addAll(parsed.arcadeRoms);
+  }
+
   Future<void> _loadInternal() async {
     try {
       final data = await rootBundle.load(assetPath);
-      final gzBytes = data.buffer.asUint8List(
-        data.offsetInBytes,
-        data.lengthInBytes,
+      final gzBytes = Uint8List.fromList(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
       );
-      final rawJson = utf8.decode(gzip.decode(gzBytes));
-      final decoded = jsonDecode(rawJson);
-      if (decoded is Map<String, dynamic>) {
-        _ingestMap(decoded);
+      final parsed = await Isolate.run(() => _parseAndBuildIndex(gzBytes));
+      if (parsed != null) {
+        _applyParsed(parsed);
         _loaded = true;
         notifyListeners();
       }
@@ -64,67 +158,11 @@ class ArcadeBoxartIndex extends ChangeNotifier {
 
   @visibleForTesting
   void loadFromGzipBytesForTest(List<int> gzBytes) {
-    final rawJson = utf8.decode(gzip.decode(gzBytes));
-    final decoded = jsonDecode(rawJson);
-    if (decoded is Map<String, dynamic>) {
-      _ingestMap(decoded);
+    final parsed = _parseAndBuildIndex(Uint8List.fromList(gzBytes));
+    if (parsed != null) {
+      _applyParsed(parsed);
       _loaded = true;
       notifyListeners();
-    }
-  }
-
-  void _ingestMap(Map<String, dynamic> rawMap) {
-    _exact.clear();
-    _byNorm.clear();
-    _byLoose.clear();
-    _arcadeRoms.clear();
-
-    final rawArcadeRoms = rawMap['_arcade_roms'];
-    if (rawArcadeRoms is Map) {
-      for (final e in rawArcadeRoms.entries) {
-        final k = e.key.toString().toLowerCase().trim();
-        final v = e.value?.toString().trim() ?? '';
-        if (k.isNotEmpty && v.isNotEmpty) {
-          _arcadeRoms[k] = v;
-        }
-      }
-    }
-
-    for (final entry in rawMap.entries) {
-      final cid = entry.key;
-      if (cid.startsWith('_')) continue;
-      final list = entry.value;
-      if (list is! List) continue;
-
-      final exactSet = <String>{};
-      final normBest = <String, (int, String)>{};
-      final looseBest = <String, (int, String)>{};
-
-      for (final item in list) {
-        if (item is! String || item.isEmpty) continue;
-        exactSet.add(item);
-        final score = _regionPriority(item);
-
-        final nk = normalizeStrict(item);
-        if (nk.isNotEmpty) {
-          final prev = normBest[nk];
-          if (prev == null || score < prev.$1) {
-            normBest[nk] = (score, item);
-          }
-        }
-
-        final lk = normalizeLoose(item);
-        if (lk.isNotEmpty) {
-          final prev = looseBest[lk];
-          if (prev == null || score < prev.$1) {
-            looseBest[lk] = (score, item);
-          }
-        }
-      }
-
-      _exact[cid] = exactSet;
-      _byNorm[cid] = {for (final e in normBest.entries) e.key: e.value.$2};
-      _byLoose[cid] = {for (final e in looseBest.entries) e.key: e.value.$2};
     }
   }
 
