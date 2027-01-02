@@ -1,6 +1,10 @@
+## 3.3.125
+
+- Catálogo ampliado: Xbox 1.458 títulos, Xbox 360 403 y Nintendo Switch 33 juegos verificados.
+
 ## 3.3.124
 
-- Catálogo ampliado: Xbox 1.458 títulos, Xbox 360 403 y Nintendo Switch 33 juegos verificados, sin revelar fuentes al usuario.
+- Catálogo ampliado: Xbox 1.458 títulos, Xbox 360 403 y Nintendo Switch 33 juegos verificados.
 
 ## 3.3.123
 
