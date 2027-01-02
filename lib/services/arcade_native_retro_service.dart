@@ -656,6 +656,46 @@ class ArcadeNativeRetroService {
     } catch (_) {}
   }
 
+  /// Indica si el core activo exporta `retro_cheat_set` para trucos de memoria en vivo.
+  Future<bool> supportsCheats() async {
+    if (!_isAndroid) return false;
+    try {
+      return (await _ch.invokeMethod<bool>('supportsCheats')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Limpia todos los trucos de memoria cargados en el core Libretro activo.
+  Future<bool> resetCheats() async {
+    if (!_isAndroid) return false;
+    try {
+      return (await _ch.invokeMethod<bool>('resetCheats')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Activa o desactiva un truco de memoria (`GameShark` / `Action Replay` / `Game Genie` / `Raw`)
+  /// en el índice indicado del core Libretro activo.
+  Future<bool> setCheat({
+    required int index,
+    required bool enabled,
+    required String code,
+  }) async {
+    if (!_isAndroid || index < 0) return false;
+    try {
+      return (await _ch.invokeMethod<bool>('setCheat', {
+            'index': index,
+            'enabled': enabled,
+            'code': code,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Envía toque directo sobre la pantalla del emulador (ideal para Nintendo DS).
   /// `normX`, `normY` en rango `0.0..1.0`.
   void setPointer(double normX, double normY, {required bool pressed}) {

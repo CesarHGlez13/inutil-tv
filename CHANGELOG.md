@@ -1,3 +1,9 @@
+## 3.3.127
+
+- Pantalla completa real en juegos y emuladores (borde a borde con soporte de notch `shortEdges`), con selector rápido `Aspecto: Completa / 16:9 / Original` en el menú del emulador y restauración limpia de orientación al salir.
+- Sistema universal de **Trucos** disponible en todos los juegos y consolas: motor nativo Libretro (`retro_cheat_set`), catálogo completo de 56 trucos para GTA San Andreas (PS2) por categorías, packs listos para clásicos de PS2, PSP, PS1, N64, SNES, NES, GBA, NDS, Genesis y GB/GBC, buscador instantáneo y códigos personalizados guardados por juego.
+- Modo Consola y Arcade pulidos: corregidas portadas y fondos de PlayStation 2 y Xbox 360, proporción de carátulas en destacados sin recortes, botón Atrás regresa a la rueda de sistemas, fallback limpio sin texto encimado en Hero y Seguir jugando, y los 8 clásicos destacados de Wii U ahora usan formato `.wua` directo para Cemu Vulkan.
+
 ## 3.3.126
 
 - Wii U negro corregido: constantes Vulkan `RETRO_ENVIRONMENT_EXPERIMENTAL` y Mario Kart 8 ahora apunta a `.wua` directo.

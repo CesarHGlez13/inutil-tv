@@ -66,7 +66,7 @@ class ArcadeControlConfig {
     this.showMacroAB = false,
     this.macroIndices = const [8, 0],
     this.swapAB = false,
-    this.aspectMode = 'original',
+    this.aspectMode = 'stretch',
     this.fastForwardSpeed = 2.0,
     this.autoSaveOnExit = false,
     this.snapToGrid = true,
@@ -284,6 +284,7 @@ class ArcadeControlConfig {
         'macroIndices': macroIndices,
         'swapAB': swapAB,
         'aspectMode': aspectMode,
+        'aspectModeV2': true,
         'fastForwardSpeed': fastForwardSpeed,
         'autoSaveOnExit': autoSaveOnExit,
         'snapToGrid': snapToGrid,
@@ -376,7 +377,10 @@ class ArcadeControlConfig {
         showMacroAB: m['showMacroAB'] == true,
         macroIndices: macro.isEmpty ? const [8, 0] : macro,
         swapAB: m['swapAB'] == true,
-        aspectMode: (m['aspectMode'] ?? 'original').toString(),
+        aspectMode: (m['aspectModeV2'] != true &&
+                (m['aspectMode'] == null || m['aspectMode'] == 'original'))
+            ? 'stretch'
+            : (m['aspectMode'] ?? 'stretch').toString(),
         fastForwardSpeed: d('fastForwardSpeed', 2.0).clamp(1.25, 3.5),
         autoSaveOnExit: m['autoSaveOnExit'] == true,
         snapToGrid: m['snapToGrid'] != false,

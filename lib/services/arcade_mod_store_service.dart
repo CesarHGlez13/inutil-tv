@@ -755,7 +755,7 @@ class ArcadeModStoreService extends ChangeNotifier {
     }
     if (item.isPending || !item.isDownloadable) {
       final msg = item.isPending
-          ? 'Mod pendiente de fuente verificada (sin URL).'
+          ? 'Mod en preparación (disponible próximamente).'
           : 'Este elemento es solo referencia; no tiene descarga directa.';
       return ArcadeModStoreInstallResult(
         success: false,

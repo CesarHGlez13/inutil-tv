@@ -599,8 +599,15 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     final hasGtaSa = games.any((g) => g.id == 'ps2_gta_sa');
     final showModsBtn = heroConsole.id == 'ps2' || hasGtaSa;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF000000),
+    return PopScope(
+      canPop: _showSystemWheel,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_showSystemWheel) {
+          setState(() => _showSystemWheel = true);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF000000),
       body: Focus(
         focusNode: _focusNode,
         autofocus: true,
@@ -741,6 +748,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -922,7 +930,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                         Flexible(
                           child: Text(
                             _showSystemWheel
-                                ? 'INUTIX CONSOLE OS · SISTEMAS'
+                                ? 'CONSOLE OS · SISTEMAS'
                                 : (_isAllFilter
                                     ? 'MODO CONSOLA · TODOS'
                                     : 'MODO CONSOLA · ${heroConsole.shortName.toUpperCase()}'),
@@ -1358,7 +1366,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             return GestureDetector(
                               onTap: () => _openGame(g),
                               child: SizedBox(
-                                width: isCompactH ? 86 : 108,
+                                width: isPortrait ? 136 : (isCompactH ? 96 : 118),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
@@ -1755,12 +1763,26 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (bannerArt != null && bannerArt.isNotEmpty)
+          if (activeGame != null)
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 300),
+              child: KeyedSubtree(
+                key: ValueKey('hero-art-${heroConsole.id}-${activeGame.id}'),
+                child: ArcadeBoxartCanvas(
+                  game: activeGame,
+                  consoleColor: accent,
+                  consoleShort: heroConsole.shortName,
+                  preferBackdrop: true,
+                  showFallbackTitle: false,
+                ),
+              ),
+            )
+          else if (bannerArt != null && bannerArt.isNotEmpty)
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 300),
               child: FastArtwork(
                 key: ValueKey(
-                    'hero-art-${heroConsole.id}-${activeGame?.id ?? 'none'}'),
+                    'hero-art-${heroConsole.id}-none'),
                 url: bannerArt,
                 tier: ArtworkTier.backdrop,
                 fit: BoxFit.cover,

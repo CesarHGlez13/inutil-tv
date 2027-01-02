@@ -110,7 +110,7 @@ class ArcadeConsoleShowcase extends StatelessWidget {
     '3ds': ('Nintendo_-_Nintendo_3DS', 'Mario Kart 7 (USA) (En,Fr,Es)'),
     'dc': ('Sega_-_Dreamcast', 'Sonic Adventure 2 (USA) (En,Ja,Fr,De,Es)'),
     'saturn': ('Sega_-_Saturn', 'Nights into Dreams... (USA, Brazil)'),
-    'ps2': ('Sony_-_PlayStation_2', 'Grand Theft Auto - San Andreas (USA) (v3.00)'),
+    'ps2': ('Sony_-_PlayStation_2', 'Grand Theft Auto - San Andreas (USA) (v1.03)'),
     'psp': ('Sony_-_PlayStation_Portable', 'God of War - Chains of Olympus (USA)'),
     'arcade': ('FBNeo_-_Arcade_Games', 'Metal Slug - Super Vehicle-001'),
     'ps1': ('Sony_-_PlayStation', 'Crash Bandicoot 2 - Cortex Strikes Back (USA)'),
@@ -144,8 +144,10 @@ class ArcadeConsoleShowcase extends StatelessWidget {
   static String? backdropUrlForConsole(String consoleId) {
     final curated = _verifiedConsoleArt[consoleId];
     if (curated != null) {
+      // Xbox 360 en libretro-thumbnails no siempre tiene Named_Snaps; usar Named_Boxarts verificado HTTP 200.
+      final folder = consoleId == 'xbox360' ? 'Named_Boxarts' : 'Named_Snaps';
       return 'https://raw.githubusercontent.com/libretro-thumbnails/'
-          '${curated.$1}/master/Named_Snaps/${Uri.encodeComponent(curated.$2)}.png';
+          '${curated.$1}/master/$folder/${Uri.encodeComponent(curated.$2)}.png';
     }
     for (final g in ArcadeCatalogService.featuredClassics) {
       if (g.consoleId == consoleId && g.backdropUrl.isNotEmpty) {

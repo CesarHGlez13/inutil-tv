@@ -54,6 +54,8 @@ using retro_load_game_t = bool (*)(const struct retro_game_info*);
 using retro_unload_game_t = void (*)();
 using retro_get_memory_data_t = void* (*)(unsigned);
 using retro_get_memory_size_t = size_t (*)(unsigned);
+using retro_cheat_reset_t = void (*)();
+using retro_cheat_set_t = void (*)(unsigned, bool, const char*);
 
 struct CoreApi {
     void* handle = nullptr;
@@ -78,11 +80,22 @@ struct CoreApi {
     retro_unload_game_t unload_game = nullptr;
     retro_get_memory_data_t get_memory_data = nullptr;
     retro_get_memory_size_t get_memory_size = nullptr;
+    retro_cheat_reset_t cheat_reset = nullptr;
+    retro_cheat_set_t cheat_set = nullptr;
+};
+
+struct PendingCheatOp {
+    unsigned index = 0;
+    bool enabled = false;
+    std::string code;
 };
 
 struct EngineState {
     std::mutex apiMu;
     CoreApi core;
+    std::mutex cheatMu;
+    bool pendingCheatReset = false;
+    std::vector<PendingCheatOp> pendingCheats;
     ANativeWindow* window = nullptr;
     inutix::GlRenderer gl;
     inutix::VkRenderer vk;
@@ -1152,6 +1165,28 @@ void emulationLoop() {
             if (gEngine.core.reset) gEngine.core.reset();
         }
         {
+            bool doCheatReset = false;
+            std::vector<PendingCheatOp> cheatsToApply;
+            {
+                std::lock_guard<std::mutex> lk(gEngine.cheatMu);
+                if (gEngine.pendingCheatReset) {
+                    doCheatReset = true;
+                    gEngine.pendingCheatReset = false;
+                }
+                if (!gEngine.pendingCheats.empty()) {
+                    cheatsToApply.swap(gEngine.pendingCheats);
+                }
+            }
+            if (doCheatReset && gEngine.core.cheat_reset) {
+                gEngine.core.cheat_reset();
+            }
+            if (!cheatsToApply.empty() && gEngine.core.cheat_set) {
+                for (const auto& op : cheatsToApply) {
+                    gEngine.core.cheat_set(op.index, op.enabled, op.code.c_str());
+                }
+            }
+        }
+        {
             int pendingPorts = gEngine.pendingControllerPortPlayers.exchange(
                 0, std::memory_order_acq_rel);
             if (pendingPorts > 0) {
@@ -1291,6 +1326,11 @@ void unloadInternal() {
     gEngine.vkNegotiation = nullptr;
     gEngine.hwCallback = retro_hw_render_callback{};
     gEngine.romData.clear();
+    {
+        std::lock_guard<std::mutex> lk(gEngine.cheatMu);
+        gEngine.pendingCheatReset = false;
+        gEngine.pendingCheats.clear();
+    }
     {
         std::lock_guard<std::mutex> lk(gEngine.outboxMu);
         gEngine.outboxPackets.clear();
@@ -1579,7 +1619,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
               loadSym(handle, "retro_load_game", api.load_game) &&
               loadSym(handle, "retro_unload_game", api.unload_game) &&
               loadSym(handle, "retro_get_memory_data", api.get_memory_data, false) &&
-              loadSym(handle, "retro_get_memory_size", api.get_memory_size, false);
+              loadSym(handle, "retro_get_memory_size", api.get_memory_size, false) &&
+              loadSym(handle, "retro_cheat_reset", api.cheat_reset, false) &&
+              loadSym(handle, "retro_cheat_set", api.cheat_set, false);
     if (!ok) {
         dlclose(handle);
         return JNI_FALSE;
@@ -1733,6 +1775,36 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetControllerPortDevice(
             static_cast<unsigned>(port),
             static_cast<unsigned>(device));
     }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeSupportsCheats(JNIEnv*, jobject) {
+    return (gEngine.gameLoaded && gEngine.core.cheat_set != nullptr) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeCheatReset(JNIEnv*, jobject) {
+    if (!gEngine.gameLoaded || !gEngine.core.cheat_reset) return JNI_FALSE;
+    std::lock_guard<std::mutex> lk(gEngine.cheatMu);
+    gEngine.pendingCheatReset = true;
+    gEngine.pendingCheats.clear();
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_cesar_tubotv_InutixRetroNative_nativeCheatSet(
+    JNIEnv* env, jobject, jint index, jboolean enabled, jstring codeJ) {
+    if (!gEngine.gameLoaded || !gEngine.core.cheat_set || index < 0) return JNI_FALSE;
+    const char* codeC = codeJ ? env->GetStringUTFChars(codeJ, nullptr) : nullptr;
+    std::string code = codeC ? codeC : "";
+    if (codeC) env->ReleaseStringUTFChars(codeJ, codeC);
+    std::lock_guard<std::mutex> lk(gEngine.cheatMu);
+    PendingCheatOp op;
+    op.index = static_cast<unsigned>(index);
+    op.enabled = (enabled == JNI_TRUE);
+    op.code = std::move(code);
+    gEngine.pendingCheats.push_back(std::move(op));
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL

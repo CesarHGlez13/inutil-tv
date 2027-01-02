@@ -175,6 +175,7 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                             consoleColor: consoleColor,
                             consoleShort: console.shortName,
                             preferBackdrop: true,
+                            showFallbackTitle: false,
                           ),
                           // Viñeta cinematográfica hacia el color del scaffold
                           DecoratedBox(

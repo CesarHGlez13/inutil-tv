@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../services/arcade_catalog_service.dart';
+import '../services/arcade_cheats_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_local_server.dart';
@@ -133,6 +134,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool _ps2BiosDialogShown = false;
   bool _autoOpenedMultiplayer = false;
   bool _injectingCheat = false;
+  int _activeMemoryCheatsCount = 0;
+  bool _supportsMemoryCheats = false;
   String? _activeModdedRomLabel;
 
   bool get _isNativeActive => _nativeSession != null;
@@ -617,9 +620,22 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   Future<void> _restoreSystemUi() async {
     try {
       await DeviceControlService.setKeepScreenOn(false);
-      await DeviceControlService.setScreenOrientation('auto');
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      if (!TvModeService.instance.isTv) {
+        // Vuelve primero a vertical para que Arcade/Inicio no quede atascado en landscape,
+        // y luego libera la rotación automática del usuario.
+        await DeviceControlService.setScreenOrientation('portrait');
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+        ]);
+        Future<void>.delayed(const Duration(milliseconds: 360), () {
+          unawaited(DeviceControlService.setScreenOrientation('auto'));
+          unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
+        });
+      } else {
+        await DeviceControlService.setScreenOrientation('auto');
+        await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      }
     } catch (_) {}
   }
 
@@ -838,6 +854,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           });
           _syncNativeGamepadConfig();
           unawaited(_syncPhysicalGamepadCount());
+          unawaited(_initCheatsForSession());
           _startNativeMetricsLoop();
           await ArcadeCatalogService.instance.markPlayed(widget.game);
           if (_isRollbackGuest) {
@@ -1914,8 +1931,49 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     );
   }
 
-  Future<void> _injectGtaSaCheat(ArcadeGtaSaCheat cheat) async {
-    if (!_isNativeActive || _injectingCheat) return;
+  Future<void> _initCheatsForSession() async {
+    if (!_isNativeActive) return;
+    final supports = await _nativeRetro.supportsCheats();
+    final applied = supports
+        ? await ArcadeCheatsService.applyActiveMemoryCheats(
+            game: widget.game,
+            native: _nativeRetro,
+          )
+        : 0;
+    if (!mounted) return;
+    setState(() {
+      _supportsMemoryCheats = supports;
+      _activeMemoryCheatsCount = applied;
+    });
+    if (applied > 0) {
+      _showToast('$applied truco${applied == 1 ? '' : 's'} activo${applied == 1 ? '' : 's'}');
+    }
+  }
+
+  String _aspectModeLabel(String mode) {
+    switch (mode) {
+      case 'stretch':
+        return 'Completa';
+      case 'wide':
+        return '16:9';
+      default:
+        return 'Original';
+    }
+  }
+
+  void _cycleAspectMode() {
+    HapticFeedback.selectionClick();
+    final next = switch (_ctrlCfg.aspectMode) {
+      'stretch' => 'wide',
+      'wide' => 'original',
+      _ => 'stretch',
+    };
+    _updateControlConfig(_ctrlCfg.copyWith(aspectMode: next));
+    _showToast('Pantalla: ${_aspectModeLabel(next)}');
+  }
+
+  Future<void> _injectCheatSequence(ArcadeCheatEntry cheat) async {
+    if (!_isNativeActive || _injectingCheat || cheat.sequence.isEmpty) return;
     _injectingCheat = true;
     _showToast('Activando: ${cheat.title}…');
     try {
@@ -1940,14 +1998,25 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     }
   }
 
-  Future<void> _openGtaSaCheatsSheet() async {
+  Future<void> _openUniversalCheatsSheet() async {
     HapticFeedback.selectionClick();
     setState(() => _menuOpen = false);
     if (_isNativeActive && !_rollbackActive) {
       unawaited(_nativeRetro.setPaused(true));
     }
+    final curated = ArcadeCheatsService.curatedCheatsForGame(widget.game);
+    var custom = await ArcadeCheatsService.loadCustomCheats(widget.game.id);
+    final enabledIds =
+        await ArcadeCheatsService.loadEnabledMemoryCheatIds(widget.game.id);
     if (!mounted) return;
-    ArcadeGtaSaCheat? selectedCheat;
+
+    ArcadeCheatEntry? selectedSequenceCheat;
+    String searchQuery = '';
+    String selectedCategory = 'Todos';
+    bool showAddForm = false;
+    final titleCtrl = TextEditingController();
+    final codeCtrl = TextEditingController();
+    final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -1957,172 +2026,567 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (sheetCtx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final allCheats = [...curated, ...custom];
+            final categories = <String>{
+              'Todos',
+              ...allCheats.map((c) => c.category),
+              if (custom.isNotEmpty) 'Mis códigos',
+            }.toList(growable: false);
+            if (!categories.contains(selectedCategory)) {
+              selectedCategory = 'Todos';
+            }
+            final q = searchQuery.trim().toLowerCase();
+            final filtered = allCheats.where((c) {
+              if (selectedCategory == 'Mis códigos' && !c.isCustom) {
+                return false;
+              } else if (selectedCategory != 'Todos' &&
+                  selectedCategory != 'Mis códigos' &&
+                  c.category != selectedCategory) {
+                return false;
+              }
+              if (q.isEmpty) return true;
+              return c.title.toLowerCase().contains(q) ||
+                  c.subtitle.toLowerCase().contains(q) ||
+                  c.category.toLowerCase().contains(q) ||
+                  c.code.toLowerCase().contains(q);
+            }).toList(growable: false);
+
+            Future<void> syncMemoryCheats() async {
+              await ArcadeCheatsService.saveEnabledMemoryCheatIds(
+                widget.game.id,
+                enabledIds,
+              );
+              final applied = _isNativeActive
+                  ? await ArcadeCheatsService.applyActiveMemoryCheats(
+                      game: widget.game,
+                      native: _nativeRetro,
+                      enabledOverride: enabledIds,
+                      customOverride: custom,
+                    )
+                  : enabledIds.length;
+              if (mounted) {
+                setState(() => _activeMemoryCheatsCount = applied);
+              }
+            }
+
+            final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + bottomInset),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(
-                      Icons.bolt_rounded,
-                      color: Color(0xFFF59E0B),
-                      size: 22,
-                    ),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Trucos GTA San Andreas (PS2)',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            'Inyección automática en DualShock 2 (o usa el botón Cruceta para introducirlos a mano)',
-                            style: TextStyle(
-                              color: Colors.white60,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(sheetCtx).pop(),
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.56,
-                  ),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: ArcadePs2ModsService.gtaSaPs2Cheats.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 6),
-                    itemBuilder: (_, idx) {
-                      final cheat = ArcadePs2ModsService.gtaSaPs2Cheats[idx];
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () {
-                          selectedCheat = cheat;
-                          Navigator.of(sheetCtx).pop();
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.1),
-                            ),
-                          ),
-                          child: Row(
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.bolt_rounded,
+                          color: Color(0xFFF59E0B),
+                          size: 22,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            cheat.title,
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 1.5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFF59E0B)
-                                                .withValues(alpha: 0.18),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            cheat.category,
-                                            style: const TextStyle(
-                                              color: Color(0xFFFCD34D),
-                                              fontSize: 9.5,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      cheat.comboLabel,
-                                      style: const TextStyle(
-                                        color: Color(0xFF93C5FD),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
+                              Text(
+                                'Trucos · ${widget.game.title}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF2563EB),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Text(
-                                  'Activar',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                              Text(
+                                '${console.shortName} · ${allCheats.length} disponibles'
+                                '${_activeMemoryCheatsCount > 0 ? ' · $_activeMemoryCheatsCount activos' : ''}',
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 11,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      );
-                    },
-                  ),
+                        TextButton.icon(
+                          onPressed: () {
+                            setModalState(() => showAddForm = !showAddForm);
+                          },
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFFFCD34D),
+                            backgroundColor:
+                                const Color(0xFFF59E0B).withValues(alpha: 0.16),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          icon: Icon(
+                            showAddForm
+                                ? Icons.close_rounded
+                                : Icons.add_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            showAddForm ? 'Cancelar' : 'Código',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (showAddForm) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFFF59E0B).withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'Agregar código personalizado (${console.shortName})',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: titleCtrl,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                              ),
+                              decoration: InputDecoration(
+                                hintText: 'Nombre (ej. Vidas infinitas)',
+                                hintStyle: const TextStyle(color: Colors.white38),
+                                filled: true,
+                                fillColor: Colors.black38,
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: codeCtrl,
+                              style: const TextStyle(
+                                color: Color(0xFF93C5FD),
+                                fontSize: 13,
+                                fontFamily: 'monospace',
+                              ),
+                              decoration: InputDecoration(
+                                hintText: ArcadeCheatsService.codeHintForConsole(
+                                  widget.game.consoleId,
+                                ),
+                                hintStyle: const TextStyle(color: Colors.white38),
+                                filled: true,
+                                fillColor: Colors.black38,
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              onPressed: () async {
+                                final rawCode = codeCtrl.text.trim();
+                                if (rawCode.isEmpty) return;
+                                final name = titleCtrl.text.trim().isEmpty
+                                    ? 'Código ${custom.length + 1}'
+                                    : titleCtrl.text.trim();
+                                final entry = ArcadeCheatEntry(
+                                  id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+                                  title: name,
+                                  subtitle: 'Código personalizado · ${console.shortName}',
+                                  category: 'Mis códigos',
+                                  kind: ArcadeCheatKind.memoryCode,
+                                  code: rawCode,
+                                  isCustom: true,
+                                );
+                                custom = [...custom, entry];
+                                enabledIds.add(entry.id);
+                                await ArcadeCheatsService.saveCustomCheats(
+                                  widget.game.id,
+                                  custom,
+                                );
+                                await syncMemoryCheats();
+                                titleCtrl.clear();
+                                codeCtrl.clear();
+                                setModalState(() {
+                                  showAddForm = false;
+                                  selectedCategory = 'Todos';
+                                });
+                              },
+                              icon: const Icon(Icons.check_rounded, size: 16),
+                              label: const Text('Guardar y activar código'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    // Buscador instantáneo
+                    TextField(
+                      onChanged: (v) => setModalState(() => searchQuery = v),
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(
+                          Icons.search_rounded,
+                          color: Colors.white54,
+                          size: 18,
+                        ),
+                        hintText: 'Buscar truco (jetpack, vidas, armas, dinero…)',
+                        hintStyle: const TextStyle(
+                          color: Colors.white38,
+                          fontSize: 12.5,
+                        ),
+                        filled: true,
+                        fillColor: Colors.white.withValues(alpha: 0.06),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    if (categories.length > 2) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 30,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: categories.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 6),
+                          itemBuilder: (_, idx) {
+                            final cat = categories[idx];
+                            final active = cat == selectedCategory;
+                            return ChoiceChip(
+                              label: Text(
+                                cat,
+                                style: TextStyle(
+                                  color: active ? Colors.black : Colors.white70,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              selected: active,
+                              selectedColor: const Color(0xFFFCD34D),
+                              backgroundColor: Colors.white.withValues(alpha: 0.07),
+                              side: BorderSide.none,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  setModalState(() => selectedCategory = cat),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(context).size.height * 0.46,
+                      ),
+                      child: filtered.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.code_rounded,
+                                      color: Colors.white38,
+                                      size: 32,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      searchQuery.isNotEmpty
+                                          ? 'Sin resultados para "$searchQuery"'
+                                          : 'Aún no hay trucos preinstalados para este título.',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    const Text(
+                                      'Toca "+ Código" arriba para agregar cualquier código GameShark, Action Replay o Game Genie.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: Colors.white54,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 6),
+                              itemBuilder: (_, idx) {
+                                final cheat = filtered[idx];
+                                final isMemEnabled =
+                                    enabledIds.contains(cheat.id);
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () async {
+                                    if (cheat.isSequence) {
+                                      selectedSequenceCheat = cheat;
+                                      Navigator.of(sheetCtx).pop();
+                                    } else {
+                                      HapticFeedback.selectionClick();
+                                      if (isMemEnabled) {
+                                        enabledIds.remove(cheat.id);
+                                      } else {
+                                        enabledIds.add(cheat.id);
+                                      }
+                                      setModalState(() {});
+                                      await syncMemoryCheats();
+                                    }
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 9,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isMemEnabled
+                                          ? const Color(0xFF10B981)
+                                              .withValues(alpha: 0.14)
+                                          : Colors.white.withValues(alpha: 0.05),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: isMemEnabled
+                                            ? const Color(0xFF34D399)
+                                                .withValues(alpha: 0.5)
+                                            : Colors.white
+                                                .withValues(alpha: 0.1),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  Flexible(
+                                                    child: Text(
+                                                      cheat.title,
+                                                      style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 1.5,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: (cheat.isSequence
+                                                              ? const Color(
+                                                                  0xFFF59E0B)
+                                                              : const Color(
+                                                                  0xFF10B981))
+                                                          .withValues(
+                                                              alpha: 0.18),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              6),
+                                                    ),
+                                                    child: Text(
+                                                      cheat.category,
+                                                      style: TextStyle(
+                                                        color: cheat.isSequence
+                                                            ? const Color(
+                                                                0xFFFCD34D)
+                                                            : const Color(
+                                                                0xFF6EE7B7),
+                                                        fontSize: 9.5,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              if (cheat.subtitle.isNotEmpty) ...[
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  cheat.subtitle,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    color: Colors.white60,
+                                                    fontSize: 11,
+                                                  ),
+                                                ),
+                                              ],
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                cheat.isSequence
+                                                    ? cheat.comboDisplay
+                                                    : cheat.code,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Color(0xFF93C5FD),
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  fontFamily: 'monospace',
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        if (cheat.isCustom)
+                                          IconButton(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed: () async {
+                                              custom = custom
+                                                  .where(
+                                                      (e) => e.id != cheat.id)
+                                                  .toList(growable: false);
+                                              enabledIds.remove(cheat.id);
+                                              await ArcadeCheatsService
+                                                  .saveCustomCheats(
+                                                widget.game.id,
+                                                custom,
+                                              );
+                                              await syncMemoryCheats();
+                                              setModalState(() {});
+                                            },
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                              color: Colors.redAccent,
+                                              size: 18,
+                                            ),
+                                          ),
+                                        if (cheat.isSequence)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF2563EB),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: const Text(
+                                              'Activar',
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          )
+                                        else
+                                          Switch.adaptive(
+                                            value: isMemEnabled,
+                                            activeTrackColor:
+                                                const Color(0xFF10B981),
+                                            onChanged: (val) async {
+                                              HapticFeedback.selectionClick();
+                                              if (val) {
+                                                enabledIds.add(cheat.id);
+                                              } else {
+                                                enabledIds.remove(cheat.id);
+                                              }
+                                              setModalState(() {});
+                                              await syncMemoryCheats();
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    if (!_supportsMemoryCheats &&
+                        allCheats.any((c) => c.isMemory)) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Nota: los códigos de memoria se aplican en núcleos Libretro compatibles.',
+                        style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
 
+    titleCtrl.dispose();
+    codeCtrl.dispose();
+
     if (mounted && _isNativeActive && !_rollbackActive && !_paused) {
       unawaited(_nativeRetro.setPaused(false));
     }
-    if (selectedCheat != null && mounted) {
-      unawaited(_injectGtaSaCheat(selectedCheat!));
+    if (selectedSequenceCheat != null && mounted) {
+      unawaited(_injectCheatSequence(selectedSequenceCheat!));
     }
   }
 
@@ -4650,48 +5114,54 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                           ),
                         ),
                       ),
-                      if (_isGtaSa) ...[
-                        const SizedBox(width: 6),
-                        TvFocusable(
-                          key: const ValueKey('ps2-quick-cheats-btn'),
-                          borderRadius: BorderRadius.circular(20),
-                          onTap: _openGtaSaCheatsSheet,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF59E0B)
-                                  .withValues(alpha: 0.24),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: const Color(0xFFFCD34D)
-                                    .withValues(alpha: 0.65),
-                              ),
-                            ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.bolt_rounded,
-                                  color: Color(0xFFFCD34D),
-                                  size: 14,
-                                ),
-                                SizedBox(width: 3),
-                                Text(
-                                  'Trucos',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
+                    ],
+                    if (!_menuOpen && _isNativeActive && !_isRollbackGuest) ...[
+                      const SizedBox(width: 6),
+                      TvFocusable(
+                        key: const ValueKey('arcade-quick-cheats-btn'),
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: _openUniversalCheatsSheet,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _activeMemoryCheatsCount > 0
+                                ? const Color(0xFF10B981).withValues(alpha: 0.28)
+                                : const Color(0xFFF59E0B).withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: _activeMemoryCheatsCount > 0
+                                  ? const Color(0xFF6EE7B7).withValues(alpha: 0.7)
+                                  : const Color(0xFFFCD34D).withValues(alpha: 0.6),
                             ),
                           ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.bolt_rounded,
+                                color: _activeMemoryCheatsCount > 0
+                                    ? const Color(0xFF6EE7B7)
+                                    : const Color(0xFFFCD34D),
+                                size: 14,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                _activeMemoryCheatsCount > 0
+                                    ? 'Trucos ($_activeMemoryCheatsCount)'
+                                    : 'Trucos',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
+                      ),
                     ],
                   ],
                 ),
@@ -4752,7 +5222,15 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                               onTap: () => unawaited(_triggerManualResync()),
                             ),
                         ],
-                        if (_isNativeActive)
+                        if (_isNativeActive) ...[
+                          _HudActionChip(
+                            icon: Icons.aspect_ratio_rounded,
+                            label: 'Aspecto: ${_aspectModeLabel(_ctrlCfg.aspectMode)}',
+                            accent: _ctrlCfg.aspectMode == 'stretch'
+                                ? const Color(0xFF38BDF8)
+                                : accent,
+                            onTap: _cycleAspectMode,
+                          ),
                           _HudActionChip(
                             icon: Icons.tv_rounded,
                             label: _crtFilter ? 'Pantalla: Retro' : 'Pantalla: Nítida',
@@ -4767,6 +5245,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                                   : 'Pantalla nítida activada');
                             },
                           ),
+                        ],
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -4806,12 +5285,16 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             accent: const Color(0xFF3B82F6),
                             onTap: _openPs2ModsSheet,
                           ),
-                        if (_isGtaSa)
+                        if (_isNativeActive && !_isRollbackGuest)
                           _HudActionChip(
                             icon: Icons.bolt_rounded,
-                            label: 'Trucos GTA SA',
+                            label: _isGtaSa
+                                ? 'Trucos GTA SA (${ArcadeCheatsService.gtaSaPs2AllCheats.length})'
+                                : (_activeMemoryCheatsCount > 0
+                                    ? 'Trucos ($_activeMemoryCheatsCount)'
+                                    : 'Trucos'),
                             accent: const Color(0xFFF59E0B),
-                            onTap: _openGtaSaCheatsSheet,
+                            onTap: _openUniversalCheatsSheet,
                           ),
                         _HudActionChip(
                           icon: Icons.tune_rounded,
@@ -4904,13 +5387,12 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                 ),
               ),
 
-            // ── Píldora flotante global de descargas de mods ───────────────
+            // ── Píldora flotante global de descargas de mods (arriba-derecha para no tapar SELECT/START) ──
             const Positioned(
-              bottom: 12,
-              left: 0,
-              right: 0,
+              top: 10,
+              right: 12,
               child: SafeArea(
-                child: Center(child: ArcadeModDownloadPill()),
+                child: ArcadeModDownloadPill(),
               ),
             ),
 

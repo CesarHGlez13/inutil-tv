@@ -21,6 +21,7 @@ class ArcadeBoxartCanvas extends StatelessWidget {
   final Color consoleColor;
   final String consoleShort;
   final bool preferBackdrop;
+  final bool showFallbackTitle;
 
   const ArcadeBoxartCanvas({
     super.key,
@@ -28,6 +29,7 @@ class ArcadeBoxartCanvas extends StatelessWidget {
     required this.consoleColor,
     required this.consoleShort,
     this.preferBackdrop = false,
+    this.showFallbackTitle = true,
   });
 
   @override
@@ -213,6 +215,21 @@ class ArcadeBoxartCanvas extends StatelessWidget {
   }
 
   Widget _buildTypographicFallback() {
+    if (!showFallbackTitle) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              consoleColor.withValues(alpha: 0.44),
+              const Color(0xFF141824),
+              const Color(0xFF0A0B0F),
+            ],
+          ),
+        ),
+      );
+    }
     return LayoutBuilder(
       builder: (context, box) {
         final compact = box.maxHeight < 100 || box.maxWidth < 80;

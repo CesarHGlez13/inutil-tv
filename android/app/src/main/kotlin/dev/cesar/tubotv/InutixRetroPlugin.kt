@@ -65,6 +65,9 @@ object InutixRetroNative {
     external fun nativeSetInputMask(slot: Int, bitmask: Int)
     external fun nativeSetAnalog(slot: Int, lx: Int, ly: Int, rx: Int, ry: Int)
     external fun nativeSetControllerPortDevice(port: Int, device: Int)
+    external fun nativeSupportsCheats(): Boolean
+    external fun nativeCheatReset(): Boolean
+    external fun nativeCheatSet(index: Int, enabled: Boolean, code: String): Boolean
     external fun nativeSetPointer(x: Int, y: Int, pressed: Boolean)
     external fun nativeSetCrtFilter(enabled: Boolean)
     external fun nativeSetPaused(paused: Boolean)
@@ -1014,6 +1017,22 @@ class InutixRetroPlugin(
                     InutixRetroNative.nativeSetControllerPortDevice(port, device)
                 }
                 result.success(true)
+            }
+            "supportsCheats" -> {
+                val ok = InutixRetroNative.ensureLoaded() && InutixRetroNative.nativeSupportsCheats()
+                result.success(ok)
+            }
+            "resetCheats" -> {
+                val ok = InutixRetroNative.ensureLoaded() && InutixRetroNative.nativeCheatReset()
+                result.success(ok)
+            }
+            "setCheat" -> {
+                val index = (call.argument<Int>("index") ?: 0).coerceAtLeast(0)
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                val code = call.argument<String>("code") ?: ""
+                val ok = InutixRetroNative.ensureLoaded() &&
+                    InutixRetroNative.nativeCheatSet(index, enabled, code)
+                result.success(ok)
             }
             "setPointer" -> {
                 val x = call.argument<Int>("x") ?: 0

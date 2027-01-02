@@ -165,8 +165,8 @@
     },
     {
       "id": "store_archive_hd_collection",
-      "name": "Colección Archive.org PCSX2 HD Texture Packs",
-      "description": "Índice público de packs de texturas HD para juegos de PS2 en Archive.org.",
+      "name": "Colección PCSX2 HD Texture Packs",
+      "description": "Índice de packs de texturas HD para juegos de PS2.",
       "category": "Gráficos",
       "sizeLabel": "Colección",
       "sizeBytes": 0,
@@ -218,7 +218,7 @@
     {
       "id": "store_goku_powers_skin",
       "name": "Dragon Ball / Goku con Poderes (Anime Legend PS2 CHD)",
-      "description": "Conversión total PS2 en CHD (Sannin Modding): personajes de Dragon Ball, Naruto y One Piece con poderes (R1+R3 Wave Blast, L1+L3 Explosión, vuelo). Nota: goku_drip_skin.7z en Archive.org es PC D3D9.",
+      "description": "Conversión total PS2 en CHD (Sannin Modding): personajes de Dragon Ball, Naruto y One Piece con poderes (R1+R3 Wave Blast, L1+L3 Explosión, vuelo).",
       "category": "Personajes",
       "sizeLabel": "2.4 GB",
       "sizeBytes": 2614942248,

@@ -1903,7 +1903,7 @@ class _ConsoleHubBanner extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     console.isHeavyPlatform
-                        ? '${console.statusBadge} · ${console.minRamGb} GB RAM recomendada\n${console.capacityNote}'
+                        ? '${console.statusBadge.contains('GB') ? '${console.statusBadge} RAM recomendada' : '${console.statusBadge} · ${console.minRamGb} GB RAM recomendada'}\n${console.capacityNote}'
                         : loading
                             ? 'Cargando biblioteca completa…'
                             : '$totalGames juegos${supportsMp ? ' · $mpCount multijugador' : ' · Portátil 1J'}${espCount > 0 ? ' · $espCount en español' : ''}${dlCount > 0 ? ' · $dlCount offline' : ''}',
@@ -2277,6 +2277,7 @@ class _ArcadeHeroCarouselState extends State<_ArcadeHeroCarousel>
                             consoleColor: consoleColor,
                             consoleShort: console.shortName,
                             preferBackdrop: true,
+                            showFallbackTitle: false,
                           ),
                         ),
 
@@ -2596,6 +2597,7 @@ class _ArcadeContinuePlayingRail extends StatelessWidget {
                         consoleColor: consoleColor,
                         consoleShort: console.shortName,
                         preferBackdrop: true,
+                        showFallbackTitle: false,
                       ),
                       const DecoratedBox(
                         decoration: BoxDecoration(
