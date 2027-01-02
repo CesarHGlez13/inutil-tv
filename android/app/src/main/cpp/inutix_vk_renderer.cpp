@@ -325,6 +325,10 @@ bool VkRenderer::init(
             : vkCtx.queue_family_index;
         coreCreatedDevice_ = true;
     } else {
+        if (negotiation_) {
+            VKLOGW("Core Vulkan negotiation did not create device (ver=%u); falling back",
+                   negotiation_->interface_version);
+        }
         float prio = 1.0f;
         VkDeviceQueueCreateInfo qci{};
         qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -498,6 +502,12 @@ bool VkRenderer::createSurfaceAndSwapchain(ANativeWindow* window) {
         compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     }
 
+    if (caps.supportedUsageFlags &&
+        !(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        VKLOGW("Swapchain surface does not advertise TRANSFER_DST_BIT (flags=0x%x)",
+               caps.supportedUsageFlags);
+    }
+
     VkSwapchainCreateInfoKHR sc{};
     sc.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sc.surface = surface_;
@@ -605,7 +615,13 @@ void VkRenderer::presentFrame(unsigned width, unsigned height) {
         coreSignalSem_ = VK_NULL_HANDLE;
         return;
     }
-    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return;
+    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+        VKLOGW("vkAcquireNextImageKHR failed: %d", static_cast<int>(acq));
+        coreCmdBufs_.clear();
+        coreWaitSems_.clear();
+        coreSignalSem_ = VK_NULL_HANDLE;
+        return;
+    }
 
     pfnResetFences_(device_, 1, &fences_[slot]);
 
@@ -767,7 +783,22 @@ void VkRenderer::presentFrame(unsigned width, unsigned height) {
     si.signalSemaphoreCount = static_cast<uint32_t>(signals.size());
     si.pSignalSemaphores = signals.data();
 
-    pfnQueueSubmit_(queue_, 1, &si, fences_[slot]);
+    VkResult sub = pfnQueueSubmit_(queue_, 1, &si, fences_[slot]);
+    if (sub != VK_SUCCESS) {
+        VKLOGE("vkQueueSubmit failed: %d", static_cast<int>(sub));
+        if (pfnDestroyFence_ && pfnCreateFence_) {
+            pfnDestroyFence_(device_, fences_[slot], nullptr);
+            VkFenceCreateInfo fci{};
+            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+            fences_[slot] = VK_NULL_HANDLE;
+            pfnCreateFence_(device_, &fci, nullptr, &fences_[slot]);
+        }
+        coreCmdBufs_.clear();
+        coreWaitSems_.clear();
+        coreSignalSem_ = VK_NULL_HANDLE;
+        return;
+    }
 
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;

@@ -741,6 +741,27 @@ class InutixRetroPlugin(
                         )
                         return
                     }
+                } else if (lastConsoleId == "wiiu") {
+                    // Cemu libretro usa `system/Cemu/` (mayúscula exacta en Android) y `saves/Cemu/mlc01/`.
+                    // `otp.bin` (1024 B) y `seeprom.bin` (512 B) solo aplican a modo online; no crear dummies.
+                    // `keys.txt` / `*.key` solo aplican a imágenes cifradas (.wud/.wux), no a .wua.
+                    val cemuSys = File(sysDir, "Cemu").apply { mkdirs() }
+                    File(cemuSys, "graphicPacks").mkdirs()
+                    File(cemuSys, "shaderCache").mkdirs()
+                    File(saveDir, "Cemu/mlc01").mkdirs()
+                    val romDir = File(preparedRom).parentFile
+                    romDir?.listFiles()?.forEach { f ->
+                        val lower = f.name.lowercase()
+                        val copyKey = lower == "keys.txt" || lower.endsWith(".key")
+                        val copyOnlineBin = (lower == "otp.bin" && f.length() == 1024L) ||
+                            (lower == "seeprom.bin" && f.length() == 512L)
+                        if (f.isFile && (copyKey || copyOnlineBin)) {
+                            val dst = File(cemuSys, f.name)
+                            if (!dst.exists() || dst.length() != f.length()) {
+                                runCatching { f.copyTo(dst, overwrite = true) }
+                            }
+                        }
+                    }
                 }
 
                 val started = InutixRetroNative.nativeStart(

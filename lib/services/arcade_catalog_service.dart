@@ -1303,16 +1303,16 @@ class ArcadeCatalogService extends ChangeNotifier {
           id: 'wiiu_mk8',
           title: 'Mario Kart 8',
           consoleId: 'wiiu',
-          archiveId: 'mario-kart-8-000500001010-ec-00',
-          fileName: 'MARIO KART 8 [000500001010EC00].zip',
+          archiveId: 'eshop_wua_archive_2',
+          fileName: 'MARIO KART 8[000500001010EC00][USA][v81].wua',
           sourceUrl:
-              'https://archive.org/download/mario-kart-8-000500001010-ec-00/MARIO%20KART%208%20%5B000500001010EC00%5D.zip',
-          sizeBytes: 4412328069,
+              'https://archive.org/download/eshop_wua_archive_2/MARIO%20KART%208%5B000500001010EC00%5D%5BUSA%5D%5Bv81%5D.wua',
+          sizeBytes: 4666050434,
           genre: 'Carreras',
           year: '2014',
           region: 'USA',
           description:
-              'Carreras antigravedad de Nintendo Wii U. Requiere 8 GB RAM, Vulkan (API 28+) y core Cemu.',
+              'Carreras antigravedad de Nintendo Wii U (formato .wua nativo Cemu con v81). Requiere 8 GB RAM, Vulkan (API 28+) y core Cemu.',
           boxartUrl:
               'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Wii_U/master/Named_Boxarts/Mario%20Kart%208%20(USA)%20(En%2CFr%2CEs).png',
           isFeatured: true,

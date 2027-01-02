@@ -1106,9 +1106,9 @@ void emulationLoop() {
 
         // Al reanudar tras background/cambio de app, validar superficie EGL y audio Oboe
         if (gEngine.pendingResumeCheck.exchange(false, std::memory_order_relaxed) ||
-            gEngine.gl.needsSurfaceRecovery()) {
+            (!gEngine.vkRenderEnabled && gEngine.gl.needsSurfaceRecovery())) {
             gEngine.audio.ensureRunning();
-            if (gEngine.gl.needsSurfaceRecovery() && gEngine.window != nullptr) {
+            if (!gEngine.vkRenderEnabled && gEngine.gl.needsSurfaceRecovery() && gEngine.window != nullptr) {
                 int rec = gEngine.gl.recoverSurface(gEngine.window);
                 if (rec == 2 && gEngine.hwRenderEnabled) {
                     unsigned fw = 0, fh = 0;
@@ -1121,23 +1121,28 @@ void emulationLoop() {
             }
             nextTick = steady_clock::now();
         }
-        // Recrear EGLSurface y/o FBO HW al cambiar de tier en vivo (crecer o encoger).
+        // Recrear EGLSurface/FBO HW (GL) o swapchain (Vulkan) al cambiar de tier en vivo.
         if (gEngine.pendingSurfaceResize.exchange(false, std::memory_order_acq_rel) &&
             gEngine.window != nullptr) {
-            int rec = gEngine.gl.recoverSurface(gEngine.window);
-            if (rec == 2 && gEngine.hwRenderEnabled) {
-                unsigned fw = 0, fh = 0;
-                computeHwFboSize(fw, fh);
-                gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+            if (gEngine.vkRenderEnabled) {
+                gEngine.vk.recoverSurface(gEngine.window);
                 gEngine.pendingHwFboResize.store(false, std::memory_order_release);
-                if (gEngine.hwCallback.context_reset) {
-                    gEngine.hwCallback.context_reset();
+            } else {
+                int rec = gEngine.gl.recoverSurface(gEngine.window);
+                if (rec == 2 && gEngine.hwRenderEnabled) {
+                    unsigned fw = 0, fh = 0;
+                    computeHwFboSize(fw, fh);
+                    gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);
+                    gEngine.pendingHwFboResize.store(false, std::memory_order_release);
+                    if (gEngine.hwCallback.context_reset) {
+                        gEngine.hwCallback.context_reset();
+                    }
                 }
             }
             nextTick = steady_clock::now();
         }
         if (gEngine.pendingHwFboResize.exchange(false, std::memory_order_acq_rel) &&
-            gEngine.hwRenderEnabled) {
+            gEngine.hwRenderEnabled && !gEngine.vkRenderEnabled) {
             unsigned fw = 0, fh = 0;
             computeHwFboSize(fw, fh);
             gEngine.gl.ensureHwFramebuffer(fw, fh, gEngine.hwCallback.depth, gEngine.hwCallback.stencil);

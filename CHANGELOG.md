@@ -1,3 +1,7 @@
+## 3.3.126
+
+- Wii U negro corregido: constantes Vulkan `RETRO_ENVIRONMENT_EXPERIMENTAL` y Mario Kart 8 ahora apunta a `.wua` directo.
+
 ## 3.3.125
 
 - Catálogo ampliado: Xbox 1.458 títulos, Xbox 360 403 y Nintendo Switch 33 juegos verificados.
