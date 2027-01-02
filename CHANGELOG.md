@@ -1,14 +1,13 @@
 ## 3.3.132
 
-- **APK unificado liviano (~27 MB):** eliminada la división de APK (`tv`/`phone`) y movidos todos los emuladores, BIOS pesadas y drivers Mesa Turnip al servidor (`api.inutix.com/v1/arcade/emulators` con respaldo automático en `backup.inutix.com`), reduciendo hasta un **80%** el peso de la app.
-- **Gestor de Emuladores bajo demanda:** el usuario elige qué emuladores descargar o eliminar cuando quiera (con verificación SHA-256 y descarga directa al abrir un juego). Incluye soporte dinámico para los 18 cores Libretro y los motores Vulkan (Xbox, Xbox 360 y Switch) con BIOS y drivers configurados.
-- **Modo TV inteligente automático:** la misma app detecta Android TV y oculta automáticamente las consolas 3D/pesadas, mostrando solo los 7 sistemas 2D ligeros descargables bajo demanda.
+- **App mucho más ligera (hasta 80% menos peso):** ahora la aplicación pesa alrededor de 27 MB tanto en teléfono como en Smart TV.
+- **Emuladores bajo demanda:** elige qué consolas descargar desde el nuevo Gestor de Emuladores o descárgalas automáticamente al abrir un juego, y bórralas cuando quieras para liberar espacio.
+- **Experiencia optimizada para Smart TV:** la app se adapta automáticamente a tu televisor mostrando las consolas ideales para pantalla grande, con inicio de sesión por código QR mejorado y navegación más fluida en Arcade.
 
 ## 3.3.131
 
-- Edición **TV Light** (`flavor tv`, `TV_LIGHT=true`) con actualización OTA dedicada por flavor (`armeabi_v7a_tv` / `arm64_v8a_tv`) y respaldo automático a las claves ABI estándar para mantener compatibilidad total con teléfonos (`flavor phone`) y versiones anteriores.
-- Correcciones de **Arcade** y compatibilidad con el **Modo Juego** nativo de Android (rendimiento/batería, protección térmica, mejoras de catálogo, emuladores y controles), compilado con numeración unificada para actualización directa sobre instalaciones 7400.
-- Reparada la vinculación de Smart TV por **código QR** y manejo de sesión 401 entre TV sin sesión y celular con sesión activa (`api.inutix.com` con respaldo automático para clientes previos).
+- Mejoras de rendimiento y fluidez al abrir Arcade y jugar en Android y Smart TV.
+- Reparada la vinculación de Smart TV por código QR y el manejo automático de sesión.
 
 ## 3.3.130
 
