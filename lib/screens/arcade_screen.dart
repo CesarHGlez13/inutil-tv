@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/arcade_catalog_service.dart';
-import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
 import '../services/arcade_device_kind_service.dart';
+import '../services/arcade_emulator_manager_service.dart';
 import '../services/arcade_game_mode_service.dart';
 import '../services/arcade_multiplayer_service.dart';
 import '../services/arcade_native_retro_service.dart';
@@ -23,6 +23,7 @@ import '../widgets/fast_artwork.dart';
 import '../widgets/subscription_sheet.dart';
 import '../widgets/tv_focusable.dart';
 import 'arcade_console_mode_screen.dart';
+import 'arcade_emulator_manager_screen.dart';
 import 'arcade_emulator_screen.dart';
 import 'arcade_multiplayer_controller_screen.dart';
 import 'arcade_qr_scanner_screen.dart';
@@ -57,6 +58,7 @@ enum ArcadeSortMode {
 class _ArcadeScreenState extends State<ArcadeScreen> {
   final _service = ArcadeCatalogService.instance;
   final _deviceKindService = ArcadeDeviceKindService.instance;
+  final _emulatorManager = ArcadeEmulatorManagerService.instance;
   final _searchCtrl = TextEditingController();
   late final FocusNode _searchFocus = TvFocusable.createTextFieldFocusNode(
     controller: _searchCtrl,
@@ -118,11 +120,25 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   ArcadeDeviceKind get _deviceKind => _deviceKindService.current;
 
+  Set<String>? get _abiSupportedConsoles =>
+      _emulatorManager.abiSupportedConsoleIdsOrNull;
+
+  bool _isConsoleVisible(String consoleId) => _deviceKind.isConsoleVisible(
+        consoleId,
+        abiSupportedConsoleIds: _abiSupportedConsoles,
+      );
+
   List<ArcadeConsole> get _visibleConsoles =>
-      ArcadeCatalogService.consolesForDevice(_deviceKind);
+      ArcadeCatalogService.consolesForDevice(
+        _deviceKind,
+        abiSupportedConsoleIds: _abiSupportedConsoles,
+      );
 
   List<ArcadeGame> get _visibleClassics =>
-      ArcadeCatalogService.catalogClassicsForDevice(_deviceKind);
+      ArcadeCatalogService.catalogClassicsForDevice(
+        _deviceKind,
+        abiSupportedConsoleIds: _abiSupportedConsoles,
+      );
 
   List<ArcadeGame> get _heroGames {
     final all = _visibleClassics.where((g) => !g.isPendingRom).toList();
@@ -152,7 +168,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   List<ArcadeGame> get _top10Games =>
       ArcadeCatalogService.featuredClassics
-          .where((g) => _deviceKind.isConsoleVisible(g.consoleId))
+          .where((g) => _isConsoleVisible(g.consoleId))
           .take(10)
           .toList();
 
@@ -163,6 +179,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     unawaited(ArcadeGameModeService.instance.enterMenu(incrementDepth: true));
     _service.addListener(_onServiceChanged);
     _deviceKindService.addListener(_onDeviceKindChanged);
+    _emulatorManager.addListener(_onDeviceKindChanged);
     _scrollCtrl.addListener(_onScroll);
     unawaited(_bootstrap());
   }
@@ -171,7 +188,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     if (!mounted) return;
     setState(() {
       if (_selectedConsole != 'all' &&
-          !_deviceKind.isConsoleVisible(_selectedConsole)) {
+          !_isConsoleVisible(_selectedConsole)) {
         _selectedConsole = 'all';
       }
     });
@@ -217,10 +234,14 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
 
   Future<void> _bootstrap() async {
     final kind = await _deviceKindService.getDeviceKind();
+    await _emulatorManager.initialize(refreshManifest: true);
     await _service.initialize();
     if (!mounted) return;
     for (final cid in const ['arcade', 'ps1', 'snes', 'gba']) {
-      if (kind.isConsoleVisible(cid)) {
+      if (kind.isConsoleVisible(
+        cid,
+        abiSupportedConsoleIds: _abiSupportedConsoles,
+      )) {
         unawaited(_service.loadConsoleCatalog(cid));
       }
     }
@@ -248,6 +269,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     unawaited(ArcadeGameModeService.instance.exitArcade(decrementDepth: true));
     _service.removeListener(_onServiceChanged);
     _deviceKindService.removeListener(_onDeviceKindChanged);
+    _emulatorManager.removeListener(_onDeviceKindChanged);
     _searchCtrl.dispose();
     _searchFocus.dispose();
     _scrollCtrl.dispose();
@@ -375,7 +397,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final seen = <String>{};
 
     void add(ArcadeGame g) {
-      if (!_deviceKind.isConsoleVisible(g.consoleId)) return;
+      if (!_isConsoleVisible(g.consoleId)) return;
       if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) return;
       if (_selectedConsole != 'all' && g.consoleId != _selectedConsole) return;
       if (!_matchesQuery(g)) return;
@@ -470,6 +492,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         ? [consoleId]
         : const ['arcade', 'n64', 'ps1', 'snes', 'md', 'nes'];
     for (final cid in cids) {
+      if (!_isConsoleVisible(cid)) continue;
       for (final g in _service.cachedGamesForConsole(cid)) {
         if (!g.isMultiplayer) continue;
         if (isKids && !ArcadeCatalogService.isAllowedForKids(g)) continue;
@@ -526,7 +549,6 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     bool autoOpenMultiplayer = false,
   }) async {
     HapticFeedback.mediumImpact();
-    final console = ArcadeCatalogService.consoleById(game.consoleId);
     if (game.isPendingRom) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -538,23 +560,12 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
       );
       return;
     }
-    if (console.isHeavyPlatform) {
-      final hasCore =
-          await ArcadeNativeRetroService.getCoreExists(game.consoleId);
-      if (!hasCore) {
-        if (!mounted) return;
-        final profile = ArcadeConsoleProfiles.findAny(game.consoleId);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              profile?.coreFile.isEmpty == true
-                  ? '${console.shortName}: Sin core estable aún (${console.minRamGb} GB RAM estimados).'
-                  : 'Core no instalado para ${console.shortName} (${profile?.coreFile ?? console.coreFile}).',
-            ),
-          ),
-        );
-        return;
-      }
+    final hasCore =
+        await ArcadeNativeRetroService.getCoreExists(game.consoleId);
+    if (!hasCore) {
+      if (!mounted) return;
+      final installedNow = await _ensureEmulatorDownloadedDialog(game.consoleId);
+      if (!installedNow || !mounted) return;
     }
     var romFile = await _service.localRomFile(game);
     if (!await romFile.exists() || await romFile.length() <= 1024) {
@@ -582,6 +593,134 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
         ),
       ),
     );
+  }
+
+  /// Muestra un diálogo interactivo para descargar el emulador bajo demanda la
+  /// primera vez que el usuario abre un juego de esa consola (sin inflar el APK).
+  Future<bool> _ensureEmulatorDownloadedDialog(String consoleId) async {
+    await _emulatorManager.initialize(refreshManifest: true);
+    if (!mounted) return false;
+    final console = ArcadeCatalogService.consoleById(consoleId);
+    final entry = _emulatorManager.entryForConsole(consoleId);
+    if (entry == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No hay emulador configurado para ${console.shortName} en este dispositivo.',
+          ),
+        ),
+      );
+      return false;
+    }
+
+    final asset = entry.assetForAbis(_emulatorManager.supportedAbis);
+    final sizeLabel = asset != null
+        ? ArcadeEmulatorManagerService.formatBytes(asset.sizeBytes)
+        : '';
+
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        var started = false;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AnimatedBuilder(
+              animation: _emulatorManager,
+              builder: (_, __) {
+                final dlState = _emulatorManager.downloadStateFor(entry.id);
+                final isBusy = dlState.isBusy;
+                final hasErr = dlState.phase == EmulatorDownloadPhase.error &&
+                    dlState.errorMessage.isNotEmpty;
+                return AlertDialog(
+                  title: Text(
+                    isBusy
+                        ? 'Descargando ${entry.name}'
+                        : 'Descargar emulador',
+                  ),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isBusy
+                            ? (dlState.phase == EmulatorDownloadPhase.installing
+                                ? 'Verificando SHA-256 e instalando…'
+                                : 'Descargando ${ArcadeEmulatorManagerService.formatBytes(dlState.receivedBytes)} / ${ArcadeEmulatorManagerService.formatBytes(dlState.totalBytes > 0 ? dlState.totalBytes : (asset?.sizeBytes ?? 0))}')
+                            : 'Para jugar ${console.shortName} necesitas descargar ${entry.name}${sizeLabel.isNotEmpty ? ' ($sizeLabel)' : ''}. Solo se baja una vez y puedes borrarlo cuando quieras.',
+                      ),
+                      if (isBusy) ...[
+                        const SizedBox(height: 14),
+                        LinearProgressIndicator(
+                          value: dlState.phase == EmulatorDownloadPhase.installing
+                              ? null
+                              : (dlState.totalBytes > 0 ? dlState.progress : null),
+                        ),
+                      ],
+                      if (hasErr) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          dlState.errorMessage,
+                          style: TextStyle(
+                            color: Theme.of(ctx).colorScheme.error,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () {
+                        if (isBusy) {
+                          _emulatorManager.cancelDownload(entry.id);
+                        }
+                        Navigator.of(dialogCtx).pop(false);
+                      },
+                      child: const Text('Cancelar'),
+                    ),
+                    if (!isBusy)
+                      TextButton(
+                        onPressed: () {
+                          Navigator.of(dialogCtx).pop(false);
+                          unawaited(
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    const ArcadeEmulatorManagerScreen(),
+                              ),
+                            ),
+                          );
+                        },
+                        child: const Text('Ver todos'),
+                      ),
+                    if (!isBusy)
+                      FilledButton(
+                        onPressed: started && isBusy
+                            ? null
+                            : () async {
+                                setDialogState(() => started = true);
+                                final ok = await _emulatorManager
+                                    .downloadAndInstall(entry);
+                                if (ok && dialogCtx.mounted) {
+                                  Navigator.of(dialogCtx).pop(true);
+                                }
+                              },
+                        child: Text(
+                          hasErr
+                              ? 'Reintentar'
+                              : 'Descargar${sizeLabel.isNotEmpty ? ' ($sizeLabel)' : ''}',
+                        ),
+                      ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+    return result == true;
   }
 
   void _showGameDetails(ArcadeGame game) {
@@ -821,7 +960,8 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
     final border = AppColors.cardBorderFor(context);
 
     final poolKey =
-        '${_service.catalogVersion}|${_deviceKind.isTv}|${_deviceKind.totalRamGb}|'
+        '${_service.catalogVersion}|${_emulatorManager.installedFilterVersion}|'
+        '${_deviceKind.isTv}|${_deviceKind.totalRamGb}|'
         '${ProfileService.instance.isKidsMode}|$_selectedConsole|$_searchQuery';
     if (_cachedPoolKey != poolKey) {
       final pool = _consoleBasePool();
@@ -1015,6 +1155,43 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                                   ),
                                 ),
                               ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Tooltip(
+                        message: 'Gestor de emuladores',
+                        child: TvFocusable(
+                          key: const ValueKey('arcade-emulator-manager-btn'),
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            unawaited(
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      const ArcadeEmulatorManagerScreen(),
+                                ),
+                              ),
+                            );
+                          },
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: cardSurface,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.45),
+                                width: 0.85,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.extension_rounded,
+                              size: 18,
+                              color: accent,
                             ),
                           ),
                         ),
@@ -1449,7 +1626,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                     onTap: _showGameDetails,
                   ),
                 ),
-                if (_deviceKind.isConsoleVisible('arcade'))
+                if (_isConsoleVisible('arcade'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Maquinitas · Neo Geo y Capcom',
@@ -1459,7 +1636,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('arcade'),
                     ),
                   ),
-                if (_deviceKind.isConsoleVisible('ps2'))
+                if (_isConsoleVisible('ps2'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'PlayStation 2 · Regalo Año Nuevo',
@@ -1469,8 +1646,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('ps2'),
                     ),
                   ),
-                if (_deviceKind.canShowWii &&
-                    _deviceKind.isConsoleVisible('wii'))
+                if (_isConsoleVisible('wii'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Nintendo Wii · Dolphin (4 GB+ RAM)',
@@ -1492,7 +1668,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onTap: _showGameDetails,
                     ),
                   ),
-                if (_deviceKind.isConsoleVisible('psp'))
+                if (_isConsoleVisible('psp'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'PlayStation Portable (PSP · 2× HD)',
@@ -1502,7 +1678,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('psp'),
                     ),
                   ),
-                if (_deviceKind.isConsoleVisible('ps1'))
+                if (_isConsoleVisible('ps1'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'PlayStation 1 · Clásicos 32-bit HD',
@@ -1512,7 +1688,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('ps1'),
                     ),
                   ),
-                if (_deviceKind.isConsoleVisible('snes'))
+                if (_isConsoleVisible('snes'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Imprescindibles de Super Nintendo',
@@ -1522,7 +1698,7 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('snes'),
                     ),
                   ),
-                if (_deviceKind.isConsoleVisible('n64'))
+                if (_isConsoleVisible('n64'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
                       title: 'Clásicos de Nintendo 64',
@@ -1532,11 +1708,10 @@ class _ArcadeScreenState extends State<ArcadeScreen> {
                       onMore: () => _selectConsole('n64'),
                     ),
                   ),
-                if (_deviceKind.isConsoleVisible('nds') ||
-                    _deviceKind.isConsoleVisible('gba'))
+                if (_isConsoleVisible('nds') || _isConsoleVisible('gba'))
                   SliverToBoxAdapter(
                     child: _ArcadeContentRail(
-                      title: _deviceKind.isConsoleVisible('nds')
+                      title: _isConsoleVisible('nds')
                           ? 'Nintendo DS y Game Boy Advance'
                           : 'Game Boy Advance',
                       games: _railGamesForConsoles(const ['nds', 'gba']),

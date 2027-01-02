@@ -20,7 +20,7 @@ void main() {
     ArcadeDeviceKindService.instance.resetForTest();
   });
 
-  group('v3.3.120 · Vulkan HW Renderer (Xbox/360/Wii U) + Switch puente externo', () {
+  group('v3.3.120 · Vulkan HW Renderer (Xbox/360/Wii U) + Motor Switch Vulkan integrado', () {
     test('Presentador Vulkan C++ y símbolos libretro Vulkan existen en el motor nativo', () {
       expect(File('android/app/src/main/cpp/inutix_vk_renderer.h').existsSync(), isTrue);
       expect(File('android/app/src/main/cpp/inutix_vk_renderer.cpp').existsSync(), isTrue);
@@ -38,41 +38,90 @@ void main() {
       expect(engineCpp, contains('VkRenderer'));
       expect(engineCpp, contains('RETRO_HW_CONTEXT_VULKAN'));
       expect(engineCpp, contains('RETRO_DEVICE_INDEX_ANALOG_BUTTON'));
+      expect(engineCpp, contains('chdir(workDir.c_str())'));
+      expect(engineCpp, contains('"/config"'));
+      expect(engineCpp, contains('_ZN2xe34InitializeAndroidAppFromMainThreadEiP7_JNIEnvP8_jobjectS3_'));
+      expect(engineCpp, contains('_ZN5cvars27vulkan_sparse_shared_memoryE'));
+      expect(engineCpp, contains('_ZN5cvars19tiled_shared_memoryE'));
+      expect(engineCpp, contains('_ZN5cvars24vulkan_dynamic_renderingE'));
+      expect(engineCpp, contains('_ZN5cvars31texture_cache_memory_limit_hardE'));
+      expect(engineCpp, contains('"xenia_readback_resolve"] = "disabled"'));
+      final vkCpp = File('android/app/src/main/cpp/inutix_vk_renderer.cpp').readAsStringSync();
+      expect(vkCpp, contains('VK_PRESENT_MODE_MAILBOX_KHR'));
+      expect(vkCpp, contains('VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT'));
+      expect(vkCpp, contains('vkTrimCommandPool'));
     });
 
-    test('Cores Vulkan arm64 + BIOS/HDD de Xbox Clásico empaquetados y registrados en Kotlin y pubspec', () {
-      for (final core in ['libretro_xemu.so', 'libretro_xenia_edge.so', 'libretro_cemu.so']) {
+    test('Cores Vulkan arm64 + hakuX (Xbox Clásico) + Xendroid+ (Xbox 360 + Turnip) empaquetados', () {
+      for (final core in ['libhakuxcore.so', 'libe.so', 'libretro_cemu.so']) {
         final f = File('android/app/src/main/jniLibs/arm64-v8a/$core');
         expect(f.existsSync(), isTrue, reason: 'Falta $core');
-        expect(f.lengthSync(), greaterThan(10 * 1024 * 1024));
+        expect(f.lengthSync(), greaterThan(5 * 1024 * 1024));
       }
       for (final asset in [
-        'assets/bios/xemu/mcpx_1.0.bin',
-        'assets/bios/xemu/Complex_4627.bin',
-        'assets/bios/xemu/xbox_hdd.qcow2.zip',
+        'android/app/src/main/assets/xendroid/default_config.toml',
+        'android/app/src/main/assets/xendroid/turnip_a8xx.zip',
+        'android/app/src/main/assets/xendroid/turnip_aio.zip',
       ]) {
         final f = File(asset);
         expect(f.existsSync(), isTrue, reason: 'Falta $asset');
         expect(f.lengthSync(), greaterThanOrEqualTo(512));
       }
-      final pubspec = File('pubspec.yaml').readAsStringSync();
-      expect(pubspec, contains('assets/bios/xemu/mcpx_1.0.bin'));
-      expect(pubspec, contains('assets/bios/xemu/Complex_4627.bin'));
-      expect(pubspec, contains('assets/bios/xemu/xbox_hdd.qcow2.zip'));
+      for (final src in [
+        'android/app/src/main/kotlin/dev/cesar/tubotv/InutixXbox360Engine.kt',
+        'android/app/src/main/kotlin/dev/cesar/tubotv/InutixXbox360Service.kt',
+        'android/app/src/main/kotlin/dev/cesar/tubotv/InutixXboxEngine.kt',
+        'android/app/src/main/kotlin/dev/cesar/tubotv/InutixXboxService.kt',
+        'android/app/src/main/kotlin/dev/cesar/tubotv/InutixXboxNative.kt',
+        'android/app/src/main/java/com/rfandango/haku_x/NativeCoreActivity.java',
+        'android/app/src/main/cpp/inutix_sdl3_shim.cpp',
+      ]) {
+        expect(File(src).existsSync(), isTrue, reason: 'Falta $src');
+      }
 
       final kt = File('android/app/src/main/kotlin/dev/cesar/tubotv/InutixRetroPlugin.kt').readAsStringSync();
-      expect(kt, contains('"xbox" to "libretro_xemu.so"'));
-      expect(kt, contains('"xbox360" to "libretro_xenia_edge.so"'));
+      expect(kt, contains('"xbox" to "libhakuxcore.so"'));
+      expect(kt, contains('InutixXboxEngine'));
+      expect(kt, contains('"xbox360" to "libe.so"'));
+      expect(kt, contains('InutixXbox360Engine'));
+      expect(kt, contains('KeyEvent.KEYCODE_BACK -> if (isGamepad && isXboxConsole) 2 else null'));
+      expect(kt, contains('AXIS_RX'));
       expect(kt, contains('"wiiu" to "libretro_cemu.so"'));
       expect(kt, contains('"launchExternalEmulator"'));
       expect(kt, contains('"getInstalledExternalEmulator"'));
+
+      final x360Svc = File('android/app/src/main/kotlin/dev/cesar/tubotv/InutixXbox360Service.kt').readAsStringSync();
+      expect(x360Svc, contains('android_message_box = true'));
+      expect(x360Svc, contains('msgbox_submit'));
+      expect(x360Svc, contains('chooseSmartMsgBoxButton'));
+      expect(x360Svc, contains('KEY_LT'));
+      expect(x360Svc, contains('KEY_RT'));
+      expect(x360Svc, isNot(contains('xenia_x360.log')));
+      expect(x360Svc, isNot(contains('pad_debug.pad')));
+      expect(x360Svc, isNot(contains('x360_runtime_status.txt')));
     });
 
-    test('ArcadeNativeRetroService expone las 20 consolas nativas incluyendo Xbox/360/Wii U', () {
-      for (final id in ['xbox', 'xbox360', 'wiiu', 'gc', '3ds', 'dc', 'saturn']) {
+    test('ArcadeNativeRetroService expone las 21 consolas nativas incluyendo Xbox/360/Wii U/Switch', () {
+      for (final id in ['xbox', 'xbox360', 'wiiu', 'switch', 'gc', '3ds', 'dc', 'saturn']) {
         expect(ArcadeNativeRetroService.nativeConsoleIds, contains(id));
         expect(ArcadeNativeRetroService.consoleCoreFiles[id], isNotNull);
         expect(ArcadeConsoleProfiles.byId(id).supported, isTrue);
+      }
+      final swSo = File('android/app/src/main/jniLibs/arm64-v8a/libyuzu-android.so');
+      expect(swSo.existsSync(), isTrue);
+      expect(swSo.lengthSync(), greaterThan(20 * 1024 * 1024));
+
+      // Sin mensajes de emulador externo (Eden/Citron/Sudachi) en la UI ni catálogo.
+      for (final path in [
+        'lib/widgets/arcade_detail_modal.dart',
+        'lib/services/arcade_catalog_service.dart',
+        'lib/services/arcade_console_profiles.dart',
+      ]) {
+        final content = File(path).readAsStringSync().toLowerCase();
+        expect(content, isNot(contains('emulador externo')), reason: path);
+        expect(content, isNot(contains('instala eden')), reason: path);
+        expect(content, isNot(contains('citron')), reason: path);
+        expect(content, isNot(contains('sudachi')), reason: path);
       }
     });
   });

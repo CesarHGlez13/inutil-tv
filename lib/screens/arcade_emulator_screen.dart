@@ -14,6 +14,7 @@ import '../services/arcade_catalog_service.dart';
 import '../services/arcade_cheats_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_daily_usage_service.dart';
+import '../services/arcade_game_mode_service.dart';
 import '../services/arcade_local_server.dart';
 import '../services/arcade_mod_store_service.dart';
 import '../services/arcade_multiplayer_service.dart';
@@ -132,6 +133,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool _biosMissing = false;
   bool _pickingPs2Bios = false;
   bool _ps2BiosDialogShown = false;
+  bool _switchKeysMissing = false;
+  bool _pickingSwitchKeys = false;
+  bool _pickingSwitchFirmware = false;
   bool _autoOpenedMultiplayer = false;
   bool _injectingCheat = false;
   int _activeMemoryCheatsCount = 0;
@@ -141,6 +145,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   bool get _isNativeActive => _nativeSession != null;
   bool get _isRollbackGuest => widget.rollbackClient != null;
   bool get _isPs2 => widget.game.consoleId == 'ps2';
+  bool get _isSwitch => widget.game.consoleId == 'switch';
   bool get _isGtaSa => widget.game.id == 'ps2_gta_sa';
   bool get _isHeavy3dConsole =>
       widget.game.consoleId == 'ps1' ||
@@ -154,8 +159,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       widget.game.consoleId == '3ds' ||
       widget.game.consoleId == 'xbox' ||
       widget.game.consoleId == 'xbox360' ||
-      widget.game.consoleId == 'wiiu';
-  // PS1/N64/PSP/PS2/Wii/GC/DC/Saturn/3DS/Xbox/Wii U: 12 cubre RTT ~120 ms sin snapshot periódico.
+      widget.game.consoleId == 'wiiu' ||
+      widget.game.consoleId == 'switch';
+  // PS1/N64/PSP/PS2/Wii/GC/DC/Saturn/3DS/Xbox/Wii U/Switch: 12 cubre RTT ~120 ms sin snapshot periódico.
   int get _maxRollbackForConsole => _isHeavy3dConsole ? 12 : 18;
 
   bool get _defaultAnalogForConsole =>
@@ -168,7 +174,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       widget.game.consoleId == '3ds' ||
       widget.game.consoleId == 'xbox' ||
       widget.game.consoleId == 'xbox360' ||
-      widget.game.consoleId == 'wiiu';
+      widget.game.consoleId == 'wiiu' ||
+      widget.game.consoleId == 'switch';
 
   String get _consoleAnalogKey => '${_kAnalogKey}_${widget.game.consoleId}';
 
@@ -622,6 +629,15 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
   Future<void> _restoreSystemUi() async {
     try {
       await DeviceControlService.setKeepScreenOn(false);
+      final keepImmersive = ArcadeGameModeService.instance.isImmersiveActive;
+      if (keepImmersive) {
+        await SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.immersiveSticky,
+        );
+        await DeviceControlService.setScreenOrientation('auto');
+        await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+        return;
+      }
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       if (!TvModeService.instance.isTv) {
         // Vuelve primero a vertical para que Arcade/Inicio no quede atascado en landscape,
@@ -736,8 +752,78 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     }
   }
 
+  Future<void> _pickAndInstallSwitchKeys() async {
+    if (_pickingSwitchKeys || !mounted) return;
+    setState(() => _pickingSwitchKeys = true);
+    try {
+      final res = await ArcadeNativeRetroService.pickSwitchKeys();
+      if (!mounted || res['cancelled'] == true) return;
+      final ok = res['ok'] == true || res['keysPresent'] == true;
+      if (!ok) {
+        setState(() {
+          _switchKeysMissing = true;
+          _bootError =
+              'No se encontraron llaves válidas en el archivo seleccionado. Selecciona prod.keys.';
+        });
+        return;
+      }
+      setState(() {
+        _switchKeysMissing = false;
+        _bootError = null;
+      });
+      await _bootEmulator();
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _switchKeysMissing = true;
+        _bootError = e.message?.trim().isNotEmpty == true
+            ? e.message!
+            : 'No se pudieron importar las llaves prod.keys.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _switchKeysMissing = true;
+        _bootError = 'Error al importar prod.keys: $e';
+      });
+    } finally {
+      if (mounted) setState(() => _pickingSwitchKeys = false);
+    }
+  }
+
+  Future<void> _pickAndInstallSwitchFirmware() async {
+    if (_pickingSwitchFirmware || !mounted) return;
+    setState(() => _pickingSwitchFirmware = true);
+    try {
+      final res = await ArcadeNativeRetroService.pickSwitchFirmware();
+      if (!mounted || res['cancelled'] == true) return;
+      final ok = res['ok'] == true;
+      if (!ok) {
+        final err = (res['error'] ?? '').toString().trim();
+        _showToast(err.isNotEmpty ? err : 'No se pudo instalar el firmware.');
+        return;
+      }
+      final fwVer = (res['firmwareVersion'] ?? '').toString();
+      _showToast(
+        fwVer.isNotEmpty
+            ? 'Firmware Switch instalado ($fwVer)'
+            : 'Firmware Switch instalado',
+      );
+      if (!_switchKeysMissing) {
+        setState(() => _bootError = null);
+        await _bootEmulator();
+      }
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      _showToast(e.message ?? 'Error al importar firmware.');
+    } finally {
+      if (mounted) setState(() => _pickingSwitchFirmware = false);
+    }
+  }
+
   Future<void> _bootEmulator() async {
     if (!mounted) return;
+    unawaited(ArcadeGameModeService.instance.enterLoading(targetFps: 60));
     try {
       final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
       final saveFile =
@@ -755,7 +841,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           await ArcadeCatalogService.instance
               .ensureArcadeBiosIfNeeded(widget.game);
         }
-        final tierInfo = await _nativeRetro.getDeviceTier();
+        final rawTierInfo = await _nativeRetro.getDeviceTier();
+        await ArcadeGameModeService.instance.refresh();
+        final tierInfo =
+            ArcadeGameModeService.instance.applyToDeviceTier(rawTierInfo);
         final effectivePerfMode = ArcadeConsoleProfiles.perfTierForConsole(
           widget.game.consoleId,
           tierInfo,
@@ -768,8 +857,8 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           _fpsGovernor = ArcadeFpsGovernor(
             initialTier: effectivePerfMode,
             forcePerformance: tierInfo.shouldForcePerformance,
-            lowSamplesRequired: 1,
-            lowFpsThreshold: 32,
+            lowSamplesRequired: 2,
+            lowFpsThreshold: 45,
           );
           final mods = ArcadePs2ModsService.instance;
           await mods.ensureLoaded();
@@ -810,10 +899,21 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
             drawDistance: mods.drawDistanceEnabled,
             fastBoot: mods.noLoadingScreensEnabled,
           );
-        } else if (ArcadeConsoleProfiles.byId(widget.game.consoleId).biosRequired) {
-          final hasBios = await ArcadeCatalogService.instance
-              .ensureBundledBiosIfNeeded(widget.game, systemDir: systemDir);
-          _biosMissing = !hasBios;
+        } else {
+          final consoleProfile = ArcadeConsoleProfiles.byId(widget.game.consoleId);
+          if (consoleProfile.isHeavy3d) {
+            _fpsGovernor = ArcadeFpsGovernor(
+              initialTier: effectivePerfMode,
+              forcePerformance: tierInfo.shouldForcePerformance,
+              lowSamplesRequired: 2,
+              lowFpsThreshold: 48,
+            );
+          }
+          if (consoleProfile.biosRequired) {
+            final hasBios = await ArcadeCatalogService.instance
+                .ensureBundledBiosIfNeeded(widget.game, systemDir: systemDir);
+            _biosMissing = !hasBios;
+          }
         }
         await _server.stop();
         String effectiveRomPath = widget.romFile.path;
@@ -854,6 +954,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
             _ready = true;
             _bootError = null;
           });
+          unawaited(ArcadeGameModeService.instance.enterGameplay(targetFps: 60));
           _syncNativeGamepadConfig();
           unawaited(_syncPhysicalGamepadCount());
           unawaited(_initCheatsForSession());
@@ -865,9 +966,21 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
           return;
         }
         if (mounted) {
+          final errCode = _nativeRetro.lastStartErrorCode ?? '';
+          final errMsg = (_nativeRetro.lastStartErrorMessage ?? '').trim();
           setState(() {
-            _bootError =
-                'No se pudo abrir este juego. Intenta volver a descargarlo.';
+            _switchKeysMissing = errCode == 'switch_keys_missing';
+            if (_switchKeysMissing) {
+              _bootError = errMsg.isNotEmpty
+                  ? errMsg
+                  : 'Este juego cifrado de Nintendo Switch necesita tu archivo prod.keys. '
+                      'Impórtalo una sola vez para ejecutarlo directo en Inutix TV.';
+            } else if (_isSwitch && errMsg.isNotEmpty) {
+              _bootError = errMsg;
+            } else {
+              _bootError =
+                  'No se pudo abrir este juego. Intenta volver a descargarlo.';
+            }
           });
         }
         return;
@@ -4275,6 +4388,7 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
     _nativeRetro.setGamepadEventHandler(null);
     unawaited(_nativeRetro.stopSession());
     unawaited(_server.stop());
+    unawaited(ArcadeGameModeService.instance.exitArcade(decrementDepth: false));
     unawaited(_restoreSystemUi());
     super.dispose();
   }
@@ -4448,6 +4562,30 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             : 'Seleccionar BIOS',
                       ),
                     ),
+                  if (_switchKeysMissing || _isSwitch)
+                    FilledButton.icon(
+                      onPressed: _pickingSwitchKeys
+                          ? null
+                          : _pickAndInstallSwitchKeys,
+                      icon: const Icon(Icons.vpn_key_rounded, size: 18),
+                      label: Text(
+                        _pickingSwitchKeys
+                            ? 'Importando prod.keys...'
+                            : 'Importar prod.keys',
+                      ),
+                    ),
+                  if (_isSwitch)
+                    OutlinedButton.icon(
+                      onPressed: _pickingSwitchFirmware
+                          ? null
+                          : _pickAndInstallSwitchFirmware,
+                      icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+                      label: Text(
+                        _pickingSwitchFirmware
+                            ? 'Instalando firmware...'
+                            : 'Firmware (.zip)',
+                      ),
+                    ),
                   FilledButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Volver al catálogo'),
@@ -4460,8 +4598,9 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
       );
     }
     if (_nativeSession != null) {
-      final isTouchConsole =
-          widget.game.consoleId == 'nds' || widget.game.consoleId == '3ds';
+      final isTouchConsole = widget.game.consoleId == 'nds' ||
+          widget.game.consoleId == '3ds' ||
+          widget.game.consoleId == 'switch';
       final Widget textureBody = LayoutBuilder(
         builder: (context, constraints) {
           Widget view = RepaintBoundary(
@@ -4844,7 +4983,10 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                       },
                       onEditConfigChanged: (next) =>
                           _updateControlConfig(next, persist: false),
-                      touchCameraEnabled: _isPs2 &&
+                      touchCameraEnabled: (_isPs2 ||
+                              widget.game.consoleId == 'xbox360' ||
+                              widget.game.consoleId == 'xbox' ||
+                              widget.game.consoleId == 'switch') &&
                           _landscape &&
                           !_hasPhysicalGamepad &&
                           !_editingControls &&
@@ -5297,6 +5439,35 @@ class _ArcadeEmulatorScreenState extends State<ArcadeEmulatorScreen>
                             ),
                         ],
                         if (_isNativeActive) ...[
+                          ListenableBuilder(
+                            listenable: ArcadeGameModeService.instance,
+                            builder: (_, __) {
+                              final gm = ArcadeGameModeService.instance.state;
+                              final gmIcon = gm.isPerformance
+                                  ? Icons.speed_rounded
+                                  : (gm.isBattery
+                                      ? Icons.battery_saver_rounded
+                                      : Icons.sports_esports_rounded);
+                              final gmAccent = gm.isPerformance
+                                  ? const Color(0xFF38BDF8)
+                                  : (gm.isBattery
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFF10B981));
+                              return _HudActionChip(
+                                icon: gmIcon,
+                                label: '${gm.oemLabel}: ${gm.modeLabel}',
+                                accent: gmAccent,
+                                onTap: () async {
+                                  final fresh = await ArcadeGameModeService
+                                      .instance
+                                      .refresh();
+                                  _showToast(
+                                    '${fresh.hudSummary} · Temp: ${fresh.thermalLabelEs}',
+                                  );
+                                },
+                              );
+                            },
+                          ),
                           _HudActionChip(
                             icon: Icons.aspect_ratio_rounded,
                             label: 'Aspecto: ${_aspectModeLabel(_ctrlCfg.aspectMode)}',

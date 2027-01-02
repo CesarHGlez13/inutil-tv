@@ -15,7 +15,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.StatFs
 import android.provider.OpenableColumns
+import android.system.Os
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -123,7 +125,11 @@ class InutixRetroPlugin(
         private const val CHANNEL = "inutix_arcade/native_retro"
         private const val PACKET_EVENT_CHANNEL = "inutix_arcade/native_retro_packets"
         internal const val REQ_PICK_PS2_BIOS = 0x77
+        internal const val REQ_PICK_SWITCH_KEYS = 0x78
+        internal const val REQ_PICK_SWITCH_FIRMWARE = 0x79
         private const val MAX_PS2_BIOS_BYTES = 16L * 1024L * 1024L
+        private const val MAX_SWITCH_KEYS_BYTES = 2L * 1024L * 1024L
+        private const val MAX_SWITCH_FW_BYTES = 512L * 1024L * 1024L
 
         private val CONSOLE_CORES = mapOf(
             "wii" to "libretro_dolphin.so",
@@ -143,10 +149,13 @@ class InutixRetroPlugin(
             "nds" to "libretro_melonds.so",
             "n64" to "libretro_parallel_n64.so",
             "psp" to "libretro_ppsspp.so",
-            // Cores Vulkan arm64-v8a (presentador Vulkan nativo en inutix_vk_renderer.cpp).
-            "xbox" to "libretro_xemu.so",
-            "xbox360" to "libretro_xenia_edge.so",
+            // Motor nativo Xbox clásico ARM64 Vulkan embebido (hakuX 1.3.0 libhakuxcore.so + Mesa Turnip).
+            "xbox" to "libhakuxcore.so",
+            // Motor nativo Xbox 360 ARM64 Vulkan embebido (Xendroid+ libe.so + Mesa Turnip).
+            "xbox360" to "libe.so",
             "wiiu" to "libretro_cemu.so",
+            // Motor nativo Nintendo Switch ARM64 Vulkan embebido (InutixSwitchEngine).
+            "switch" to "libyuzu-android.so",
         )
 
         private val ROM_EXTENSIONS = setOf(
@@ -161,7 +170,7 @@ class InutixRetroPlugin(
             "cdi", "gdi",
             "xiso", "xex",
             "wua", "wud", "wux",
-            "nsp", "xci",
+            "nsp", "xci", "nro",
             "chd", "pbp", "cso", "iso", "cue", "img",
         )
 
@@ -208,7 +217,7 @@ class InutixRetroPlugin(
                 "ultra_low", "performance" -> minOf(640, screenW) to minOf(480, screenH)
                 else -> minOf(960, screenW) to minOf(720, screenH)
             }
-            "xbox", "xbox360", "wiiu" -> when (perfMode) {
+            "xbox", "xbox360", "wiiu", "switch" -> when (perfMode) {
                 "ultra_low", "performance" -> minOf(960, screenW) to minOf(540, screenH)
                 else -> minOf(1280, screenW) to minOf(720, screenH)
             }
@@ -219,6 +228,10 @@ class InutixRetroPlugin(
                 else -> 960 to 544
             }
             "nds" -> 512 to 768
+            "arcade" -> when (perfMode) {
+                "ultra_low", "performance" -> minOf(960, screenW) to minOf(540, screenH)
+                else -> minOf(1280, screenW) to minOf(720, screenH)
+            }
             else -> 960 to 720
         }
     }
@@ -256,7 +269,13 @@ class InutixRetroPlugin(
                 hwHatMasks[removedSlot] = 0
                 hwTriggerMasks[removedSlot] = 0
                 pushMergedMask(removedSlot)
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    InutixSwitchEngine.setAnalog(removedSlot, 0, 0, 0, 0)
+                } else if (xbox360SessionActive) {
+                    InutixXbox360Engine.setAnalog(removedSlot, 0, 0, 0, 0, 0, 0)
+                } else if (xboxSessionActive) {
+                    InutixXboxEngine.setAnalog(removedSlot, 0, 0, 0, 0, 0, 0)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetAnalog(removedSlot, 0, 0, 0, 0)
                 }
             }
@@ -313,12 +332,28 @@ class InutixRetroPlugin(
     @Volatile
     private var pendingKeyCaptureResult: MethodChannel.Result? = null
     @Volatile
+    private var switchSessionActive: Boolean = false
+    @Volatile
+    private var xbox360SessionActive: Boolean = false
+    @Volatile
+    private var xboxSessionActive: Boolean = false
+    @Volatile
     private var pendingPs2BiosResult: MethodChannel.Result? = null
+    @Volatile
+    private var pendingSwitchKeysResult: MethodChannel.Result? = null
+    @Volatile
+    private var pendingSwitchFwResult: MethodChannel.Result? = null
 
     private fun pushMergedMask(slot: Int) {
         if (slot !in 0..3) return
         val combined = touchMasks[slot] or hwKeyMasks[slot] or hwHatMasks[slot] or hwTriggerMasks[slot]
-        if (InutixRetroNative.ensureLoaded()) {
+        if (switchSessionActive) {
+            InutixSwitchEngine.setInputMask(slot, combined)
+        } else if (xbox360SessionActive) {
+            InutixXbox360Engine.setInputMask(slot, combined)
+        } else if (xboxSessionActive) {
+            InutixXboxEngine.setInputMask(slot, combined)
+        } else if (InutixRetroNative.ensureLoaded()) {
             InutixRetroNative.nativeSetInputMask(slot, combined)
         }
     }
@@ -355,12 +390,16 @@ class InutixRetroPlugin(
     private fun keyCodeToRetroBit(keyCode: Int, isGamepad: Boolean): Int? {
         // Prioridad 1: remapeo personalizado por el usuario para mandos Bluetooth/USB
         customHwKeyMap[keyCode]?.let { return it }
+        // En Xbox / Xbox 360 el mapeo nativo del mando Android coincide 1:1 con XInput
+        // (A=bottom bit0, B=right bit8, X=left bit1, Y=top bit9); nunca invertir por swapAB global.
+        val isXboxConsole = lastConsoleId == "xbox360" || lastConsoleId == "xbox"
+        val effectiveSwap = swapAB && !isXboxConsole
         // Libretro bits: 0=B, 1=Y, 2=SELECT, 3=START, 4=UP, 5=DOWN, 6=LEFT, 7=RIGHT,
         // 8=A, 9=X, 10=L, 11=R, 12=L2, 13=R2, 14=L3, 15=R3
-        val bitA = if (swapAB) 0 else 8
-        val bitB = if (swapAB) 8 else 0
-        val bitX = if (swapAB) 1 else 9
-        val bitY = if (swapAB) 9 else 1
+        val bitA = if (effectiveSwap) 0 else 8
+        val bitB = if (effectiveSwap) 8 else 0
+        val bitX = if (effectiveSwap) 1 else 9
+        val bitY = if (effectiveSwap) 9 else 1
         return when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> 4
             KeyEvent.KEYCODE_DPAD_DOWN -> 5
@@ -377,6 +416,7 @@ class InutixRetroPlugin(
             KeyEvent.KEYCODE_BUTTON_THUMBL -> 14
             KeyEvent.KEYCODE_BUTTON_THUMBR -> 15
             KeyEvent.KEYCODE_BUTTON_SELECT -> 2
+            KeyEvent.KEYCODE_BACK -> if (isGamepad && isXboxConsole) 2 else null
             KeyEvent.KEYCODE_BUTTON_START -> 3
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (!isGamepad) 8 else null
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> 3
@@ -455,12 +495,21 @@ class InutixRetroPlugin(
         val slot = slotForDevice(event.deviceId, true)
         val dz = analogDeadzone.coerceIn(0.05f, 0.45f)
 
-        fun cleanAxis(v: Float): Float = if (abs(v) < dz) 0f else v.coerceIn(-1f, 1f)
+        fun cleanAxis(v: Float): Float {
+            val av = abs(v)
+            if (av < dz) return 0f
+            val scaled = ((av - dz) / (1f - dz)).coerceIn(0f, 1f)
+            return if (v < 0f) -scaled else scaled
+        }
 
         val lx = cleanAxis(event.getAxisValue(MotionEvent.AXIS_X))
         val ly = cleanAxis(event.getAxisValue(MotionEvent.AXIS_Y))
-        val rx = cleanAxis(event.getAxisValue(MotionEvent.AXIS_Z))
-        val ry = cleanAxis(event.getAxisValue(MotionEvent.AXIS_RZ))
+        val rawZ = event.getAxisValue(MotionEvent.AXIS_Z)
+        val rawRxAlt = event.getAxisValue(MotionEvent.AXIS_RX)
+        val rawRz = event.getAxisValue(MotionEvent.AXIS_RZ)
+        val rawRyAlt = event.getAxisValue(MotionEvent.AXIS_RY)
+        val rx = cleanAxis(if (abs(rawZ) >= abs(rawRxAlt)) rawZ else rawRxAlt)
+        val ry = cleanAxis(if (abs(rawRz) >= abs(rawRyAlt)) rawRz else rawRyAlt)
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
@@ -471,7 +520,7 @@ class InutixRetroPlugin(
         if (hatY > 0.5f) hatMask = hatMask or (1 shl 5)
         // En consolas 2D o durante multijugador GGPO rollback (que sincroniza máscara digital),
         // el stick izquierdo también mueve el D-Pad para evitar controles muertos o desync en PS1/N64/PSP.
-        if (rollbackLocalSlot >= 0 || lastConsoleId !in setOf("n64", "ps1", "psp", "ps2")) {
+        if (rollbackLocalSlot >= 0 || lastConsoleId !in setOf("n64", "ps1", "psp", "ps2", "switch", "xbox", "xbox360", "wiiu")) {
             if (lx < -0.45f) hatMask = hatMask or (1 shl 6)
             if (lx > 0.45f) hatMask = hatMask or (1 shl 7)
             if (ly < -0.45f) hatMask = hatMask or (1 shl 4)
@@ -481,14 +530,16 @@ class InutixRetroPlugin(
         val lTrig = maxOf(
             event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_BRAKE),
-        )
+        ).coerceIn(0f, 1f)
         val rTrig = maxOf(
             event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_GAS),
-        )
+        ).coerceIn(0f, 1f)
         var trigMask = 0
-        if (lTrig > 0.35f) trigMask = trigMask or (1 shl 12)
-        if (rTrig > 0.35f) trigMask = trigMask or (1 shl 13)
+        if (!xbox360SessionActive && !xboxSessionActive) {
+            if (lTrig > 0.35f) trigMask = trigMask or (1 shl 12)
+            if (rTrig > 0.35f) trigMask = trigMask or (1 shl 13)
+        }
 
         if (hatMask != hwHatMasks[slot] || trigMask != hwTriggerMasks[slot]) {
             hwHatMasks[slot] = hatMask
@@ -496,7 +547,35 @@ class InutixRetroPlugin(
             pushMergedMask(slot)
         }
 
-        if (InutixRetroNative.ensureLoaded()) {
+        if (switchSessionActive) {
+            InutixSwitchEngine.setAnalog(
+                slot,
+                (lx * 32767f).roundToInt(),
+                (ly * 32767f).roundToInt(),
+                (rx * 32767f).roundToInt(),
+                (ry * 32767f).roundToInt(),
+            )
+        } else if (xbox360SessionActive) {
+            InutixXbox360Engine.setAnalog(
+                slot,
+                (lx * 32767f).roundToInt(),
+                (ly * 32767f).roundToInt(),
+                (rx * 32767f).roundToInt(),
+                (ry * 32767f).roundToInt(),
+                (lTrig * 255f).roundToInt().coerceIn(0, 255),
+                (rTrig * 255f).roundToInt().coerceIn(0, 255),
+            )
+        } else if (xboxSessionActive) {
+            InutixXboxEngine.setAnalog(
+                slot,
+                (lx * 32767f).roundToInt(),
+                (ly * 32767f).roundToInt(),
+                (rx * 32767f).roundToInt(),
+                (ry * 32767f).roundToInt(),
+                (lTrig * 255f).roundToInt().coerceIn(0, 255),
+                (rTrig * 255f).roundToInt().coerceIn(0, 255),
+            )
+        } else if (InutixRetroNative.ensureLoaded()) {
             InutixRetroNative.nativeSetAnalog(
                 slot,
                 (lx * 32767f).roundToInt(),
@@ -533,11 +612,85 @@ class InutixRetroPlugin(
         }
     }
 
+    private fun downloadedCoresRoot(): File =
+        File(context.filesDir, "inutix_cores").apply { mkdirs() }
+
+    private fun supportedAbiList(): List<String> =
+        Build.SUPPORTED_ABIS?.filter { !it.isNullOrBlank() }?.toList()
+            ?: listOf("armeabi-v7a")
+
+    private fun isSafeCoreFileName(fileName: String): Boolean {
+        if (fileName.isBlank() || !fileName.endsWith(".so")) return false
+        if (fileName.contains("/") || fileName.contains("\\") || fileName.contains("..")) return false
+        return Regex("^[A-Za-z0-9._-]+\\.so$").matches(fileName)
+    }
+
+    private fun isSafeAbi(abi: String): Boolean =
+        abi in setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+
+    private fun applyCoreReadOnlyExec(file: File) {
+        // Android 14+ (targetSdk 35): archivos cargados con dlopen() desde filesDir
+        // NO pueden tener permiso de escritura (0555 = r-xr-xr-x).
+        val chmodOk = runCatching {
+            Os.chmod(file.absolutePath, 365) // 0555 octal
+            true
+        }.getOrDefault(false)
+        if (!chmodOk) {
+            runCatching { file.setReadable(true, false) }
+            runCatching { file.setExecutable(true, false) }
+            runCatching { file.setWritable(false, false) }
+        }
+    }
+
+    private fun hasElfMagic(file: File): Boolean {
+        if (!file.exists() || file.length() < 64L) return false
+        return runCatching {
+            file.inputStream().use { ins ->
+                val magic = ByteArray(4)
+                ins.read(magic) == 4 &&
+                    magic[0] == 0x7f.toByte() &&
+                    magic[1] == 'E'.code.toByte() &&
+                    magic[2] == 'L'.code.toByte() &&
+                    magic[3] == 'F'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun freeSpaceBytes(dir: File): Long = runCatching {
+        if (!dir.exists()) dir.mkdirs()
+        StatFs(dir.absolutePath).availableBytes
+    }.getOrDefault(0L)
+
+    private fun findDownloadedCoreFile(libName: String): File? {
+        if (!isSafeCoreFileName(libName)) return null
+        val root = File(context.filesDir, "inutix_cores")
+        if (!root.exists()) return null
+        for (abi in supportedAbiList()) {
+            val file = File(File(root, abi), libName)
+            if (file.isFile && file.length() > 0L && file.canRead()) {
+                applyCoreReadOnlyExec(file)
+                return file
+            }
+        }
+        return null
+    }
+
     private fun resolveCoreFile(consoleId: String): File? {
         val libName = CONSOLE_CORES[consoleId.lowercase()] ?: return null
-        val dir = context.applicationInfo.nativeLibraryDir ?: return null
-        val file = File(dir, libName)
-        return if (file.exists() && file.canRead()) file else null
+        return InutixCoreLocator.resolveCoreFile(context, libName)
     }
 
     private fun detectDeviceIsTv(): Boolean {
@@ -633,13 +786,325 @@ class InutixRetroPlugin(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "isCoreSupported" -> {
-                val consoleId = call.argument<String>("consoleId") ?: ""
-                val ok = InutixRetroNative.ensureLoaded() && resolveCoreFile(consoleId) != null
+                val consoleId = (call.argument<String>("consoleId") ?: "").lowercase()
+                val ok = when (consoleId) {
+                    "switch" -> InutixSwitchEngine.hasCoreBinary(context)
+                    "xbox360" -> InutixXbox360Engine.hasCoreBinary(context)
+                    "xbox" -> InutixXboxEngine.hasCoreBinary(context)
+                    else -> InutixRetroNative.ensureLoaded() && resolveCoreFile(consoleId) != null
+                }
                 result.success(ok)
             }
             "getCoreExists" -> {
-                val consoleId = call.argument<String>("consoleId") ?: ""
-                result.success(resolveCoreFile(consoleId) != null)
+                val consoleId = (call.argument<String>("consoleId") ?: "").lowercase()
+                if (consoleId == "xbox") {
+                    // Limpiar copia antigua incompleta de Burnout 3 sin _EATrax0.xwb (2222850048 B)
+                    // para liberar 2.1 GB y que se descargue la Redump XISO completa.
+                    runCatching {
+                        val legacyIso = File(
+                            File(context.applicationInfo.dataDir, "app_flutter/inutix_arcade/roms/xbox"),
+                            "Burnout 3 Takedown.iso",
+                        )
+                        if (legacyIso.exists() && legacyIso.length() == 2222850048L) {
+                            legacyIso.delete()
+                        }
+                    }
+                }
+                val ok = when (consoleId) {
+                    "switch" -> InutixSwitchEngine.hasCoreBinary(context)
+                    "xbox360" -> InutixXbox360Engine.hasCoreBinary(context)
+                    "xbox" -> InutixXboxEngine.hasCoreBinary(context)
+                    else -> resolveCoreFile(consoleId) != null
+                }
+                result.success(ok)
+            }
+            "getCoreManagerInfo" -> {
+                val root = downloadedCoresRoot()
+                val nativeDir = context.applicationInfo.nativeLibraryDir
+                val knownCoreFiles = CONSOLE_CORES.values.toSet()
+                val bundled = mutableListOf<String>()
+                if (!nativeDir.isNullOrEmpty()) {
+                    for (name in knownCoreFiles) {
+                        val f = File(nativeDir, name)
+                        if (f.isFile && f.length() > 0L && f.canRead()) {
+                            bundled.add(name)
+                        }
+                    }
+                }
+                val downloaded = linkedMapOf<String, Map<String, Any>>()
+                val abis = supportedAbiList()
+                for (abi in abis) {
+                    val abiDir = File(root, abi)
+                    if (!abiDir.isDirectory) continue
+                    abiDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.length() > 0L && isSafeCoreFileName(f.name) && !downloaded.containsKey(f.name)) {
+                            downloaded[f.name] = mapOf(
+                                "abi" to abi,
+                                "path" to f.absolutePath,
+                                "sizeBytes" to f.length(),
+                            )
+                        }
+                    }
+                }
+                val turnipVariant = InutixCoreLocator.detectTurnipVariant()
+                result.success(
+                    mapOf(
+                        "primaryAbi" to (abis.firstOrNull() ?: "armeabi-v7a"),
+                        "supportedAbis" to abis,
+                        "coresDir" to root.absolutePath,
+                        "freeBytes" to freeSpaceBytes(root),
+                        "bundledCoreFiles" to bundled,
+                        "downloadedCores" to downloaded,
+                        "turnipVariant" to turnipVariant,
+                        "turnipInstalled" to InutixCoreLocator.hasTurnipAsset(context, turnipVariant),
+                    ),
+                )
+            }
+            "installDownloadedCore" -> {
+                val tempPath = (call.argument<String>("tempPath") ?: "").trim()
+                val fileName = (call.argument<String>("fileName") ?: "").trim()
+                val abi = (call.argument<String>("abi") ?: "").trim()
+                val expectedSha = (call.argument<String>("expectedSha256") ?: "").lowercase().trim()
+
+                Thread(
+                    {
+                        val tempFile = File(tempPath)
+                        fun fail(code: String, msg: String) {
+                            runCatching { if (tempFile.exists()) tempFile.delete() }
+                            mainHandler.post {
+                                result.success(
+                                    mapOf(
+                                        "ok" to false,
+                                        "errorCode" to code,
+                                        "errorMessage" to msg,
+                                    ),
+                                )
+                            }
+                        }
+
+                        if (!isSafeCoreFileName(fileName)) {
+                            fail("invalid_filename", "Nombre de núcleo inválido: $fileName")
+                            return@Thread
+                        }
+                        if (!isSafeAbi(abi) || abi !in supportedAbiList()) {
+                            fail("unsupported_abi", "ABI incompatible ($abi) para este dispositivo.")
+                            return@Thread
+                        }
+                        if (!tempFile.isFile || tempFile.length() <= 0L) {
+                            fail("missing_temp", "El archivo descargado no existe o está vacío.")
+                            return@Thread
+                        }
+
+                        val root = downloadedCoresRoot()
+                        val minMargin = 20L * 1024L * 1024L
+                        val available = freeSpaceBytes(root)
+                        if (available > 0L && available < tempFile.length() + minMargin) {
+                            fail("insufficient_space", "Espacio insuficiente para instalar $fileName.")
+                            return@Thread
+                        }
+
+                        if (expectedSha.isNotEmpty()) {
+                            val actualSha = runCatching { sha256File(tempFile) }.getOrDefault("")
+                            if (actualSha.isEmpty() || actualSha != expectedSha) {
+                                fail("sha256_mismatch", "Verificación SHA-256 fallida. Intenta descargar de nuevo.")
+                                return@Thread
+                            }
+                        }
+
+                        val abiDir = File(root, abi).apply { mkdirs() }
+                        val stagingFile = File(abiDir, "$fileName.staging")
+                        val targetFile = File(abiDir, fileName)
+                        runCatching { if (stagingFile.exists()) stagingFile.delete() }
+
+                        val isZip = InutixCoreLocator.isZipFile(tempFile) ||
+                            tempFile.name.lowercase().endsWith(".zip") ||
+                            tempFile.name.lowercase().endsWith(".zip.part")
+                        val stagedOk = runCatching {
+                            if (isZip) {
+                                val assetsRoot = InutixCoreLocator.assetsRoot(context)
+                                ZipFile(tempFile).use { zip ->
+                                    val allEntries = zip.entries().toList()
+                                    val entry = allEntries.firstOrNull { e ->
+                                        !e.isDirectory && File(e.name).name == fileName
+                                    } ?: allEntries.firstOrNull { e ->
+                                        !e.isDirectory && e.name.lowercase().endsWith(".so")
+                                    } ?: throw IllegalStateException("ZIP sin archivo .so")
+                                    val availAfter = freeSpaceBytes(root)
+                                    if (entry.size > 0L && availAfter > 0L && availAfter < entry.size + minMargin) {
+                                        throw IllegalStateException("Espacio insuficiente para extraer $fileName.")
+                                    }
+                                    zip.getInputStream(entry).use { ins ->
+                                        FileOutputStream(stagingFile).use { out ->
+                                            ins.copyTo(out)
+                                        }
+                                    }
+                                    // Extrae también BIOS / drivers auxiliares incluidos en el paquete ZIP
+                                    // (p. ej. `bios/scph30001r.bin`, `bios/xemu/*`, `xendroid/*`) con guard Zip-Slip.
+                                    val assetsCanon = assetsRoot.canonicalPath
+                                    for (aux in allEntries) {
+                                        if (aux.isDirectory || aux.name == entry.name) continue
+                                        val norm = aux.name.replace('\\', '/').trimStart('/').removePrefix("assets/")
+                                        if (norm.contains("..")) continue
+                                        if (!norm.startsWith("bios/") && !norm.startsWith("xendroid/")) continue
+                                        val dst = File(assetsRoot, norm)
+                                        val dstCanon = dst.canonicalPath
+                                        if (!dstCanon.startsWith(assetsCanon + File.separator)) continue
+                                        dst.parentFile?.mkdirs()
+                                        val auxTmp = File("${dst.absolutePath}.tmp")
+                                        zip.getInputStream(aux).use { ins ->
+                                            FileOutputStream(auxTmp).use { out -> ins.copyTo(out) }
+                                        }
+                                        if (dst.exists()) runCatching { dst.delete() }
+                                        auxTmp.renameTo(dst)
+                                    }
+                                }
+                            } else {
+                                if (!tempFile.renameTo(stagingFile)) {
+                                    tempFile.inputStream().use { ins ->
+                                        FileOutputStream(stagingFile).use { out ->
+                                            ins.copyTo(out)
+                                        }
+                                    }
+                                    runCatching { tempFile.delete() }
+                                }
+                            }
+                            true
+                        }.getOrElse { err ->
+                            runCatching { stagingFile.delete() }
+                            fail("extract_failed", err.message ?: "Error al extraer el núcleo.")
+                            return@Thread
+                        }
+
+                        if (!stagedOk || !hasElfMagic(stagingFile)) {
+                            runCatching { stagingFile.delete() }
+                            fail("invalid_elf", "El archivo descargado no es un binario nativo ELF válido.")
+                            return@Thread
+                        }
+
+                        applyCoreReadOnlyExec(stagingFile)
+                        if (targetFile.exists()) {
+                            runCatching { targetFile.delete() }
+                        }
+                        if (!stagingFile.renameTo(targetFile)) {
+                            runCatching { stagingFile.delete() }
+                            fail("move_failed", "No se pudo mover $fileName al directorio seguro.")
+                            return@Thread
+                        }
+                        applyCoreReadOnlyExec(targetFile)
+                        runCatching { if (tempFile.exists()) tempFile.delete() }
+                        val finalSha = runCatching { sha256File(targetFile) }.getOrDefault(expectedSha)
+                        mainHandler.post {
+                            result.success(
+                                mapOf(
+                                    "ok" to true,
+                                    "path" to targetFile.absolutePath,
+                                    "sizeBytes" to targetFile.length(),
+                                    "abi" to abi,
+                                    "sha256" to finalSha,
+                                ),
+                            )
+                        }
+                    },
+                    "InutixCoreInstall",
+                ).start()
+            }
+            "deleteDownloadedCore" -> {
+                val fileName = (call.argument<String>("fileName") ?: "").trim()
+                val abiFilter = (call.argument<String>("abi") ?: "").trim()
+                if (!isSafeCoreFileName(fileName)) {
+                    result.success(mapOf("ok" to false, "freedBytes" to 0L))
+                    return
+                }
+                val root = File(context.filesDir, "inutix_cores")
+                var freed = 0L
+                var removedAny = false
+                val abisToCheck = if (abiFilter.isNotEmpty() && isSafeAbi(abiFilter)) {
+                    listOf(abiFilter)
+                } else {
+                    supportedAbiList()
+                }
+                for (abi in abisToCheck) {
+                    val f = File(File(root, abi), fileName)
+                    if (f.isFile) {
+                        val sz = f.length()
+                        if (runCatching { f.delete() }.getOrDefault(false)) {
+                            freed += sz
+                            removedAny = true
+                        }
+                    }
+                }
+                result.success(mapOf("ok" to removedAny, "freedBytes" to freed))
+            }
+            "installExtraAsset" -> {
+                val tempPath = (call.argument<String>("tempPath") ?: "").trim()
+                val relativePath = (call.argument<String>("relativePath") ?: "")
+                    .replace('\\', '/')
+                    .trimStart('/')
+                    .removePrefix("assets/")
+                val expectedSha = (call.argument<String>("expectedSha256") ?: "").lowercase().trim()
+                Thread(
+                    {
+                        val tempFile = File(tempPath)
+                        fun fail(code: String, msg: String) {
+                            runCatching { if (tempFile.exists()) tempFile.delete() }
+                            mainHandler.post {
+                                result.success(mapOf("ok" to false, "errorCode" to code, "errorMessage" to msg))
+                            }
+                        }
+                        if (relativePath.isBlank() || relativePath.contains("..") ||
+                            (!relativePath.startsWith("bios/") && !relativePath.startsWith("xendroid/"))
+                        ) {
+                            fail("invalid_path", "Ruta de recurso inválida: $relativePath")
+                            return@Thread
+                        }
+                        if (!tempFile.isFile || tempFile.length() <= 0L) {
+                            fail("missing_temp", "El recurso descargado no existe o está vacío.")
+                            return@Thread
+                        }
+                        if (expectedSha.isNotEmpty()) {
+                            val actualSha = runCatching { sha256File(tempFile) }.getOrDefault("")
+                            if (actualSha.isEmpty() || actualSha != expectedSha) {
+                                fail("sha256_mismatch", "Verificación SHA-256 fallida para $relativePath.")
+                                return@Thread
+                            }
+                        }
+                        val assetsRoot = InutixCoreLocator.assetsRoot(context)
+                        val dst = File(assetsRoot, relativePath)
+                        val assetsCanon = assetsRoot.canonicalPath
+                        if (!dst.canonicalPath.startsWith(assetsCanon + File.separator)) {
+                            fail("invalid_path", "Ruta fuera del directorio seguro.")
+                            return@Thread
+                        }
+                        dst.parentFile?.mkdirs()
+                        val staging = File("${dst.absolutePath}.staging")
+                        runCatching { if (staging.exists()) staging.delete() }
+                        val moved = runCatching {
+                            if (!tempFile.renameTo(staging)) {
+                                tempFile.inputStream().use { ins ->
+                                    FileOutputStream(staging).use { out -> ins.copyTo(out) }
+                                }
+                                runCatching { tempFile.delete() }
+                            }
+                            if (dst.exists()) runCatching { dst.delete() }
+                            staging.renameTo(dst)
+                        }.getOrDefault(false)
+                        if (!moved) {
+                            runCatching { staging.delete() }
+                            fail("move_failed", "No se pudo guardar $relativePath.")
+                            return@Thread
+                        }
+                        mainHandler.post {
+                            result.success(
+                                mapOf(
+                                    "ok" to true,
+                                    "path" to dst.absolutePath,
+                                    "sizeBytes" to dst.length(),
+                                ),
+                            )
+                        }
+                    },
+                    "InutixExtraAssetInstall",
+                ).start()
             }
             "getDeviceKind" -> {
                 val isTv = detectDeviceIsTv()
@@ -664,6 +1129,249 @@ class InutixRetroPlugin(
                 val sramPath = call.argument<String>("sramPath") ?: ""
                 val perfMode = (call.argument<String>("perfMode") ?: "auto").lowercase()
 
+                if (consoleId.lowercase() == "switch") {
+                    if (InutixRetroNative.ensureLoaded()) {
+                        InutixRetroNative.nativeStop()
+                    }
+                    InutixSwitchEngine.stop()
+                    InutixXbox360Engine.stop()
+                    InutixXboxEngine.stop()
+                    xbox360SessionActive = false
+                    xboxSessionActive = false
+                    releaseSurface()
+                    lastConsoleId = "switch"
+                    lastPerfMode = perfMode
+                    val entry = textureRegistry.createSurfaceTexture()
+                    val (bufW, bufH) = surfaceBufferSizeFor("switch", perfMode)
+                    entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
+                    val surface = Surface(entry.surfaceTexture())
+                    surfaceEntry = entry
+                    activeSurface = surface
+                    val preparedRom = prepareRomPath("switch", romPath)
+                    val activity = activitySupplier()
+
+                    Thread(
+                        {
+                            val startRes = InutixSwitchEngine.start(
+                                context = context,
+                                activity = activity,
+                                romPath = preparedRom,
+                                surface = surface,
+                                perfMode = perfMode,
+                            )
+                            mainHandler.post {
+                                if (!startRes.ok) {
+                                    switchSessionActive = false
+                                    sessionActive = false
+                                    releaseSurface()
+                                    result.error(
+                                        startRes.errorCode.ifEmpty { "switch_boot_failed" },
+                                        startRes.errorMessage.ifEmpty { "No se pudo arrancar el juego de Nintendo Switch." },
+                                        null,
+                                    )
+                                    return@post
+                                }
+                                switchSessionActive = true
+                                sessionActive = true
+                                captureHardwareInput = true
+                                rollbackLocalSlot = -1
+                                announcedGamepadConnected = false
+                                deviceToSlot.clear()
+                                touchMasks.fill(0)
+                                hwKeyMasks.fill(0)
+                                hwHatMasks.fill(0)
+                                hwTriggerMasks.fill(0)
+                                registerInputDeviceListenerIfNeeded()
+                                val initialGamepads = connectedGamepadIds().size
+                                if (initialGamepads > 0) {
+                                    announcedGamepadConnected = true
+                                    emitGamepadEvent("connected", initialGamepads)
+                                }
+                                result.success(
+                                    mapOf(
+                                        "textureId" to entry.id(),
+                                        "width" to startRes.width,
+                                        "height" to startRes.height,
+                                        "coreFile" to "libyuzu-android.so",
+                                        "rollbackReady" to false,
+                                        "connectedGamepads" to initialGamepads,
+                                    ),
+                                )
+                            }
+                        },
+                        "InutixSwitchBoot",
+                    ).start()
+                    return
+                }
+
+                if (consoleId.lowercase() == "xbox360") {
+                    if (InutixRetroNative.ensureLoaded()) {
+                        InutixRetroNative.nativeStop()
+                    }
+                    if (switchSessionActive) {
+                        InutixSwitchEngine.stop()
+                        switchSessionActive = false
+                    }
+                    if (xboxSessionActive) {
+                        InutixXboxEngine.stop()
+                        xboxSessionActive = false
+                    }
+                    releaseSurface()
+                    lastConsoleId = "xbox360"
+                    lastPerfMode = perfMode
+                    val entry = textureRegistry.createSurfaceTexture()
+                    val (bufW, bufH) = surfaceBufferSizeFor("xbox360", perfMode)
+                    entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
+                    val surface = Surface(entry.surfaceTexture())
+                    surfaceEntry = entry
+                    activeSurface = surface
+                    val preparedRom = prepareRomPath("xbox360", romPath)
+
+                    Thread(
+                        {
+                            val startRes = InutixXbox360Engine.start(
+                                context = context,
+                                romPath = preparedRom,
+                                surface = surface,
+                                width = bufW,
+                                height = bufH,
+                                perfMode = perfMode,
+                            )
+                            mainHandler.post {
+                                if (!startRes.ok) {
+                                    xbox360SessionActive = false
+                                    sessionActive = false
+                                    releaseSurface()
+                                    result.error(
+                                        startRes.errorCode.ifEmpty { "xbox360_boot_failed" },
+                                        "No se pudo arrancar el juego de Xbox 360 (${startRes.errorCode}).",
+                                        null,
+                                    )
+                                    return@post
+                                }
+                                xbox360SessionActive = true
+                                sessionActive = true
+                                captureHardwareInput = true
+                                rollbackLocalSlot = -1
+                                announcedGamepadConnected = false
+                                deviceToSlot.clear()
+                                touchMasks.fill(0)
+                                hwKeyMasks.fill(0)
+                                hwHatMasks.fill(0)
+                                hwTriggerMasks.fill(0)
+                                registerInputDeviceListenerIfNeeded()
+                                val initialGamepads = connectedGamepadIds().size
+                                if (initialGamepads > 0) {
+                                    announcedGamepadConnected = true
+                                    emitGamepadEvent("connected", initialGamepads)
+                                }
+                                result.success(
+                                    mapOf(
+                                        "textureId" to entry.id(),
+                                        "width" to bufW,
+                                        "height" to bufH,
+                                        "coreFile" to "libe.so",
+                                        "rollbackReady" to false,
+                                        "connectedGamepads" to initialGamepads,
+                                    ),
+                                )
+                            }
+                        },
+                        "InutixXbox360Boot",
+                    ).start()
+                    return
+                }
+
+                if (consoleId.lowercase() == "xbox") {
+                    if (InutixRetroNative.ensureLoaded()) {
+                        InutixRetroNative.nativeStop()
+                    }
+                    if (switchSessionActive) {
+                        InutixSwitchEngine.stop()
+                        switchSessionActive = false
+                    }
+                    if (xbox360SessionActive) {
+                        InutixXbox360Engine.stop()
+                        xbox360SessionActive = false
+                    }
+                    releaseSurface()
+                    lastConsoleId = "xbox"
+                    lastPerfMode = perfMode
+                    val entry = textureRegistry.createSurfaceTexture()
+                    val (bufW, bufH) = surfaceBufferSizeFor("xbox", perfMode)
+                    entry.surfaceTexture().setDefaultBufferSize(bufW, bufH)
+                    val surface = Surface(entry.surfaceTexture())
+                    surfaceEntry = entry
+                    activeSurface = surface
+                    val preparedRom = prepareRomPath("xbox", romPath)
+
+                    Thread(
+                        {
+                            val startRes = InutixXboxEngine.start(
+                                context = context,
+                                romPath = preparedRom,
+                                surface = surface,
+                                width = bufW,
+                                height = bufH,
+                                perfMode = perfMode,
+                            )
+                            mainHandler.post {
+                                if (!startRes.ok) {
+                                    xboxSessionActive = false
+                                    sessionActive = false
+                                    releaseSurface()
+                                    result.error(
+                                        startRes.errorCode.ifEmpty { "xbox_boot_failed" },
+                                        "No se pudo arrancar el juego de Xbox clásico (${startRes.errorCode}).",
+                                        null,
+                                    )
+                                    return@post
+                                }
+                                xboxSessionActive = true
+                                sessionActive = true
+                                captureHardwareInput = true
+                                rollbackLocalSlot = -1
+                                announcedGamepadConnected = false
+                                deviceToSlot.clear()
+                                touchMasks.fill(0)
+                                hwKeyMasks.fill(0)
+                                hwHatMasks.fill(0)
+                                hwTriggerMasks.fill(0)
+                                registerInputDeviceListenerIfNeeded()
+                                val initialGamepads = connectedGamepadIds().size
+                                if (initialGamepads > 0) {
+                                    announcedGamepadConnected = true
+                                    emitGamepadEvent("connected", initialGamepads)
+                                }
+                                result.success(
+                                    mapOf(
+                                        "textureId" to entry.id(),
+                                        "width" to bufW,
+                                        "height" to bufH,
+                                        "coreFile" to "libhakuxcore.so",
+                                        "rollbackReady" to false,
+                                        "connectedGamepads" to initialGamepads,
+                                    ),
+                                )
+                            }
+                        },
+                        "InutixXboxBoot",
+                    ).start()
+                    return
+                }
+
+                if (switchSessionActive) {
+                    InutixSwitchEngine.stop()
+                    switchSessionActive = false
+                }
+                if (xbox360SessionActive) {
+                    InutixXbox360Engine.stop()
+                    xbox360SessionActive = false
+                }
+                if (xboxSessionActive) {
+                    InutixXboxEngine.stop()
+                    xboxSessionActive = false
+                }
                 if (!InutixRetroNative.ensureLoaded()) {
                     result.error("native_load_failed", "No se pudo cargar libinutix_retro.so", null)
                     return
@@ -765,57 +1473,94 @@ class InutixRetroPlugin(
                             }
                         }
                     }
+                } else if (lastConsoleId == "xbox360") {
+                    // Xenia Edge consulta rutas relativas (config/<title_id>.config.toml,
+                    // content/, cache/, patches/, shaders/) respecto al cwd del proceso.
+                    val xeniaSys = File(sysDir, "xenia").apply { mkdirs() }
+                    File(xeniaSys, "config").mkdirs()
+                    File(xeniaSys, "content").mkdirs()
+                    File(xeniaSys, "cache").mkdirs()
+                    File(xeniaSys, "patches").mkdirs()
+                    File(xeniaSys, "shaders").mkdirs()
+                    File(saveDir, "xenia/content").mkdirs()
                 }
 
-                val started = InutixRetroNative.nativeStart(
-                    coreFile.absolutePath,
-                    preparedRom,
-                    sysDir.absolutePath,
-                    saveDir.absolutePath,
-                    sramPath,
-                    surface,
-                    lastPerfMode,
-                )
-                if (!started) {
-                    releaseSurface()
-                    result.error("boot_failed", "No se pudo arrancar el núcleo nativo $consoleId", null)
-                    return
-                }
-                if ((lastConsoleId == "ps2" || lastConsoleId == "xbox" || lastConsoleId == "xbox360" || lastConsoleId == "wiiu") &&
-                    InutixRetroNative.ensureLoaded()
-                ) {
-                    // DualShock / Xbox / GamePad analógico (RETRO_DEVICE_ANALOG = 5): stick izq. + der.
-                    InutixRetroNative.nativeSetControllerPortDevice(0, 5)
-                    InutixRetroNative.nativeSetControllerPortDevice(1, 5)
-                }
-                sessionActive = true
-                captureHardwareInput = true
-                rollbackLocalSlot = -1
-                announcedGamepadConnected = false
-                deviceToSlot.clear()
-                touchMasks.fill(0)
-                hwKeyMasks.fill(0)
-                hwHatMasks.fill(0)
-                hwTriggerMasks.fill(0)
-                registerInputDeviceListenerIfNeeded()
-                val initialGamepads = connectedGamepadIds().size
-                if (initialGamepads > 0) {
-                    announcedGamepadConnected = true
-                    emitGamepadEvent("connected", initialGamepads)
-                }
-                val metrics = InutixRetroNative.nativeGetMetrics()
-                result.success(
-                    mapOf(
-                        "textureId" to entry.id(),
-                        "width" to (metrics.getOrNull(1) ?: 256),
-                        "height" to (metrics.getOrNull(2) ?: 224),
-                        "coreFile" to coreFile.name,
-                        "rollbackReady" to true,
-                        "connectedGamepads" to initialGamepads,
-                    ),
-                )
+                val consoleIdCopy = lastConsoleId
+                val perfModeCopy = lastPerfMode
+                val corePathCopy = coreFile.absolutePath
+                val coreNameCopy = coreFile.name
+                val sysDirPath = sysDir.absolutePath
+                val saveDirPath = saveDir.absolutePath
+                val textureId = entry.id()
+
+                Thread(
+                    {
+                        val started = InutixRetroNative.nativeStart(
+                            corePathCopy,
+                            preparedRom,
+                            sysDirPath,
+                            saveDirPath,
+                            sramPath,
+                            surface,
+                            perfModeCopy,
+                        )
+                        if (started &&
+                            (consoleIdCopy == "ps2" || consoleIdCopy == "xbox" ||
+                                consoleIdCopy == "xbox360" || consoleIdCopy == "wiiu") &&
+                            InutixRetroNative.ensureLoaded()
+                        ) {
+                            // DualShock / Xbox / GamePad analógico (RETRO_DEVICE_ANALOG = 5): stick izq. + der.
+                            InutixRetroNative.nativeSetControllerPortDevice(0, 5)
+                            InutixRetroNative.nativeSetControllerPortDevice(1, 5)
+                        }
+                        val metrics = if (started) InutixRetroNative.nativeGetMetrics() else IntArray(0)
+                        mainHandler.post {
+                            if (!started) {
+                                releaseSurface()
+                                result.error(
+                                    "boot_failed",
+                                    "No se pudo arrancar el núcleo nativo $consoleId",
+                                    null,
+                                )
+                                return@post
+                            }
+                            sessionActive = true
+                            captureHardwareInput = true
+                            rollbackLocalSlot = -1
+                            announcedGamepadConnected = false
+                            deviceToSlot.clear()
+                            touchMasks.fill(0)
+                            hwKeyMasks.fill(0)
+                            hwHatMasks.fill(0)
+                            hwTriggerMasks.fill(0)
+                            registerInputDeviceListenerIfNeeded()
+                            val initialGamepads = connectedGamepadIds().size
+                            if (initialGamepads > 0) {
+                                announcedGamepadConnected = true
+                                emitGamepadEvent("connected", initialGamepads)
+                            }
+                            result.success(
+                                mapOf(
+                                    "textureId" to textureId,
+                                    "width" to (metrics.getOrNull(1) ?: 256),
+                                    "height" to (metrics.getOrNull(2) ?: 224),
+                                    "coreFile" to coreNameCopy,
+                                    "rollbackReady" to true,
+                                    "connectedGamepads" to initialGamepads,
+                                ),
+                            )
+                        }
+                    },
+                    "InutixRetroBoot",
+                ).start()
             }
             "stopSession" -> {
+                val wasSwitch = switchSessionActive
+                val wasXbox360 = xbox360SessionActive
+                val wasXbox = xboxSessionActive
+                switchSessionActive = false
+                xbox360SessionActive = false
+                xboxSessionActive = false
                 sessionActive = false
                 captureHardwareInput = false
                 rollbackLocalSlot = -1
@@ -826,11 +1571,30 @@ class InutixRetroPlugin(
                 hwKeyMasks.fill(0)
                 hwHatMasks.fill(0)
                 hwTriggerMasks.fill(0)
-                if (InutixRetroNative.ensureLoaded()) {
-                    InutixRetroNative.nativeStop()
-                }
-                releaseSurface()
-                result.success(true)
+                val oldSurface = activeSurface
+                val oldEntry = surfaceEntry
+                activeSurface = null
+                surfaceEntry = null
+                // Detener hilos nativos en segundo plano para evitar ANR si Vulkan/shaders están drenando.
+                Thread(
+                    {
+                        if (wasSwitch) {
+                            InutixSwitchEngine.stop()
+                        } else if (wasXbox360) {
+                            InutixXbox360Engine.stop()
+                        } else if (wasXbox) {
+                            InutixXboxEngine.stop()
+                        } else if (InutixRetroNative.ensureLoaded()) {
+                            InutixRetroNative.nativeStop()
+                        }
+                        mainHandler.post {
+                            runCatching { oldSurface?.release() }
+                            runCatching { oldEntry?.release() }
+                            result.success(true)
+                        }
+                    },
+                    "InutixRetroStop",
+                ).start()
             }
             "getConnectedGamepads" -> {
                 result.success(connectedGamepadIds().size)
@@ -889,7 +1653,9 @@ class InutixRetroPlugin(
             }
             "setFastForwardSpeed" -> {
                 val mult = (call.argument<Number>("multiplier")?.toFloat()) ?: 2.0f
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    InutixSwitchEngine.setFastForward(mult)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetFastForwardSpeed(mult)
                 }
                 result.success(true)
@@ -899,7 +1665,13 @@ class InutixRetroPlugin(
                 lastPerfMode = tier
                 val (bufW, bufH) = surfaceBufferSizeFor(lastConsoleId, tier)
                 runCatching { surfaceEntry?.surfaceTexture()?.setDefaultBufferSize(bufW, bufH) }
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    InutixSwitchEngine.applyPerformanceProfile(tier)
+                } else if (xbox360SessionActive) {
+                    InutixXbox360Engine.applyPerformanceProfile(tier)
+                } else if (xboxSessionActive) {
+                    // hakuX aplica escala interna al iniciar la sesión.
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetPerfTier(tier)
                 }
                 result.success(true)
@@ -1005,7 +1777,13 @@ class InutixRetroPlugin(
                 val ly = (call.argument<Int>("ly") ?: 0).coerceIn(-32767, 32767)
                 val rx = (call.argument<Int>("rx") ?: 0).coerceIn(-32767, 32767)
                 val ry = (call.argument<Int>("ry") ?: 0).coerceIn(-32767, 32767)
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    InutixSwitchEngine.setAnalog(slot, lx, ly, rx, ry)
+                } else if (xbox360SessionActive) {
+                    InutixXbox360Engine.setAnalog(slot, lx, ly, rx, ry)
+                } else if (xboxSessionActive) {
+                    InutixXboxEngine.setAnalog(slot, lx, ly, rx, ry)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetAnalog(slot, lx, ly, rx, ry)
                 }
                 result.success(true)
@@ -1038,40 +1816,76 @@ class InutixRetroPlugin(
                 val x = call.argument<Int>("x") ?: 0
                 val y = call.argument<Int>("y") ?: 0
                 val pressed = call.argument<Boolean>("pressed") ?: false
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    val nx = ((x + 32767f) / 65534f).coerceIn(0f, 1f)
+                    val ny = ((y + 32767f) / 65534f).coerceIn(0f, 1f)
+                    InutixSwitchEngine.setTouchPointer(nx, ny, pressed)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetPointer(x, y, pressed)
                 }
                 result.success(true)
             }
             "setCrtFilter" -> {
                 val enabled = call.argument<Boolean>("enabled") ?: false
-                if (InutixRetroNative.ensureLoaded()) {
+                if (!switchSessionActive && !xbox360SessionActive && !xboxSessionActive && InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetCrtFilter(enabled)
                 }
                 result.success(true)
             }
             "setPaused" -> {
                 val paused = call.argument<Boolean>("paused") ?: false
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    InutixSwitchEngine.setPaused(paused)
+                } else if (xbox360SessionActive) {
+                    InutixXbox360Engine.setPaused(paused)
+                } else if (xboxSessionActive) {
+                    InutixXboxEngine.setPaused(paused)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetPaused(paused)
                 }
                 result.success(true)
             }
             "setMuted" -> {
                 val muted = call.argument<Boolean>("muted") ?: false
-                if (InutixRetroNative.ensureLoaded()) {
+                if (switchSessionActive) {
+                    InutixSwitchEngine.setMuted(muted)
+                } else if (xbox360SessionActive) {
+                    InutixXbox360Engine.setMuted(muted)
+                } else if (xboxSessionActive) {
+                    InutixXboxEngine.setMuted(muted)
+                } else if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeSetMuted(muted)
                 }
                 result.success(true)
             }
             "reset" -> {
-                if (InutixRetroNative.ensureLoaded()) {
+                if (!switchSessionActive && !xbox360SessionActive && !xboxSessionActive && InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeReset()
                 }
                 result.success(true)
             }
             "saveState" -> {
                 val path = call.argument<String>("path") ?: ""
+                if (xbox360SessionActive) {
+                    Thread(
+                        {
+                            val ok = InutixXbox360Engine.saveStateFile(path)
+                            mainHandler.post { result.success(ok) }
+                        },
+                        "InutixX360Save",
+                    ).start()
+                    return
+                }
+                if (xboxSessionActive) {
+                    Thread(
+                        {
+                            val ok = InutixXboxEngine.saveState(path)
+                            mainHandler.post { result.success(ok) }
+                        },
+                        "InutixXboxSave",
+                    ).start()
+                    return
+                }
                 val ok = InutixRetroNative.ensureLoaded() && InutixRetroNative.nativeSaveStateFile(path)
                 if (ok && path.isNotEmpty()) {
                     try {
@@ -1096,6 +1910,20 @@ class InutixRetroPlugin(
             }
             "loadState" -> {
                 val path = call.argument<String>("path") ?: ""
+                if (xbox360SessionActive) {
+                    Thread(
+                        {
+                            val ok = InutixXbox360Engine.loadStateFile(path)
+                            mainHandler.post { result.success(ok) }
+                        },
+                        "InutixX360Load",
+                    ).start()
+                    return
+                }
+                if (xboxSessionActive) {
+                    result.success(false)
+                    return
+                }
                 val ok = InutixRetroNative.ensureLoaded() && InutixRetroNative.nativeLoadStateFile(path)
                 result.success(ok)
             }
@@ -1218,7 +2046,7 @@ class InutixRetroPlugin(
                 result.success(true)
             }
             "rebindSurface" -> {
-                if (!InutixRetroNative.ensureLoaded()) {
+                if (!switchSessionActive && !xbox360SessionActive && !xboxSessionActive && !InutixRetroNative.ensureLoaded()) {
                     result.success(null)
                     return
                 }
@@ -1230,7 +2058,15 @@ class InutixRetroPlugin(
                 val surface = Surface(entry.surfaceTexture())
                 surfaceEntry = entry
                 activeSurface = surface
-                InutixRetroNative.nativeRebindSurface(surface)
+                if (switchSessionActive) {
+                    InutixSwitchEngine.rebindSurface(surface)
+                } else if (xbox360SessionActive) {
+                    InutixXbox360Engine.rebindSurface(surface, bufW, bufH)
+                } else if (xboxSessionActive) {
+                    InutixXboxEngine.rebindSurface(surface, bufW, bufH)
+                } else {
+                    InutixRetroNative.nativeRebindSurface(surface)
+                }
                 mainHandler.postDelayed({
                     try { oldSurface?.release() } catch (_: Throwable) {}
                     try { oldEntry?.release() } catch (_: Throwable) {}
@@ -1238,6 +2074,18 @@ class InutixRetroPlugin(
                 result.success(entry.id())
             }
             "getMetrics" -> {
+                if (switchSessionActive) {
+                    result.success(InutixSwitchEngine.getMetricsMap())
+                    return
+                }
+                if (xbox360SessionActive) {
+                    result.success(InutixXbox360Engine.getMetricsMap())
+                    return
+                }
+                if (xboxSessionActive) {
+                    result.success(InutixXboxEngine.getMetricsMap())
+                    return
+                }
                 val m = if (InutixRetroNative.ensureLoaded()) {
                     InutixRetroNative.nativeGetMetrics()
                 } else {
@@ -1266,53 +2114,171 @@ class InutixRetroPlugin(
                     ),
                 )
             }
+            "getSwitchRuntimeStatus" -> {
+                Thread {
+                    val status = InutixSwitchEngine.getRuntimeStatus(context, activitySupplier())
+                    mainHandler.post { result.success(status) }
+                }.start()
+            }
+            "pickSwitchKeys" -> {
+                pendingSwitchKeysResult?.success(null)
+                pendingSwitchKeysResult = null
+                val activity = activitySupplier()
+                if (activity == null) {
+                    result.error("no_activity", "No hay una actividad activa.", null)
+                    return
+                }
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    pendingSwitchKeysResult = result
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, REQ_PICK_SWITCH_KEYS)
+                } catch (t: Throwable) {
+                    pendingSwitchKeysResult = null
+                    result.error("picker_failed", t.message ?: "No se pudo abrir el selector.", null)
+                }
+            }
+            "pickSwitchFirmware" -> {
+                pendingSwitchFwResult?.success(null)
+                pendingSwitchFwResult = null
+                val activity = activitySupplier()
+                if (activity == null) {
+                    result.error("no_activity", "No hay una actividad activa.", null)
+                    return
+                }
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/zip"
+                    }
+                    pendingSwitchFwResult = result
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, REQ_PICK_SWITCH_FIRMWARE)
+                } catch (t: Throwable) {
+                    pendingSwitchFwResult = null
+                    result.error("picker_failed", t.message ?: "No se pudo abrir el selector.", null)
+                }
+            }
             "getInstalledExternalEmulator" -> {
-                val consoleId = (call.argument<String>("consoleId") ?: "").lowercase()
-                result.success(findInstalledExternalEmulator(consoleId))
+                result.success(null)
             }
             "launchExternalEmulator" -> {
-                val consoleId = (call.argument<String>("consoleId") ?: "").lowercase()
-                val pkg = findInstalledExternalEmulator(consoleId)
-                if (pkg == null) {
-                    result.success(mapOf("launched" to false, "installed" to false, "package" to ""))
-                } else {
-                    val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
-                    if (launchIntent != null) {
-                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        val startedOk = runCatching {
-                            context.startActivity(launchIntent)
-                            true
-                        }.getOrDefault(false)
-                        result.success(mapOf("launched" to startedOk, "installed" to true, "package" to pkg))
-                    } else {
-                        result.success(mapOf("launched" to false, "installed" to true, "package" to pkg))
-                    }
-                }
+                result.success(mapOf("launched" to false, "installed" to false, "package" to ""))
             }
             else -> result.notImplemented()
         }
     }
 
-    private fun findInstalledExternalEmulator(consoleId: String): String? {
-        if (consoleId != "switch") return null
-        val candidates = listOf(
-            "dev.eden.eden_emulator",
-            "org.citron.citron_emu",
-            "org.sudachi.sudachi_emu",
-            "org.yuzu.yuzu_emu",
-            "org.yuzu.yuzu_emu.ea",
-            "org.kenjinx.android",
-            "skyline.emu",
-            "org.stratoemu.strato",
-        )
-        val pm = context.packageManager
-        for (pkg in candidates) {
-            val found = runCatching {
-                pm.getLaunchIntentForPackage(pkg) != null
-            }.getOrDefault(false)
-            if (found) return pkg
+    internal fun onSwitchKeysPicked(resultCode: Int, data: Intent?) {
+        val result = pendingSwitchKeysResult ?: return
+        pendingSwitchKeysResult = null
+        val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            result.success(mapOf("ok" to false, "cancelled" to true))
+            return
         }
-        return null
+        Thread {
+            var tmp: File? = null
+            try {
+                val rawName = resolveDocumentDisplayName(uri)
+                val safeName = rawName.replace('\\', '/').substringAfterLast('/').trim()
+                    .ifEmpty { "prod.keys" }
+                val lower = safeName.lowercase()
+                if (!lower.endsWith(".keys") && !lower.endsWith(".txt")) {
+                    mainHandler.post {
+                        result.error(
+                            "invalid_keys",
+                            "El archivo seleccionado ($safeName) no es un archivo .keys válido (prod.keys).",
+                            null,
+                        )
+                    }
+                    return@Thread
+                }
+                val importDir = File(context.cacheDir, "switch_keys_import").apply { mkdirs() }
+                val target = File(importDir, safeName)
+                tmp = target
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("No se pudo leer el archivo seleccionado.")
+                var total = 0L
+                input.use { src ->
+                    FileOutputStream(target).use { dst ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val r = src.read(buf)
+                            if (r <= 0) break
+                            total += r
+                            if (total > MAX_SWITCH_KEYS_BYTES) {
+                                throw IllegalStateException("El archivo excede el tamaño máximo de llaves (2 MB).")
+                            }
+                            dst.write(buf, 0, r)
+                        }
+                    }
+                }
+                val ok = InutixSwitchEngine.installKeysFromFile(context, activitySupplier(), target)
+                runCatching { target.delete() }
+                val status = InutixSwitchEngine.getRuntimeStatus(context, activitySupplier())
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "ok" to ok,
+                            "keysPresent" to (status["keysPresent"] == true),
+                            "fileName" to safeName,
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                runCatching { tmp?.delete() }
+                mainHandler.post {
+                    result.error("import_failed", t.message ?: "No se pudieron importar las llaves.", null)
+                }
+            }
+        }.start()
+    }
+
+    internal fun onSwitchFirmwarePicked(resultCode: Int, data: Intent?) {
+        val result = pendingSwitchFwResult ?: return
+        pendingSwitchFwResult = null
+        val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            result.success(mapOf("ok" to false, "cancelled" to true))
+            return
+        }
+        Thread {
+            var tmp: File? = null
+            try {
+                val importDir = File(context.cacheDir, "switch_fw_import").apply { mkdirs() }
+                val target = File(importDir, "firmware.zip")
+                tmp = target
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("No se pudo leer el archivo ZIP de firmware.")
+                var total = 0L
+                input.use { src ->
+                    FileOutputStream(target).use { dst ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val r = src.read(buf)
+                            if (r <= 0) break
+                            total += r
+                            if (total > MAX_SWITCH_FW_BYTES) {
+                                throw IllegalStateException("El archivo excede el tamaño máximo esperado (512 MB).")
+                            }
+                            dst.write(buf, 0, r)
+                        }
+                    }
+                }
+                val res = InutixSwitchEngine.installFirmwareFromZip(context, activitySupplier(), target)
+                runCatching { target.delete() }
+                mainHandler.post { result.success(res) }
+            } catch (t: Throwable) {
+                runCatching { tmp?.delete() }
+                mainHandler.post {
+                    result.error("import_failed", t.message ?: "No se pudo instalar el firmware.", null)
+                }
+            }
+        }.start()
     }
 
     /** `MainActivity` reenvía aquí el resultado de `ACTION_OPEN_DOCUMENT`
@@ -1450,6 +2416,17 @@ class InutixRetroPlugin(
             }
             "xbox" -> {
                 val xemuDir = File(sysDir, "xemu").apply { mkdirs() }
+                val resetMarker = File(xemuDir, ".xemu_reset_v2")
+                if (!resetMarker.exists()) {
+                    runCatching { File(xemuDir, "xbox_eeprom.bin").delete() }
+                    runCatching { File(xemuDir, "xbox_hdd.qcow2").delete() }
+                    runCatching {
+                        File(xemuDir, "cache").listFiles()?.forEach { f ->
+                            if (f.name.endsWith(".qcow2")) f.delete()
+                        }
+                    }
+                    runCatching { resetMarker.writeText("1") }
+                }
                 val mcpx = File(xemuDir, "mcpx_1.0.bin")
                 if (!mcpx.exists() || mcpx.length() < 512L) {
                     extractAssetAtomically("assets/bios/xemu/mcpx_1.0.bin", mcpx, minBytes = 256L)
@@ -1458,28 +2435,8 @@ class InutixRetroPlugin(
                 if (!flash.exists() || flash.length() <= 1024L) {
                     extractAssetAtomically("assets/bios/xemu/Complex_4627.bin", flash)
                 }
-                val hdd = File(xemuDir, "xbox_hdd.qcow2")
-                if (!hdd.exists() || hdd.length() <= 1024L) {
-                    val zipTmp = File(xemuDir, "xbox_hdd.qcow2.zip")
-                    if (extractAssetAtomically("assets/bios/xemu/xbox_hdd.qcow2.zip", zipTmp)) {
-                        runCatching {
-                            ZipFile(zipTmp).use { zf ->
-                                val entry = zf.entries().toList().firstOrNull { !it.isDirectory && it.name.lowercase().endsWith(".qcow2") }
-                                if (entry != null) {
-                                    val tmpOut = File("${hdd.absolutePath}.tmp")
-                                    zf.getInputStream(entry).use { inp ->
-                                        FileOutputStream(tmpOut).use { out -> inp.copyTo(out) }
-                                    }
-                                    if (tmpOut.length() > 1024L) {
-                                        if (hdd.exists()) hdd.delete()
-                                        tmpOut.renameTo(hdd)
-                                    }
-                                }
-                            }
-                        }
-                        runCatching { zipTmp.delete() }
-                    }
-                }
+                // Dejar que libretro_xemu.so escriba su propia imagen limpia xemu-dashboard
+                // (xbox_hdd.qcow2 embebida) si aún no existe.
             }
         }
     }
@@ -1492,11 +2449,8 @@ class InutixRetroPlugin(
         val tmp = File("${target.absolutePath}.tmp")
         return try {
             target.parentFile?.mkdirs()
-            val lookupKey = runCatching {
-                FlutterInjector.instance().flutterLoader().getLookupKeyForAsset(assetPath)
-            }.getOrDefault("flutter_assets/$assetPath")
-            val input = runCatching { context.assets.open(lookupKey) }
-                .getOrElse { context.assets.open("flutter_assets/$assetPath") }
+            val input = InutixCoreLocator.openBundledOrDownloadedAsset(context, assetPath)
+                ?: return false
             var total = 0L
             input.use { src ->
                 FileOutputStream(tmp).use { dst ->

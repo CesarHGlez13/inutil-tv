@@ -162,10 +162,24 @@ struct retro_hw_render_context_negotiation_interface {
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY    55
 #define RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER     56
 #define RETRO_ENVIRONMENT_GET_FASTFORWARDING          (49 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK 62
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2         67
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL    68
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK 69
 #define RETRO_ENVIRONMENT_GET_THROTTLE_STATE          (71 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+
+#define RETRO_THROTTLE_NONE            0
+#define RETRO_THROTTLE_FRAME_STEPPING  1
+#define RETRO_THROTTLE_FAST_FORWARD    2
+#define RETRO_THROTTLE_SLOWMOTION      3
+#define RETRO_THROTTLE_REWINDING       4
+#define RETRO_THROTTLE_VSYNC           5
+#define RETRO_THROTTLE_UNBLOCKED       6
+
+struct retro_throttle_state {
+    unsigned mode;
+    float rate;
+};
 
 #define RETRO_DEVICE_ID_JOYPAD_MASK 256
 
@@ -211,6 +225,13 @@ typedef void (*retro_log_printf_t)(enum retro_log_level level, const char *fmt, 
 
 struct retro_log_callback {
     retro_log_printf_t log;
+};
+
+typedef void (*retro_audio_buffer_status_callback_t)(
+    bool active, unsigned occupancy, bool underrun_likely);
+
+struct retro_audio_buffer_status_callback {
+    retro_audio_buffer_status_callback_t callback;
 };
 
 typedef bool (*retro_environment_t)(unsigned cmd, void *data);

@@ -163,5 +163,38 @@ void main() {
       expect(find.textContaining('+1'), findsOneWidget);
       expect(find.textContaining('reanudado'), findsOneWidget);
     });
+
+    testWidgets('Selector de consolas y juegos nunca se queda atrás al avanzar 12 pasos', (tester) async {
+      await pumpMode(tester, size: const Size(800, 400), initialConsoleId: 'all');
+      final barRect = tester.getRect(find.byKey(const ValueKey('console-mode-bottom-bar')));
+      final carouselRect = tester.getRect(find.byKey(const ValueKey('console-mode-cover-carousel')));
+
+      // Avanzar 10 juegos a la derecha con flecha y verificar que el scroll avanza sin quedarse atrás.
+      for (var i = 0; i < 10; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
+      }
+      final listView = tester.widget<ListView>(find.byKey(const ValueKey('console-games-all')));
+      expect(listView.controller!.offset, greaterThan(400));
+
+      // Avanzar 12 consolas seguidas (L1/R1 o botón siguiente) y verificar que el chip activo queda dentro de la barra.
+      for (var i = 0; i < 12; i++) {
+        await tester.tap(find.byKey(const ValueKey('console-mode-next-btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 280));
+      }
+      final consoles = ArcadeCatalogService.consolesForDevice(
+        const ArcadeDeviceKind(isTv: false, totalRamGb: 8.0),
+      );
+      final expectedConsole = consoles[11 % consoles.length];
+      final activeChipFinder = find.byKey(ValueKey('console-filter-${expectedConsole.id}'));
+      expect(activeChipFinder, findsOneWidget);
+      final chipRect = tester.getRect(activeChipFinder);
+      expect(chipRect.left, greaterThanOrEqualTo(barRect.left));
+      expect(chipRect.right, lessThanOrEqualTo(barRect.right));
+      expect(carouselRect.width, greaterThan(300));
+      expect(tester.takeException(), isNull);
+    });
   });
 }

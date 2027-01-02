@@ -15,20 +15,27 @@
     <!-- Permiso opcional de Android TV / Google TV para publicar "Seguir viendo" (Watch Next). -->
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA"/>
 
-    <!-- Compatibilidad oficial con Android TV / Google TV / TV Box (Leanback). -->
+    <!-- Compatibilidad oficial con Android TV / Google TV / TV Box (Leanback) y mandos. -->
     <uses-feature android:name="android.software.leanback" android:required="false"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-feature android:name="android.hardware.gamepad" android:required="false"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
 
     <application
         android:label="Inutix TV"
+        android:appCategory="game"
         android:usesCleartextTraffic="true"
         android:allowNativeHeapPointerTagging="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/tv_banner">
+        <!-- Compatibilidad nativa con Android Game Mode (API 31+), Xiaomi Game Turbo,
+             Samsung Game Booster, HyperBoost y Game Dashboard. -->
+        <meta-data
+            android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -77,6 +84,18 @@
             android:name=".DownloadForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Motor nativo embebido Xbox 360 (Xendroid+ + Mesa Turnip) aislado en proceso propio. -->
+        <service
+            android:name=".InutixXbox360Service"
+            android:exported="false"
+            android:process=":x360" />
+
+        <!-- Motor nativo embebido Xbox clásico (hakuX 1.3.0 + Mesa Turnip) aislado en proceso propio. -->
+        <service
+            android:name=".InutixXboxService"
+            android:exported="false"
+            android:process=":xbox" />
 
         <meta-data
             android:name="flutterEmbedding"

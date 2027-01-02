@@ -73,7 +73,7 @@ echo "✅ Versiones sincronizadas correctamente ($VERSION)."
 echo "▶ [2/6] Ejecutando análisis estático (flutter analyze)..."
 flutter analyze --no-fatal-infos --no-fatal-warnings
 
-# --- 3. Compilación Release por Flavor (phone + tv) ---
+# --- 3. Compilación Release Unificada (sin flavors, emuladores bajo demanda) ---
 APK_DIR="$PROY/build/app/outputs/flutter-apk"
 PUBSPEC_BUILD="$(grep -E '^version:\s*' pubspec.yaml | sed -E 's/^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+?([0-9]*).*/\1/')"
 BUILD_NUMBER="${BUILD_NUMBER:-${PUBSPEC_BUILD:-7401}}"
@@ -81,44 +81,23 @@ FB_CLOUD_RELAY_HOST="${FB_CLOUD_RELAY_HOST:-api.inutix.com}"
 FB_BACKUP_RELAY_HOST="${FB_BACKUP_RELAY_HOST:-backup.inutix.com}"
 
 if [ "$SKIP_BUILD" = "0" ]; then
-  echo "▶ [3/6] Limpiando APKs previos sin flavor y de flavor phone (build-number=${BUILD_NUMBER})..."
-  rm -f \
-    "$APK_DIR/app-release.apk" \
-    "$APK_DIR/app-release.apk.sha1" \
-    "$APK_DIR/app-universal-release.apk" \
-    "$APK_DIR/app-universal-release.apk.sha1" \
-    "$APK_DIR/app-arm64-v8a-release.apk" \
-    "$APK_DIR/app-arm64-v8a-release.apk.sha1" \
-    "$APK_DIR/app-armeabi-v7a-release.apk" \
-    "$APK_DIR/app-armeabi-v7a-release.apk.sha1" \
-    "$APK_DIR/app-x86_64-release.apk" \
-    "$APK_DIR/app-x86_64-release.apk.sha1" \
-    "$APK_DIR"/app-*-phone-release.apk \
-    "$APK_DIR"/app-*-phone-release.apk.sha1
+  echo "▶ [3/6] Limpiando APKs previos (build-number=${BUILD_NUMBER})..."
+  rm -f "$APK_DIR"/app-*-release.apk "$APK_DIR"/app-*-release.apk.sha1 "$APK_DIR"/app-release.apk "$APK_DIR"/app-release.apk.sha1
 
-  echo "▶ [3/6] Compilando flavor tv (TV_LIGHT: armeabi-v7a + arm64-v8a) v$VERSION..."
-  BUILD_NUMBER="$BUILD_NUMBER" \
-    FB_CLOUD_RELAY_HOST="$FB_CLOUD_RELAY_HOST" \
-    FB_BACKUP_RELAY_HOST="$FB_BACKUP_RELAY_HOST" \
-    bash tool/build_tv_light.sh split
-
-  echo "▶ [3/6] Compilando flavor phone (arm64-v8a) v$VERSION..."
+  echo "▶ [3/6] Compilando APK unificado liviano (--split-per-abi) v$VERSION..."
   flutter build apk --release \
-    --flavor phone \
-    --target-platform android-arm64 \
     --split-per-abi \
+    --target-platform android-arm,android-arm64,android-x64 \
     --build-number="$BUILD_NUMBER" \
-    --dart-define=TV_LIGHT=false \
     --dart-define=FB_CLOUD_RELAY_HOST="$FB_CLOUD_RELAY_HOST" \
     --dart-define=FB_BACKUP_RELAY_HOST="$FB_BACKUP_RELAY_HOST"
 else
   echo "▶ [3/6] Omitiendo compilación (--skip-build)."
 fi
 
-[ -f "$APK_DIR/app-armeabi-v7a-tv-release.apk" ] || { echo "❌ Falta app-armeabi-v7a-tv-release.apk" >&2; exit 1; }
-[ -f "$APK_DIR/app-arm64-v8a-tv-release.apk" ] || { echo "❌ Falta app-arm64-v8a-tv-release.apk" >&2; exit 1; }
-[ -f "$APK_DIR/app-arm64-v8a-phone-release.apk" ] || { echo "❌ Falta app-arm64-v8a-phone-release.apk" >&2; exit 1; }
-echo "✅ APKs listos en $APK_DIR:"
+[ -f "$APK_DIR/app-armeabi-v7a-release.apk" ] || { echo "❌ Falta app-armeabi-v7a-release.apk" >&2; exit 1; }
+[ -f "$APK_DIR/app-arm64-v8a-release.apk" ] || { echo "❌ Falta app-arm64-v8a-release.apk" >&2; exit 1; }
+echo "✅ APKs unificados livianos listos en $APK_DIR:"
 ls -lh "$APK_DIR"/app-*-release.apk
 
 # --- 4. Prueba e Instalación en Dispositivos Físicos ---

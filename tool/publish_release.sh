@@ -153,14 +153,15 @@ for line in (manifest_dir / "artifacts.tsv").read_text().splitlines():
     downloads[key] = url
     sizes[key] = size
 
-# Claves ABI canónicas para compatibilidad con clientes previos (sin lookup *_tv):
-# - arm64_v8a: prioriza phone sobre legacy (nunca sobrescribe con TV Light).
-# - armeabi_v7a: prioriza phone > legacy > tv (permite migrar TV Box 32-bit a TV Light).
-# - x86_64: prioriza phone > legacy.
+# Claves ABI canónicas + alias de compatibilidad para clientes TV Light (v3.3.131):
+# Con el APK unificado liviano (sin flavors), `arm64_v8a_tv` y `armeabi_v7a_tv`
+# apuntan al mismo APK liviano de su ABI para migrar TVs automáticamente vía OTA.
 abi_alias_priority = {
     "arm64_v8a": ("arm64_v8a_phone", "arm64_v8a"),
     "armeabi_v7a": ("armeabi_v7a_phone", "armeabi_v7a", "armeabi_v7a_tv"),
     "x86_64": ("x86_64_phone", "x86_64"),
+    "arm64_v8a_tv": ("arm64_v8a_tv", "arm64_v8a"),
+    "armeabi_v7a_tv": ("armeabi_v7a_tv", "armeabi_v7a"),
 }
 for abi_key, candidates in abi_alias_priority.items():
     for cand in candidates:

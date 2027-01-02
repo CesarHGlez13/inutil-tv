@@ -156,7 +156,7 @@ class BackgroundDownloadService {
     final shouldPush = isNew ||
         !_serviceRunning ||
         _lastPushAt == null ||
-        now.difference(_lastPushAt!).inMilliseconds >= 550;
+        now.difference(_lastPushAt!).inMilliseconds >= 1000;
     if (!shouldPush) return;
 
     _lastPushAt = now;

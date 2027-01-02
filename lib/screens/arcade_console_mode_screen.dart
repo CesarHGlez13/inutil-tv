@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../services/arcade_catalog_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_device_kind_service.dart';
+import '../services/arcade_emulator_manager_service.dart';
+import '../services/arcade_game_mode_service.dart';
 import '../services/arcade_mod_store_service.dart';
 import '../services/arcade_native_retro_service.dart';
 import '../services/arcade_ps2_mods_service.dart';
@@ -58,12 +60,20 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
 
   final _catalog = ArcadeCatalogService.instance;
   final _deviceKindSvc = ArcadeDeviceKindService.instance;
+  final _emulatorManager = ArcadeEmulatorManagerService.instance;
+  final _gameModeSvc = ArcadeGameModeService.instance;
   final _focusNode = FocusNode();
   final _gamesScrollCtrl = ScrollController();
   final _filterScrollCtrl = ScrollController();
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
+  final GlobalKey _filterRowKey = GlobalKey();
+  final Map<int, GlobalKey> _filterChipKeys = <int, GlobalKey>{};
   PageController? _systemPageCtrl;
+
+  static const double _listRowExtent = 56.0;
+  double _lastGameCardWidth = 152.0;
+  double _lastGameCardStride = 166.0;
 
   ArcadeDeviceTier _deviceTier = const ArcadeDeviceTier();
   // 0 = Todos; 1.._consoles.length = consola específica (_consoles[idx - 1]).
@@ -82,8 +92,14 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
   ArcadeDeviceKind get _deviceKind =>
       widget.deviceKindOverride ?? _deviceKindSvc.current;
 
-  List<ArcadeConsole> get _consoles =>
-      ArcadeCatalogService.consolesForDevice(_deviceKind);
+  Set<String>? get _abiSupportedConsoles => widget.deviceKindOverride != null
+      ? null
+      : _emulatorManager.abiSupportedConsoleIdsOrNull;
+
+  List<ArcadeConsole> get _consoles => ArcadeCatalogService.consolesForDevice(
+        _deviceKind,
+        abiSupportedConsoleIds: _abiSupportedConsoles,
+      );
 
   bool get _isAllFilter => _filterIndex == _allFilterIndex;
 
@@ -105,7 +121,10 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
   List<ArcadeGame> _gamesForConsole(String consoleId) {
     final seen = <String>{};
     final out = <ArcadeGame>[];
-    final classics = ArcadeCatalogService.catalogClassicsForDevice(_deviceKind);
+    final classics = ArcadeCatalogService.catalogClassicsForDevice(
+      _deviceKind,
+      abiSupportedConsoleIds: _abiSupportedConsoles,
+    );
     for (final g in classics) {
       if (g.consoleId == consoleId && seen.add(g.id)) {
         out.add(g);
@@ -119,10 +138,21 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     return out;
   }
 
+  String? _cachedGamesKey;
+  List<ArcadeGame> _cachedGames = const [];
+
   List<ArcadeGame> _gamesForActiveFilter() {
+    final key =
+        '${_catalog.catalogVersion}|${_emulatorManager.installedFilterVersion}|'
+        '${_deviceKind.isTv}|${_deviceKind.totalRamGb}|'
+        '$_filterIndex|$_searchQuery|${_quickFilter.index}';
+    if (_cachedGamesKey == key) return _cachedGames;
     final seen = <String>{};
     final raw = <ArcadeGame>[];
-    final classics = ArcadeCatalogService.catalogClassicsForDevice(_deviceKind);
+    final classics = ArcadeCatalogService.catalogClassicsForDevice(
+      _deviceKind,
+      abiSupportedConsoleIds: _abiSupportedConsoles,
+    );
     if (_isAllFilter) {
       final allowedIds = _consoles.map((c) => c.id).toSet();
       for (final g in classics) {
@@ -140,7 +170,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     }
 
     final q = _searchQuery.trim().toLowerCase();
-    return raw.where((g) {
+    final filtered = raw.where((g) {
       if (q.isNotEmpty) {
         final match = g.title.toLowerCase().contains(q) ||
             g.genre.toLowerCase().contains(q) ||
@@ -158,6 +188,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
           return _catalog.isDownloaded(g);
       }
     }).toList();
+    _cachedGamesKey = key;
+    _cachedGames = filtered;
+    return filtered;
   }
 
   @override
@@ -188,8 +221,13 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     }
     _catalog.addListener(_onStateChanged);
     _deviceKindSvc.addListener(_onStateChanged);
+    _emulatorManager.addListener(_onStateChanged);
+    _gameModeSvc.addListener(_onStateChanged);
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+    unawaited(_gameModeSvc.enterMenu(incrementDepth: true, immersive: true));
     if (widget.deviceKindOverride == null) {
       unawaited(_deviceKindSvc.getDeviceKind());
+      unawaited(_emulatorManager.initialize(refreshManifest: true));
     }
     if (widget.deviceTierOverride == null) {
       unawaited(_loadDeviceTier());
@@ -197,6 +235,14 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     if (!_isAllFilter && consoles.isNotEmpty) {
       unawaited(_ensureConsoleCatalog(_selectedConsole.id));
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _scrollFilterChipIntoView(
+          _showSystemWheel ? (_wheelIndex + 1) : _filterIndex,
+          jump: true,
+        );
+      }
+    });
   }
 
   Future<void> _loadDeviceTier() async {
@@ -226,6 +272,14 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     _clockTimer?.cancel();
     _catalog.removeListener(_onStateChanged);
     _deviceKindSvc.removeListener(_onStateChanged);
+    _emulatorManager.removeListener(_onStateChanged);
+    _gameModeSvc.removeListener(_onStateChanged);
+    unawaited(
+      _gameModeSvc.exitArcade(decrementDepth: true, decrementImmersive: true),
+    );
+    if (!_gameModeSvc.isImmersiveActive) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
     _focusNode.dispose();
     _gamesScrollCtrl.dispose();
     _filterScrollCtrl.dispose();
@@ -235,15 +289,95 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     super.dispose();
   }
 
+  GlobalKey _keyForFilterChip(int idx) =>
+      _filterChipKeys.putIfAbsent(idx, () => GlobalKey());
+
+  void _scrollFilterChipIntoView(int filterIdx, {bool jump = false}) {
+    if (filterIdx == _allFilterIndex) return;
+
+    void applyScroll() {
+      if (!mounted || !_filterScrollCtrl.hasClients) return;
+      final chipBox = _filterChipKeys[filterIdx]
+          ?.currentContext
+          ?.findRenderObject() as RenderBox?;
+      final rowBox =
+          _filterRowKey.currentContext?.findRenderObject() as RenderBox?;
+      if (chipBox == null || rowBox == null || !chipBox.hasSize) return;
+      final dxInRow = chipBox.localToGlobal(Offset.zero, ancestor: rowBox).dx;
+      final chipW = chipBox.size.width;
+      final pos = _filterScrollCtrl.position;
+      final viewport = pos.viewportDimension;
+      final target = (dxInRow + 4.0 - (viewport - chipW) / 2)
+          .clamp(0.0, pos.maxScrollExtent);
+      if (jump) {
+        _filterScrollCtrl.jumpTo(target);
+      } else {
+        _filterScrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+
+    if (_filterScrollCtrl.hasClients &&
+        _filterChipKeys[filterIdx]?.currentContext != null &&
+        _filterRowKey.currentContext != null) {
+      applyScroll();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => applyScroll());
+    }
+  }
+
+  void _scrollGameIntoView(int idx, {bool jump = false}) {
+    if (!_gamesScrollCtrl.hasClients) return;
+    final pos = _gamesScrollCtrl.position;
+    final viewport = pos.viewportDimension;
+    final double target;
+    if (_listViewMode) {
+      target = (6.0 + idx * _listRowExtent - (viewport - _listRowExtent) / 2)
+          .clamp(0.0, pos.maxScrollExtent);
+    } else {
+      target = (16.0 +
+              idx * _lastGameCardStride -
+              (viewport - _lastGameCardWidth) / 2)
+          .clamp(0.0, pos.maxScrollExtent);
+    }
+    if (jump) {
+      _gamesScrollCtrl.jumpTo(target);
+    } else {
+      _gamesScrollCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
   PageController _ensureWheelController(double viewportFraction) {
+    final targetPage =
+        _wheelIndex.clamp(0, (_consoles.length - 1).clamp(0, 99));
     final existing = _systemPageCtrl;
     if (existing != null &&
         (existing.viewportFraction - viewportFraction).abs() < 0.01) {
-      return existing;
+      if (existing.hasClients) {
+        final cur = existing.page?.round();
+        if (cur != null && cur != targetPage) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && existing.hasClients) {
+              existing.jumpToPage(targetPage);
+            }
+          });
+        }
+        return existing;
+      }
+      if (existing.initialPage == targetPage) {
+        return existing;
+      }
     }
     existing?.dispose();
     final ctrl = PageController(
-      initialPage: _wheelIndex.clamp(0, (_consoles.length - 1).clamp(0, 99)),
+      initialPage: targetPage,
       viewportFraction: viewportFraction,
     );
     _systemPageCtrl = ctrl;
@@ -264,15 +398,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     if (_gamesScrollCtrl.hasClients) {
       _gamesScrollCtrl.jumpTo(0);
     }
-    if (_filterScrollCtrl.hasClients) {
-      final target = (wrapped * 76.0 - 96.0)
-          .clamp(0.0, _filterScrollCtrl.position.maxScrollExtent);
-      _filterScrollCtrl.animateTo(
-        target,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
-    }
+    _scrollFilterChipIntoView(wrapped);
     if (wrapped != _allFilterIndex) {
       unawaited(_ensureConsoleCatalog(_selectedConsole.id));
     }
@@ -296,6 +422,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
           curve: Curves.easeOutCubic,
         );
       }
+      _scrollFilterChipIntoView(next + 1);
       unawaited(_ensureConsoleCatalog(list[next].id));
       return;
     }
@@ -312,22 +439,13 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     _selectFilterIndex(safe + 1, closeWheel: true);
   }
 
-  void _selectGameIndex(int nextIndex, List<ArcadeGame> games,
-      {double itemExtent = 176.0}) {
+  void _selectGameIndex(int nextIndex, List<ArcadeGame> games) {
     if (games.isEmpty) return;
     final clamped = nextIndex.clamp(0, games.length - 1);
     if (clamped == _gameIndex) return;
     HapticFeedback.selectionClick();
     setState(() => _gameIndex = clamped);
-    if (_gamesScrollCtrl.hasClients) {
-      final targetOffset = (clamped * itemExtent - itemExtent * 0.5)
-          .clamp(0.0, _gamesScrollCtrl.position.maxScrollExtent);
-      _gamesScrollCtrl.animateTo(
-        targetOffset,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
-    }
+    _scrollGameIntoView(clamped);
   }
 
   void _openGame(ArcadeGame game) {
@@ -444,11 +562,11 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
 
     if (_listViewMode) {
       if (key == LogicalKeyboardKey.arrowUp) {
-        _selectGameIndex(_gameIndex - 1, games, itemExtent: 58);
+        _selectGameIndex(_gameIndex - 1, games);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowDown) {
-        _selectGameIndex(_gameIndex + 1, games, itemExtent: 58);
+        _selectGameIndex(_gameIndex + 1, games);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowLeft) {
@@ -461,11 +579,11 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       }
     } else if (_lastIsPortrait) {
       if (key == LogicalKeyboardKey.arrowLeft) {
-        _selectGameIndex(_gameIndex - 1, games, itemExtent: 152);
+        _selectGameIndex(_gameIndex - 1, games);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowRight) {
-        _selectGameIndex(_gameIndex + 1, games, itemExtent: 152);
+        _selectGameIndex(_gameIndex + 1, games);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowUp) {
@@ -620,8 +738,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
 
     final profile = ArcadeConsoleProfiles.findAny(heroConsole.id) ??
         ArcadeConsoleProfiles.byId(heroConsole.id);
+    final effectiveTier = _gameModeSvc.applyToDeviceTier(_deviceTier);
     final autoTier = ArcadeConsoleProfiles.perfTierLabel(
-      profile.perfTierForDevice(_deviceTier),
+      profile.perfTierForDevice(effectiveTier),
     );
     final bgArtUrl = (!_showSystemWheel &&
             activeGame != null &&
@@ -637,6 +756,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && !_showSystemWheel) {
           setState(() => _showSystemWheel = true);
+          _scrollFilterChipIntoView(_wheelIndex + 1);
         }
       },
       child: Scaffold(
@@ -665,31 +785,33 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
             ),
             if (bgArtUrl != null && bgArtUrl.isNotEmpty)
               Positioned.fill(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 420),
-                  layoutBuilder: (currentChild, previousChildren) => Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ...previousChildren,
-                      if (currentChild != null) currentChild,
-                    ],
-                  ),
-                  child: SizedBox.expand(
-                    key: ValueKey(
-                      'console-bg-${heroConsole.id}-${_showSystemWheel ? 'wheel' : activeGame?.id ?? 'none'}',
+                child: RepaintBoundary(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 420),
+                    layoutBuilder: (currentChild, previousChildren) => Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ...previousChildren,
+                        if (currentChild != null) currentChild,
+                      ],
                     ),
-                    child: Opacity(
-                      opacity: _showSystemWheel ? 0.34 : 0.28,
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(
-                          sigmaX: _showSystemWheel ? 14 : 20,
-                          sigmaY: _showSystemWheel ? 14 : 20,
-                        ),
-                        child: FastArtwork(
-                          url: bgArtUrl,
-                          tier: ArtworkTier.backdrop,
-                          fit: BoxFit.cover,
-                          errorWidget: const SizedBox.shrink(),
+                    child: SizedBox.expand(
+                      key: ValueKey(
+                        'console-bg-${heroConsole.id}-${_showSystemWheel ? 'wheel' : activeGame?.id ?? 'none'}',
+                      ),
+                      child: Opacity(
+                        opacity: _showSystemWheel ? 0.34 : 0.28,
+                        child: ImageFiltered(
+                          imageFilter: ImageFilter.blur(
+                            sigmaX: _showSystemWheel ? 14 : 20,
+                            sigmaY: _showSystemWheel ? 14 : 20,
+                          ),
+                          child: FastArtwork(
+                            url: bgArtUrl,
+                            tier: ArtworkTier.backdrop,
+                            fit: BoxFit.cover,
+                            errorWidget: const SizedBox.shrink(),
+                          ),
                         ),
                       ),
                     ),
@@ -714,31 +836,41 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
               ),
             ),
 
-            // ── Cuerpo responsive sin AppBar ───────────────────────────────
-            SafeArea(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final maxW = constraints.maxWidth;
-                  final maxH = constraints.maxHeight;
-                  final isPortrait = maxW < 560;
-                  _lastIsPortrait = isPortrait;
-                  final isCompactH = maxH < 520;
+            // ── Cuerpo responsive full-bleed inmersivo (sin barras de sistema) ─
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final viewPad = MediaQuery.paddingOf(context);
+                final maxW = constraints.maxWidth;
+                final maxH = constraints.maxHeight;
+                final isPortrait = maxW < 560;
+                _lastIsPortrait = isPortrait;
+                final isCompactH = maxH < 520;
+                final bodyW = (maxW - viewPad.left - viewPad.right)
+                    .clamp(240.0, maxW);
 
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildTopBar(
-                        consoles: consoles,
-                        heroConsole: heroConsole,
-                        accent: accent,
-                        autoTier: autoTier,
-                        showModsBtn: showModsBtn,
-                        isNarrow: maxW < 720,
-                        isCompactH: isCompactH,
-                        activeIndex: safeGameIdx,
-                        gameCount: games.length,
-                      ),
-                      Expanded(
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildTopBar(
+                      consoles: consoles,
+                      heroConsole: heroConsole,
+                      accent: accent,
+                      autoTier: autoTier,
+                      showModsBtn: showModsBtn,
+                      isNarrow: bodyW < (showModsBtn ? 820 : 720),
+                      isCompactH: isCompactH,
+                      activeIndex: safeGameIdx,
+                      gameCount: games.length,
+                      insetLeft: viewPad.left,
+                      insetRight: viewPad.right,
+                      insetTop: isPortrait ? viewPad.top : 0,
+                    ),
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: viewPad.left,
+                          right: viewPad.right,
+                        ),
                         child: AnimatedSwitcher(
                           duration: const Duration(milliseconds: 260),
                           switchInCurve: Curves.easeOutCubic,
@@ -752,7 +884,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                   autoTier: autoTier,
                                   isPortrait: isPortrait,
                                   isCompactH: isCompactH,
-                                  maxW: maxW,
+                                  maxW: bodyW,
                                   maxH: maxH,
                                 )
                               : _buildLibraryView(
@@ -770,15 +902,18 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                 ),
                         ),
                       ),
-                      _buildBottomFilterBar(
-                        consoles: consoles,
-                        isWide: maxW >= 780,
-                        isCompactH: isCompactH,
-                      ),
-                    ],
-                  );
-                },
-              ),
+                    ),
+                    _buildBottomFilterBar(
+                      consoles: consoles,
+                      isWide: bodyW >= 780,
+                      isCompactH: isCompactH,
+                      insetLeft: viewPad.left,
+                      insetRight: viewPad.right,
+                      insetBottom: isPortrait ? viewPad.bottom : 0,
+                    ),
+                  ],
+                );
+              },
             ),
 
             // ── Píldora flotante global de descargas de mods ───────────────
@@ -808,6 +943,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     required bool isCompactH,
     required int activeIndex,
     required int gameCount,
+    double insetLeft = 0,
+    double insetRight = 0,
+    double insetTop = 0,
   }) {
     final systemsLabel =
         '${consoles.length} sistemas · ${_deviceKind.isTv ? 'TV' : 'Android'}';
@@ -867,9 +1005,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     return Container(
       key: const ValueKey('console-mode-top-bar'),
       padding: EdgeInsets.fromLTRB(
-        isNarrow ? 8 : 14,
-        isCompactH ? 4 : 7,
-        isNarrow ? 10 : 16,
+        (isNarrow ? 8 : 14) + insetLeft,
+        (isCompactH ? 4 : 7) + insetTop,
+        (isNarrow ? 10 : 16) + insetRight,
         isCompactH ? 4 : 7,
       ),
       decoration: BoxDecoration(
@@ -903,6 +1041,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                 onTap: () {
                   HapticFeedback.selectionClick();
                   setState(() => _showSystemWheel = !_showSystemWheel);
+                  _scrollFilterChipIntoView(
+                    _showSystemWheel ? (_wheelIndex + 1) : _filterIndex,
+                  );
                 },
                 child: Container(
                   padding: const EdgeInsets.symmetric(
@@ -1017,10 +1158,10 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
               ],
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
                 decoration: BoxDecoration(
                   color: Colors.white.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: 0.12),
                   ),
@@ -1088,6 +1229,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                 PageView.builder(
                   key: const ValueKey('console-system-wheel-pager'),
                   controller: pageCtrl,
+                  clipBehavior: Clip.none,
                   itemCount: consoles.length,
                   onPageChanged: (idx) {
                     HapticFeedback.selectionClick();
@@ -1096,6 +1238,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                       _filterIndex = idx + 1;
                       _gameIndex = 0;
                     });
+                    _scrollFilterChipIntoView(idx + 1);
                     unawaited(_ensureConsoleCatalog(consoles[idx].id));
                   },
                   itemBuilder: (context, idx) {
@@ -1107,10 +1250,18 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                         ArcadeConsoleShowcase.backdropUrlForConsole(c.id) ??
                             ArcadeConsoleShowcase.artworkUrlForConsole(c.id);
                     final box = ArcadeConsoleShowcase.artworkUrlForConsole(c.id);
+                    final isLandscapeBox = c.id == 'snes' || c.id == 'n64';
+                    final boxH = isLandscapeBox
+                        ? (isCompactH ? 58.0 : 74.0)
+                        : (isCompactH ? 70.0 : 92.0);
+                    final boxW = isLandscapeBox
+                        ? (boxH * 1.42)
+                        : (boxH * _boxAspectForConsole(c.id))
+                            .clamp(52.0, isCompactH ? 74.0 : 92.0);
                     return Padding(
                       padding: EdgeInsets.symmetric(
-                        horizontal: isPortrait ? 6 : 10,
-                        vertical: isCompactH ? 4 : 8,
+                        horizontal: isPortrait ? 8 : 10,
+                        vertical: isCompactH ? 8 : 12,
                       ),
                       child: GestureDetector(
                         key: ValueKey('system-wheel-card-${c.id}'),
@@ -1135,163 +1286,181 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             child: Container(
                               decoration: BoxDecoration(
                                 color: const Color(0xFF0A0E17),
-                                borderRadius: BorderRadius.circular(22),
+                                borderRadius: BorderRadius.circular(20),
+                                boxShadow: focused
+                                    ? [
+                                        BoxShadow(
+                                          color: cAccent.withValues(alpha: 0.38),
+                                          blurRadius: 18,
+                                          offset: const Offset(0, 6),
+                                        ),
+                                      ]
+                                    : null,
+                              ),
+                              foregroundDecoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(20),
                                 border: Border.all(
                                   color: focused
                                       ? cAccent
                                       : Colors.white.withValues(alpha: 0.14),
                                   width: focused ? 2.2 : 1.0,
                                 ),
-                                boxShadow: focused
-                                    ? [
-                                        BoxShadow(
-                                          color: cAccent.withValues(alpha: 0.42),
-                                          blurRadius: 34,
-                                          offset: const Offset(0, 12),
-                                        ),
-                                      ]
-                                    : null,
                               ),
-                              clipBehavior: Clip.antiAlias,
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  if (art != null && art.isNotEmpty)
-                                    FastArtwork(
-                                      url: art,
-                                      tier: ArtworkTier.backdrop,
-                                      fit: BoxFit.cover,
-                                      errorWidget: const SizedBox.shrink(),
-                                    ),
-                                  DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          cAccent.withValues(alpha: 0.22),
-                                          const Color(0x66060911),
-                                          const Color(0xEA05070D),
-                                          const Color(0xFA030509),
-                                        ],
-                                        stops: const [0.0, 0.35, 0.72, 1.0],
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(20),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    if (art != null && art.isNotEmpty)
+                                      FastArtwork(
+                                        url: art,
+                                        tier: ArtworkTier.backdrop,
+                                        fit: BoxFit.cover,
+                                        errorWidget: const SizedBox.shrink(),
+                                      ),
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            cAccent.withValues(alpha: 0.22),
+                                            const Color(0x66060911),
+                                            const Color(0xEA05070D),
+                                            const Color(0xFA030509),
+                                          ],
+                                          stops: const [0.0, 0.35, 0.72, 1.0],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  // Carátula flotante emblemática arriba-derecha
-                                  if (box != null && box.isNotEmpty)
-                                    Positioned(
-                                      right: 14,
-                                      top: 14,
-                                      child: Transform.rotate(
-                                        angle: 0.08,
-                                        child: Container(
-                                          width: isCompactH ? 58 : 74,
-                                          height: isCompactH ? 76 : 98,
-                                          decoration: BoxDecoration(
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                            border: Border.all(
-                                              color: Colors.white
-                                                  .withValues(alpha: 0.35),
+                                    // Carátula flotante emblemática arriba-derecha
+                                    if (box != null && box.isNotEmpty)
+                                      Positioned(
+                                        right: 16,
+                                        top: 14,
+                                        child: Transform.rotate(
+                                          angle: 0.06,
+                                          child: Container(
+                                            width: boxW,
+                                            height: boxH,
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black
+                                                      .withValues(alpha: 0.65),
+                                                  blurRadius: 14,
+                                                  offset: const Offset(0, 6),
+                                                ),
+                                              ],
                                             ),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black
-                                                    .withValues(alpha: 0.65),
-                                                blurRadius: 16,
-                                                offset: const Offset(0, 8),
+                                            foregroundDecoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.36),
+                                                width: 1.0,
+                                              ),
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              child: FastArtwork(
+                                                url: box,
+                                                tier: ArtworkTier.thumbnail,
+                                                fit: BoxFit.cover,
+                                                errorWidget:
+                                                    const SizedBox.shrink(),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    Padding(
+                                      padding: EdgeInsets.all(
+                                          isCompactH ? 12 : 18),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xC8080B14),
+                                                  borderRadius:
+                                                      BorderRadius.circular(7),
+                                                  border: Border.all(
+                                                    color: cAccent.withValues(
+                                                        alpha: 0.72),
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '${_manufacturerFor(c.id)} · ${c.yearRange}',
+                                                  style: TextStyle(
+                                                    color: Colors.white
+                                                        .withValues(alpha: 0.94),
+                                                    fontSize: 9.5,
+                                                    fontWeight: FontWeight.w900,
+                                                    letterSpacing: 1.1,
+                                                  ),
+                                                ),
                                               ),
                                             ],
                                           ),
-                                          clipBehavior: Clip.antiAlias,
-                                          child: FastArtwork(
-                                            url: box,
-                                            tier: ArtworkTier.thumbnail,
-                                            fit: BoxFit.cover,
-                                            errorWidget:
-                                                const SizedBox.shrink(),
+                                          const Spacer(),
+                                          Padding(
+                                            padding: EdgeInsets.only(
+                                              right: focused ? 0 : 28,
+                                            ),
+                                            child: Text(
+                                              c.fullName,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: isCompactH
+                                                    ? 20
+                                                    : (isPortrait ? 24 : 28),
+                                                fontWeight: FontWeight.w900,
+                                                letterSpacing: -0.6,
+                                                height: 1.05,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                          const SizedBox(height: 6),
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 4,
+                                            children: [
+                                              _ConsoleMetaTag(
+                                                label: '${cGames.length} juegos',
+                                                accent: cAccent,
+                                              ),
+                                              _ConsoleMetaTag(
+                                                label: ArcadeCatalogService
+                                                    .consoleCoreName(c.id),
+                                                accent: Colors.white70,
+                                              ),
+                                              if (focused)
+                                                const _ConsoleMetaTag(
+                                                  label: 'Listo sin config',
+                                                  accent: Color(0xFF6EE7B7),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                  Padding(
-                                    padding: EdgeInsets.all(
-                                        isCompactH ? 12 : 18),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 8,
-                                                vertical: 3,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xC8080B14),
-                                                borderRadius:
-                                                    BorderRadius.circular(7),
-                                                border: Border.all(
-                                                  color: cAccent.withValues(
-                                                      alpha: 0.72),
-                                                ),
-                                              ),
-                                              child: Text(
-                                                '${_manufacturerFor(c.id)} · ${c.yearRange}',
-                                                style: TextStyle(
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.94),
-                                                  fontSize: 9.5,
-                                                  fontWeight: FontWeight.w900,
-                                                  letterSpacing: 1.1,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const Spacer(),
-                                        Text(
-                                          c.fullName,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: isCompactH
-                                                ? 20
-                                                : (isPortrait ? 24 : 28),
-                                            fontWeight: FontWeight.w900,
-                                            letterSpacing: -0.6,
-                                            height: 1.05,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 4,
-                                          children: [
-                                            _ConsoleMetaTag(
-                                              label: '${cGames.length} juegos',
-                                              accent: cAccent,
-                                            ),
-                                            _ConsoleMetaTag(
-                                              label: ArcadeCatalogService
-                                                  .consoleCoreName(c.id),
-                                              accent: Colors.white70,
-                                            ),
-                                            if (focused)
-                                              const _ConsoleMetaTag(
-                                                label: 'Listo sin config',
-                                                accent: Color(0xFF6EE7B7),
-                                              ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -1435,26 +1604,33 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                       decoration: BoxDecoration(
                                         color: const Color(0xCC0C101A),
                                         borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      foregroundDecoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(12),
                                         border: Border.all(
                                           color: accent.withValues(alpha: 0.34),
+                                          width: 1.0,
                                         ),
                                       ),
                                       child: Row(
                                         children: [
-                                          Container(
+                                          SizedBox(
                                             width: thumbW,
                                             height: thumbH,
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFF0A0D14),
+                                            child: ClipRRect(
                                               borderRadius:
-                                                  BorderRadius.circular(8),
-                                            ),
-                                            clipBehavior: Clip.antiAlias,
-                                            child: ArcadeBoxartCanvas(
-                                              game: g,
-                                              consoleColor: accent,
-                                              consoleShort:
-                                                  wheelConsole.shortName,
+                                                  BorderRadius.circular(7),
+                                              child: DecoratedBox(
+                                                decoration: const BoxDecoration(
+                                                  color: Color(0xFF0A0D14),
+                                                ),
+                                                child: ArcadeBoxartCanvas(
+                                                  game: g,
+                                                  consoleColor: accent,
+                                                  consoleShort:
+                                                      wheelConsole.shortName,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -1537,17 +1713,25 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                               color: const Color(0xFF0A0D14),
                                               borderRadius:
                                                   BorderRadius.circular(12),
+                                            ),
+                                            foregroundDecoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
                                               border: Border.all(
                                                 color: accent.withValues(
                                                     alpha: 0.38),
+                                                width: 1.0,
                                               ),
                                             ),
-                                            clipBehavior: Clip.antiAlias,
-                                            child: ArcadeBoxartCanvas(
-                                              game: g,
-                                              consoleColor: accent,
-                                              consoleShort:
-                                                  wheelConsole.shortName,
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              child: ArcadeBoxartCanvas(
+                                                game: g,
+                                                consoleColor: accent,
+                                                consoleShort:
+                                                    wheelConsole.shortName,
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -1840,6 +2024,9 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
             onTap: () {
               HapticFeedback.selectionClick();
               setState(() => _listViewMode = !_listViewMode);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _scrollGameIntoView(_gameIndex, jump: true);
+              });
             },
             child: Container(
               height: compact ? 32 : 36,
@@ -1911,25 +2098,30 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     final pad = isPortrait ? 12.0 : (isCompactH ? 13.0 : 18.0);
     final downloaded = activeGame != null && _catalog.isDownloaded(activeGame);
 
+    final heroRadius = isPortrait ? 18.0 : 20.0;
     return Container(
       key: const ValueKey('console-mode-hero-banner'),
       decoration: BoxDecoration(
         color: const Color(0xFF0A0E16),
-        borderRadius: BorderRadius.circular(isPortrait ? 18 : 22),
-        border: Border.all(
-          color: accent.withValues(alpha: 0.45),
-          width: 1.3,
-        ),
+        borderRadius: BorderRadius.circular(heroRadius),
         boxShadow: [
           BoxShadow(
-            color: accent.withValues(alpha: 0.24),
-            blurRadius: 30,
-            offset: const Offset(0, 12),
+            color: accent.withValues(alpha: 0.22),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(heroRadius),
+        border: Border.all(
+          color: accent.withValues(alpha: 0.50),
+          width: 1.4,
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(heroRadius),
+        child: Stack(
         fit: StackFit.expand,
         children: [
           if (activeGame != null)
@@ -2074,9 +2266,11 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             height: tightPortrait ? 28 : 32,
                           ),
                           style: IconButton.styleFrom(
-                            backgroundColor:
-                                Colors.black.withValues(alpha: 0.52),
+                            backgroundColor: const Color(0xB8080B14),
                             foregroundColor: Colors.white,
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.22),
+                            ),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             padding: EdgeInsets.zero,
                           ),
@@ -2097,9 +2291,11 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             height: tightPortrait ? 28 : 32,
                           ),
                           style: IconButton.styleFrom(
-                            backgroundColor:
-                                Colors.black.withValues(alpha: 0.52),
+                            backgroundColor: const Color(0xB8080B14),
                             foregroundColor: Colors.white,
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.22),
+                            ),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             padding: EdgeInsets.zero,
                           ),
@@ -2123,10 +2319,6 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                             height: boxH,
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: accent.withValues(alpha: 0.72),
-                                width: 1.5,
-                              ),
                               boxShadow: [
                                 BoxShadow(
                                   color: Colors.black.withValues(alpha: 0.72),
@@ -2135,11 +2327,20 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                                 ),
                               ],
                             ),
-                            clipBehavior: Clip.antiAlias,
-                            child: ArcadeBoxartCanvas(
-                              game: activeGame,
-                              consoleColor: accent,
-                              consoleShort: heroConsole.shortName,
+                            foregroundDecoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.78),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: ArcadeBoxartCanvas(
+                                game: activeGame,
+                                consoleColor: accent,
+                                consoleShort: heroConsole.shortName,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -2327,40 +2528,6 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                               ),
                             ),
                           ),
-                          if (showModsBtn) ...[
-                            const SizedBox(width: 8),
-                            OutlinedButton.icon(
-                              onPressed: _openGtaSaModsSheet,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFF93C5FD),
-                                side: BorderSide(
-                                  color: const Color(0xFF3B82F6)
-                                      .withValues(alpha: 0.60),
-                                ),
-                                backgroundColor:
-                                    Colors.black.withValues(alpha: 0.42),
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                  vertical: tightPortrait ? 5 : 8,
-                                ),
-                                minimumSize:
-                                    Size(0, tightPortrait ? 32 : 36),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(11),
-                                ),
-                              ),
-                              icon: const Icon(Icons.extension_rounded,
-                                  size: 14),
-                              label: const Text(
-                                'Mods',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                     ],
@@ -2370,6 +2537,7 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -2413,125 +2581,140 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
         decoration: BoxDecoration(
           color: const Color(0x99070A12),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: ListView.separated(
-          key: ValueKey(
-              'console-games-${_isAllFilter ? 'all' : _selectedConsole.id}'),
-          controller: _gamesScrollCtrl,
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
-          itemCount: games.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 3),
-          itemBuilder: (_, idx) {
-            final g = games[idx];
-            final gConsole = _consoleForGame(g);
-            final gAccent = _isAllFilter ? Color(gConsole.accentHex) : accent;
-            final selected = idx == safeGameIdx;
-            final downloaded = _catalog.isDownloaded(g);
-            return InkWell(
-              key: ValueKey('console-game-card-${g.id}'),
-              borderRadius: BorderRadius.circular(11),
-              onTap: () {
-                if (selected) {
-                  _openGame(g);
-                } else {
-                  _selectGameIndex(idx, games, itemExtent: 58);
-                }
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: selected
-                      ? gAccent.withValues(alpha: 0.22)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(
-                    color: selected
-                        ? gAccent.withValues(alpha: 0.72)
-                        : Colors.transparent,
+        foregroundDecoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: ListView.builder(
+            key: ValueKey(
+                'console-games-${_isAllFilter ? 'all' : _selectedConsole.id}'),
+            controller: _gamesScrollCtrl,
+            padding: const EdgeInsets.all(6),
+            itemExtent: _listRowExtent,
+            itemCount: games.length,
+            itemBuilder: (_, idx) {
+              final g = games[idx];
+              final gConsole = _consoleForGame(g);
+              final gAccent = _isAllFilter ? Color(gConsole.accentHex) : accent;
+              final selected = idx == safeGameIdx;
+              final downloaded = _catalog.isDownloaded(g);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: InkWell(
+                  key: ValueKey('console-game-card-${g.id}'),
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () {
+                    if (selected) {
+                      _openGame(g);
+                    } else {
+                      _selectGameIndex(idx, games);
+                    }
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? gAccent.withValues(alpha: 0.20)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: selected
+                            ? gAccent.withValues(alpha: 0.80)
+                            : Colors.transparent,
+                        width: 1.4,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: 4,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? _readableAccent(gAccent)
+                                : Colors.white12,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                g.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color:
+                                      selected ? Colors.white : Colors.white70,
+                                  fontSize: 13,
+                                  fontWeight: selected
+                                      ? FontWeight.w900
+                                      : FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                '${_isAllFilter ? '${gConsole.shortName} · ' : ''}${g.genre}${g.year.isNotEmpty ? ' · ${g.year}' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 10.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (g.isSpanish)
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0x2810B981),
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: const Text(
+                              'ESP',
+                              style: TextStyle(
+                                color: Color(0xFF6EE7B7),
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        if (downloaded)
+                          const Padding(
+                            padding: EdgeInsets.only(right: 4),
+                            child: Icon(
+                              Icons.offline_pin_rounded,
+                              size: 15,
+                              color: Color(0xFF34D399),
+                            ),
+                          ),
+                        if (selected)
+                          Icon(
+                            Icons.play_arrow_rounded,
+                            size: 18,
+                            color: _readableAccent(gAccent),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-                child: Row(
-                  children: [
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      width: 4,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: selected ? gAccent : Colors.white12,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            g.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: selected ? Colors.white : Colors.white70,
-                              fontSize: 13,
-                              fontWeight: selected
-                                  ? FontWeight.w900
-                                  : FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            '${_isAllFilter ? '${gConsole.shortName} · ' : ''}${g.genre}${g.year.isNotEmpty ? ' · ${g.year}' : ''}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white54,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (g.isSpanish)
-                      Container(
-                        margin: const EdgeInsets.only(right: 6),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0x2810B981),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: const Text(
-                          'ESP',
-                          style: TextStyle(
-                            color: Color(0xFF6EE7B7),
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                    if (downloaded)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 4),
-                        child: Icon(
-                          Icons.offline_pin_rounded,
-                          size: 15,
-                          color: Color(0xFF34D399),
-                        ),
-                      ),
-                    if (selected)
-                      Icon(
-                        Icons.play_arrow_rounded,
-                        size: 18,
-                        color: _readableAccent(gAccent),
-                      ),
-                  ],
-                ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       );
     }
@@ -2544,55 +2727,69 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
         final availH = constraints.maxHeight;
         final boxAspect =
             _isAllFilter ? 0.74 : _boxAspectForConsole(_selectedConsole.id);
-        final cardH = (availH - 16).clamp(132.0, 390.0);
+        final cardH = (availH - 20).clamp(128.0, 390.0);
         final titleReserve = cardH >= 190 ? 34.0 : 20.0;
-        final coverH = (cardH * 0.92 - titleReserve).clamp(92.0, 330.0);
+        final coverH = (cardH * 0.90 - titleReserve).clamp(88.0, 326.0);
         final cardW = isPortrait
             ? (coverH * boxAspect)
                 .clamp(116.0, (availW * 0.56).clamp(116.0, 240.0))
             : (coverH * boxAspect)
                 .clamp(112.0, (availW * 0.48).clamp(112.0, 280.0));
+        final gap = isPortrait ? 14.0 : 16.0;
+        _lastGameCardWidth = cardW;
+        _lastGameCardStride = cardW + gap;
 
-        return ListView.separated(
-          key: ValueKey(
-              'console-games-${_isAllFilter ? 'all' : _selectedConsole.id}'),
-          controller: _gamesScrollCtrl,
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-          itemCount: games.length,
-          separatorBuilder: (_, __) => SizedBox(width: isPortrait ? 14 : 16),
-          itemBuilder: (_, idx) {
-            final g = games[idx];
-            final gConsole = _consoleForGame(g);
-            final gAccent = _isAllFilter ? Color(gConsole.accentHex) : accent;
-            final selected = idx == safeGameIdx;
-            return Align(
-              alignment: Alignment.center,
-              child: _CarouselCoverCard(
-                game: g,
-                consoleShort: gConsole.shortName,
-                accent: gAccent,
-                selected: selected,
-                downloaded: _catalog.isDownloaded(g),
-                width: cardW,
-                height: cardH * 0.92,
-                focusedScale: 1.05,
-                unfocusedScale: 0.89,
-                showConsoleBadge: _isAllFilter,
-                onTap: () {
-                  if (selected) {
-                    _openGame(g);
-                  } else {
-                    _selectGameIndex(
-                      idx,
-                      games,
-                      itemExtent: cardW + (isPortrait ? 14 : 16),
-                    );
-                  }
-                },
-              ),
-            );
-          },
+        return ShaderMask(
+          shaderCallback: (bounds) => const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: [
+              Colors.transparent,
+              Colors.white,
+              Colors.white,
+              Colors.transparent,
+            ],
+            stops: [0.0, 0.03, 0.97, 1.0],
+          ).createShader(bounds),
+          blendMode: BlendMode.dstIn,
+          child: ListView.separated(
+            key: ValueKey(
+                'console-games-${_isAllFilter ? 'all' : _selectedConsole.id}'),
+            controller: _gamesScrollCtrl,
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.hardEdge,
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+            itemCount: games.length,
+            separatorBuilder: (_, __) => SizedBox(width: gap),
+            itemBuilder: (_, idx) {
+              final g = games[idx];
+              final gConsole = _consoleForGame(g);
+              final gAccent = _isAllFilter ? Color(gConsole.accentHex) : accent;
+              final selected = idx == safeGameIdx;
+              return Align(
+                alignment: Alignment.center,
+                child: _CarouselCoverCard(
+                  game: g,
+                  consoleShort: gConsole.shortName,
+                  accent: gAccent,
+                  selected: selected,
+                  downloaded: _catalog.isDownloaded(g),
+                  width: cardW,
+                  height: cardH * 0.86,
+                  focusedScale: 1.05,
+                  unfocusedScale: 0.89,
+                  showConsoleBadge: _isAllFilter,
+                  onTap: () {
+                    if (selected) {
+                      _openGame(g);
+                    } else {
+                      _selectGameIndex(idx, games);
+                    }
+                  },
+                ),
+              );
+            },
+          ),
         );
       },
     );
@@ -2605,12 +2802,95 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
     required List<ArcadeConsole> consoles,
     required bool isWide,
     required bool isCompactH,
+    double insetLeft = 0,
+    double insetRight = 0,
+    double insetBottom = 0,
   }) {
     final totalCount = consoles.length + 1;
+    Widget buildFilterChip(int idx) {
+      final isAll = idx == _allFilterIndex;
+      final selected = !_showSystemWheel && idx == _filterIndex ||
+          (_showSystemWheel && !isAll && idx - 1 == _wheelIndex);
+      final label = isAll ? 'Todos' : consoles[idx - 1].shortName;
+      final chipColor = isAll
+          ? const Color(0xFF0094FF)
+          : Color(consoles[idx - 1].accentHex);
+      return KeyedSubtree(
+        key: _keyForFilterChip(idx),
+        child: InkWell(
+          key: ValueKey(
+            isAll
+                ? 'console-filter-all'
+                : 'console-filter-${consoles[idx - 1].id}',
+          ),
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => _selectFilterIndex(idx, closeWheel: true),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            height: isCompactH ? 30 : 34,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: selected
+                  ? chipColor
+                  : Colors.white.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: chipColor.withValues(alpha: 0.38),
+                        blurRadius: 10,
+                      ),
+                    ]
+                  : null,
+            ),
+            foregroundDecoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: selected
+                    ? Colors.white.withValues(alpha: 0.78)
+                    : Colors.white.withValues(alpha: 0.12),
+                width: selected ? 1.4 : 0.9,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!selected) ...[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: chipColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: selected ? _onColor(chipColor) : Colors.white70,
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w900 : FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Container(
       key: const ValueKey('console-mode-bottom-bar'),
-      height: isCompactH ? 46 : 52,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      height: (isCompactH ? 46 : 52) + insetBottom,
+      padding: EdgeInsets.fromLTRB(
+        12 + insetLeft,
+        0,
+        12 + insetRight,
+        insetBottom,
+      ),
       decoration: BoxDecoration(
         color: const Color(0xE005070C),
         border: Border(
@@ -2619,99 +2899,43 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       ),
       child: Row(
         children: [
+          buildFilterChip(_allFilterIndex),
+          Container(
+            width: 1,
+            height: 22,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            color: Colors.white.withValues(alpha: 0.14),
+          ),
           Expanded(
             child: ShaderMask(
               shaderCallback: (bounds) => LinearGradient(
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
-                colors: isWide
-                    ? const [
-                        Colors.white,
-                        Colors.white,
-                        Colors.transparent,
-                      ]
-                    : const [Colors.white, Colors.white, Colors.white],
-                stops: const [0.0, 0.92, 1.0],
+                colors: const [
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
+                ],
+                stops: isWide
+                    ? const [0.0, 0.03, 0.93, 1.0]
+                    : const [0.0, 0.03, 0.97, 1.0],
               ).createShader(bounds),
               blendMode: BlendMode.dstIn,
-              child: ListView.separated(
+              child: SingleChildScrollView(
                 controller: _filterScrollCtrl,
                 scrollDirection: Axis.horizontal,
-                padding: EdgeInsets.fromLTRB(0, 8, isWide ? 18 : 0, 8),
-                itemCount: totalCount,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
-                itemBuilder: (_, idx) {
-                final isAll = idx == _allFilterIndex;
-                final selected =
-                    !_showSystemWheel && idx == _filterIndex ||
-                    (_showSystemWheel && !isAll && idx - 1 == _wheelIndex);
-                final label = isAll ? 'Todos' : consoles[idx - 1].shortName;
-                final chipColor = isAll
-                    ? const Color(0xFF0094FF)
-                    : Color(consoles[idx - 1].accentHex);
-                return InkWell(
-                  key: ValueKey(
-                    isAll
-                        ? 'console-filter-all'
-                        : 'console-filter-${consoles[idx - 1].id}',
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () => _selectFilterIndex(idx, closeWheel: true),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? chipColor
-                          : Colors.white.withValues(alpha: 0.06),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: selected
-                            ? Colors.white.withValues(alpha: 0.72)
-                            : Colors.white.withValues(alpha: 0.11),
-                        width: selected ? 1.2 : 0.8,
-                      ),
-                      boxShadow: selected
-                          ? [
-                              BoxShadow(
-                                color: chipColor.withValues(alpha: 0.42),
-                                blurRadius: 12,
-                              ),
-                            ]
-                          : null,
-                    ),
-                    alignment: Alignment.center,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (!selected) ...[
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              color: chipColor,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                        ],
-                        Text(
-                          label,
-                          style: TextStyle(
-                            color: selected
-                                ? _onColor(chipColor)
-                                : Colors.white70,
-                            fontSize: 11,
-                            fontWeight:
-                                selected ? FontWeight.w900 : FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
+                padding: EdgeInsets.fromLTRB(4, 7, isWide ? 18 : 6, 7),
+                child: Row(
+                  key: _filterRowKey,
+                  children: [
+                    for (var idx = 1; idx < totalCount; idx++) ...[
+                      if (idx > 1) const SizedBox(width: 6),
+                      buildFilterChip(idx),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
           if (isWide) ...[
@@ -2788,79 +3012,84 @@ class _CarouselCoverCard extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: const Color(0xFF0E121A),
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: selected
-                            ? accent
-                            : Colors.white.withValues(alpha: 0.14),
-                        width: selected ? 2.4 : 0.9,
-                      ),
                       boxShadow: selected
                           ? [
                               BoxShadow(
-                                color: accent.withValues(alpha: 0.45),
-                                blurRadius: 24,
-                                offset: const Offset(0, 8),
+                                color: accent.withValues(alpha: 0.40),
+                                blurRadius: 16,
+                                offset: const Offset(0, 5),
                               ),
                             ]
                           : null,
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ArcadeBoxartCanvas(
-                          game: game,
-                          consoleColor: accent,
-                          consoleShort: consoleShort,
-                        ),
-                        if (showConsoleBadge)
-                          Positioned(
-                            top: 6,
-                            left: 6,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.78),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: accent.withValues(alpha: 0.7),
-                                  width: 0.8,
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: selected
+                            ? accent
+                            : Colors.white.withValues(alpha: 0.14),
+                        width: selected ? 2.2 : 1.0,
+                      ),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ArcadeBoxartCanvas(
+                            game: game,
+                            consoleColor: accent,
+                            consoleShort: consoleShort,
+                          ),
+                          if (showConsoleBadge)
+                            Positioned(
+                              top: 6,
+                              left: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
                                 ),
-                              ),
-                              child: Text(
-                                consoleShort,
-                                style: TextStyle(
-                                  color: _ArcadeConsoleModeScreenState
-                                      ._readableAccent(accent),
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.78),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: accent.withValues(alpha: 0.7),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Text(
+                                  consoleShort,
+                                  style: TextStyle(
+                                    color: _ArcadeConsoleModeScreenState
+                                        ._readableAccent(accent),
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w900,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        if (downloaded)
-                          const Positioned(
-                            top: 6,
-                            right: 6,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Color(0xD9052E16),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Padding(
-                                padding: EdgeInsets.all(3),
-                                child: Icon(
-                                  Icons.check_rounded,
-                                  size: 12,
-                                  color: Color(0xFF34D399),
+                          if (downloaded)
+                            const Positioned(
+                              top: 6,
+                              right: 6,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Color(0xD9052E16),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Padding(
+                                  padding: EdgeInsets.all(3),
+                                  child: Icon(
+                                    Icons.check_rounded,
+                                    size: 12,
+                                    color: Color(0xFF34D399),
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -2899,10 +3128,10 @@ class _TopStatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: border),
       ),
       child: Text(

@@ -58,6 +58,7 @@ class MainActivity : FlutterActivity() {
     private var networkChannel: MethodChannel? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var retroPlugin: InutixRetroPlugin? = null
+    private var gameModePlugin: InutixGameModePlugin? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingNetworkDispatch: Runnable? = null
     private var lastEmittedTransport: String = ""
@@ -81,7 +82,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -134,6 +140,12 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             applicationContext,
             flutterEngine.renderer,
+            { this },
+        )
+
+        gameModePlugin = InutixGameModePlugin.register(
+            flutterEngine.dartExecutor.binaryMessenger,
+            applicationContext,
             { this },
         )
 
@@ -324,7 +336,20 @@ class MainActivity : FlutterActivity() {
         deviceChannel?.invokeMethod("onPipChanged", isInPictureInPictureMode)
     }
 
+    override fun onResume() {
+        super.onResume()
+        gameModePlugin?.onActivityResume()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            gameModePlugin?.onActivityResume()
+        }
+    }
+
     override fun onDestroy() {
+        gameModePlugin?.dispose()
         unregisterNetworkTransportMonitor()
         releaseNativeMediaSession()
         super.onDestroy()
@@ -805,6 +830,10 @@ class MainActivity : FlutterActivity() {
             InutixTunnelVpnPlugin.instance?.onConsentResult(resultCode)
         } else if (requestCode == InutixRetroPlugin.REQ_PICK_PS2_BIOS) {
             retroPlugin?.onPs2BiosPicked(resultCode, data)
+        } else if (requestCode == InutixRetroPlugin.REQ_PICK_SWITCH_KEYS) {
+            retroPlugin?.onSwitchKeysPicked(resultCode, data)
+        } else if (requestCode == InutixRetroPlugin.REQ_PICK_SWITCH_FIRMWARE) {
+            retroPlugin?.onSwitchFirmwarePicked(resultCode, data)
         }
         super.onActivityResult(requestCode, resultCode, data)
     }

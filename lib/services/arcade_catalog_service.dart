@@ -822,12 +822,21 @@ class ArcadeCatalogService extends ChangeNotifier {
   static List<ArcadeConsole> get allConsoles => [...consoles, ...heavyConsoles];
 
   /// Consolas visibles según hardware real detectado (`TV` vs `Android teléfono`).
-  /// Cuando [kTvLight] es `true`, filtra además a [ArcadeDeviceKind.tvLightConsoleIds].
-  static List<ArcadeConsole> consolesForDevice(ArcadeDeviceKind kind) =>
+  /// En TV oculta automáticamente las consolas 3D/pesadas dejando las 7 2D;
+  /// en teléfono filtra por ABI si [abiSupportedConsoleIds] se provee.
+  static List<ArcadeConsole> consolesForDevice(
+    ArcadeDeviceKind kind, {
+    Set<String>? installedConsoleIds,
+    bool tvLightMode = kTvLight,
+    Set<String>? abiSupportedConsoleIds,
+  }) =>
       allConsoles
-          .where((c) =>
-              kind.isConsoleVisible(c.id) &&
-              (!kTvLight || ArcadeDeviceKind.tvLightConsoleIds.contains(c.id)))
+          .where((c) => kind.isConsoleVisible(
+                c.id,
+                installedConsoleIds: installedConsoleIds,
+                tvLightMode: tvLightMode,
+                abiSupportedConsoleIds: abiSupportedConsoleIds,
+              ))
           .toList();
 
   static ArcadeConsole consoleById(String id) {
@@ -925,15 +934,24 @@ class ArcadeCatalogService extends ChangeNotifier {
   static final List<ArcadeGame> heavyClassics = _buildHeavyClassics();
 
   /// Clásicos visibles según hardware real (`TV` vs `Android teléfono`).
-  /// Cuando [kTvLight] es `true`, filtra además a [ArcadeDeviceKind.tvLightConsoleIds].
-  static List<ArcadeGame> catalogClassicsForDevice(ArcadeDeviceKind kind) => [
+  /// Cuando [installedConsoleIds] no es nulo, solo incluye juegos de consolas
+  /// cuyo core esté instalado (base incluida o descargado).
+  static List<ArcadeGame> catalogClassicsForDevice(
+    ArcadeDeviceKind kind, {
+    Set<String>? installedConsoleIds,
+    bool tvLightMode = kTvLight,
+    Set<String>? abiSupportedConsoleIds,
+  }) =>
+      [
         ...featuredClassics,
         ...heavyClassics,
       ]
-          .where((g) =>
-              kind.isConsoleVisible(g.consoleId) &&
-              (!kTvLight ||
-                  ArcadeDeviceKind.tvLightConsoleIds.contains(g.consoleId)))
+          .where((g) => kind.isConsoleVisible(
+                g.consoleId,
+                installedConsoleIds: installedConsoleIds,
+                tvLightMode: tvLightMode,
+                abiSupportedConsoleIds: abiSupportedConsoleIds,
+              ))
           .toList();
 
   static List<ArcadeGame> _buildHeavyClassics() => const [

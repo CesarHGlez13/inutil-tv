@@ -16,6 +16,7 @@ android {
 
     buildFeatures {
         prefab = true
+        buildConfig = true
     }
 
     externalNativeBuild {
@@ -43,11 +44,23 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("boolean", "TV_LIGHT", "false")
 
         externalNativeBuild {
             cmake {
                 arguments("-DANDROID_STL=c++_shared")
             }
+        }
+    }
+
+    // APK unificado liviano (~25 MB): ningún emulador va embebido en el APK.
+    // `src/main/jniLibs` permanece intacto en disco para empaquetado de servidor
+    // y pruebas; `src/main/jniLibs-minimal` solo enlaza los 8 hooks ligeros (<500 KB)
+    // de Vulkan/Adreno en arm64-v8a. Todos los emuladores (18 Libretro + Xbox/X360/Switch),
+    // BIOS y drivers Turnip se descargan bajo demanda a `filesDir/inutix_cores/`.
+    sourceSets {
+        getByName("main") {
+            jniLibs.setSrcDirs(listOf("src/main/jniLibs-minimal"))
         }
     }
 

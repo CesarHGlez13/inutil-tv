@@ -375,6 +375,18 @@ class FirebaseConfig {
       ? 'http://$emulatorHost:$emulatorFirestorePort/v1/projects/$projectId/databases/(default)/documents'
       : 'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents';
 
+  /// Endpoint REST del relay autoritativo `api.inutix.com` (o
+  /// `FB_CLOUD_RELAY_HOST` si se configuró explícitamente). Usado como canal
+  /// primario de `tv_pairing/*` para evitar split-brain entre la TV sin sesión
+  /// y el celular con sesión `inutix_*` en builds compilados sin
+  /// `--dart-define=FB_CLOUD_RELAY_HOST` (p. ej. `tool/build_tv_light.sh`).
+  static String get inutixRelayFirestoreBaseUrl {
+    if (useEmulator) return directFirestoreBaseUrl;
+    final configured = (cloudRelayHostOverrideForTest ?? cloudRelayHost).trim();
+    final host = configured.isNotEmpty ? configured : 'api.inutix.com';
+    return 'https://$host/v1/projects/$projectId/databases/(default)/documents';
+  }
+
   /// El emulador de Auth ignora la clave, pero el endpoint exige el parámetro.
   static String get keyParam => useEmulator ? 'key=emulator' : 'key=$apiKey';
 

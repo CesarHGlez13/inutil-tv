@@ -19,11 +19,19 @@ NativeAudioPlayer::~NativeAudioPlayer() {
 bool NativeAudioPlayer::start(int sampleRateHz) {
     stop();
     if (sampleRateHz < 8000 || sampleRateHz > 96000) {
+        sampleRateHz = 48000;
+    }
+    // Alinear tasas casi-nativas (ej. Neo Geo 47995 Hz / CPS 47994 Hz) exactamente a 48000 Hz
+    // o 44100 Hz para mantener AAudio en FastPath/MMAP sin remuestreo software costoso.
+    if (sampleRateHz >= 47200 && sampleRateHz <= 48800) {
+        sampleRateHz = 48000;
+    } else if (sampleRateHz >= 43700 && sampleRateHz <= 44500) {
         sampleRateHz = 44100;
     }
     sampleRateHz_ = sampleRateHz;
     readPos_.store(0, std::memory_order_relaxed);
     writePos_.store(0, std::memory_order_relaxed);
+    underrunFlag_.store(false, std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lk(streamMu_);
     running_.store(true, std::memory_order_release);
@@ -125,6 +133,24 @@ void NativeAudioPlayer::ensureRunning() {
     openStreamLocked(sampleRateHz_);
 }
 
+void NativeAudioPlayer::setMaxQueuedSamples(size_t maxSamples) {
+    const size_t clamped = std::clamp<size_t>(maxSamples, 2048u, 32768u) & ~size_t(1);
+    maxQueuedSamples_.store(clamped, std::memory_order_relaxed);
+}
+
+unsigned NativeAudioPlayer::fillPercent() const {
+    const size_t w = writePos_.load(std::memory_order_acquire);
+    const size_t r = readPos_.load(std::memory_order_acquire);
+    const size_t used = w - r;
+    const size_t cap = std::max<size_t>(maxQueuedSamples_.load(std::memory_order_relaxed), 2048u);
+    const size_t pct = (used * 100u) / cap;
+    return static_cast<unsigned>(std::min<size_t>(pct, 100u));
+}
+
+bool NativeAudioPlayer::consumeUnderrunFlag() {
+    return underrunFlag_.exchange(false, std::memory_order_acq_rel);
+}
+
 void NativeAudioPlayer::writeFrames(const int16_t* stereoData, size_t frames) {
     if (!running_.load(std::memory_order_acquire) || !stereoData || frames == 0) return;
     const size_t samples = frames * 2;
@@ -132,14 +158,17 @@ void NativeAudioPlayer::writeFrames(const int16_t* stereoData, size_t frames) {
     size_t w = writePos_.load(std::memory_order_relaxed);
     size_t r = readPos_.load(std::memory_order_acquire);
     size_t used = w - r;
-    // Evita acumular latencia de audio (>140 ms): recorta suavemente al punto medio
-    constexpr size_t maxQueuedSamples = 16384;
+    // Evita acumular latencia de audio: recorta al punto medio (~32 ms arcade / ~42 ms 3D)
+    const size_t maxQueuedSamples = maxQueuedSamples_.load(std::memory_order_relaxed);
     if (used + samples >= maxQueuedSamples) {
         size_t drop = (used + samples) - (maxQueuedSamples / 2);
         readPos_.store(r + (drop & ~size_t(1)), std::memory_order_release);
     }
-    for (size_t i = 0; i < samples; ++i) {
-        ring_[(w + i) & mask] = stereoData[i];
+    const size_t startIdx = w & mask;
+    const size_t firstPart = std::min(samples, kRingCapacitySamples - startIdx);
+    std::memcpy(ring_.data() + startIdx, stereoData, firstPart * sizeof(int16_t));
+    if (samples > firstPart) {
+        std::memcpy(ring_.data(), stereoData + firstPart, (samples - firstPart) * sizeof(int16_t));
     }
     writePos_.store(w + samples, std::memory_order_release);
 }
@@ -163,11 +192,17 @@ oboe::DataCallbackResult NativeAudioPlayer::onAudioReady(oboe::AudioStream*,
     size_t avail = w - r;
     size_t toCopy = std::min(avail, needed);
     const size_t mask = kRingCapacitySamples - 1;
-    for (size_t i = 0; i < toCopy; ++i) {
-        dst[i] = ring_[(r + i) & mask];
+    if (toCopy > 0) {
+        const size_t startIdx = r & mask;
+        const size_t firstPart = std::min(toCopy, kRingCapacitySamples - startIdx);
+        std::memcpy(dst, ring_.data() + startIdx, firstPart * sizeof(int16_t));
+        if (toCopy > firstPart) {
+            std::memcpy(dst + firstPart, ring_.data(), (toCopy - firstPart) * sizeof(int16_t));
+        }
     }
     if (toCopy < needed) {
         std::memset(dst + toCopy, 0, (needed - toCopy) * sizeof(int16_t));
+        underrunFlag_.store(true, std::memory_order_relaxed);
     }
     readPos_.store(r + toCopy, std::memory_order_release);
     return oboe::DataCallbackResult::Continue;

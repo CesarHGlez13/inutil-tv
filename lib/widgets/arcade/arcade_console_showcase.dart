@@ -67,11 +67,11 @@ class ArcadeConsoleShowcase extends StatelessWidget {
       case 'xbox':
         return 'xemu VK';
       case 'xbox360':
-        return 'Xenia VK';
+        return 'Xendroid+';
       case 'wiiu':
         return 'Cemu VK';
       case 'switch':
-        return 'Externo';
+        return 'Switch VK';
       case 'wii':
         return 'Dolphin';
       case 'gc':
@@ -131,6 +131,9 @@ class ArcadeConsoleShowcase extends StatelessWidget {
     if (curated != null) {
       return 'https://raw.githubusercontent.com/libretro-thumbnails/'
           '${curated.$1}/master/Named_Boxarts/${Uri.encodeComponent(curated.$2)}.png';
+    }
+    if (consoleId == 'switch') {
+      return 'https://art.gametdb.com/switch/coverHQ/US/AABPA.jpg';
     }
     for (final g in ArcadeCatalogService.featuredClassics) {
       if (g.consoleId == consoleId && g.boxartUrl.isNotEmpty) {

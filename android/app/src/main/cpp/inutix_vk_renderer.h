@@ -181,10 +181,12 @@ private:
     PFN_vkCreateInstance pfnCreateInstance_ = nullptr;
     PFN_vkDestroyInstance pfnDestroyInstance_ = nullptr;
     PFN_vkEnumeratePhysicalDevices pfnEnumeratePhysicalDevices_ = nullptr;
+    PFN_vkGetPhysicalDeviceProperties pfnGetPhysicalDeviceProps_ = nullptr;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties pfnGetQueueFamilyProps_ = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR pfnGetSurfaceSupport_ = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR pfnGetSurfaceCaps_ = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR pfnGetSurfaceFormats_ = nullptr;
+    PFN_vkGetPhysicalDeviceSurfacePresentModesKHR pfnGetSurfacePresentModes_ = nullptr;
     PFN_vkCreateAndroidSurfaceKHR pfnCreateAndroidSurface_ = nullptr;
     PFN_vkDestroySurfaceKHR pfnDestroySurface_ = nullptr;
     PFN_vkCreateDevice pfnCreateDevice_ = nullptr;
@@ -198,6 +200,7 @@ private:
     PFN_vkQueuePresentKHR pfnQueuePresent_ = nullptr;
     PFN_vkCreateCommandPool pfnCreateCommandPool_ = nullptr;
     PFN_vkDestroyCommandPool pfnDestroyCommandPool_ = nullptr;
+    PFN_vkTrimCommandPool pfnTrimCommandPool_ = nullptr;
     PFN_vkAllocateCommandBuffers pfnAllocateCommandBuffers_ = nullptr;
     PFN_vkResetCommandBuffer pfnResetCommandBuffer_ = nullptr;
     PFN_vkBeginCommandBuffer pfnBeginCommandBuffer_ = nullptr;
@@ -232,6 +235,8 @@ private:
     VkSemaphore presentSems_[kMaxFramesInFlight]{VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkFence fences_[kMaxFramesInFlight]{VK_NULL_HANDLE, VK_NULL_HANDLE};
     uint32_t currentSyncIndex_ = 0;
+    uint32_t presentedFrames_ = 0;
+    bool isQualcommGpu_ = false;
 
     // Frame state passed by the core before retroVideoRefreshCb
     bool hasCoreImage_ = false;

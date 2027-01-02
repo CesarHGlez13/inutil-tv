@@ -35,35 +35,35 @@ void main() {
     ];
     const highRam3dIds = ['wii', 'gc', 'dc', '3ds'];
 
-    test('TV con <4 GB RAM muestra solo las 13 retro ligeras (1–2 GB) y oculta 3D pesadas', () {
+    test('TV con <4 GB RAM muestra solo las 7 consolas 2D ligeras y oculta 3D/pesadas', () {
       const lowTv = ArcadeDeviceKind(isTv: true, totalRamGb: 2.0);
       final visible =
           ArcadeCatalogService.consolesForDevice(lowTv).map((c) => c.id).toSet();
 
-      expect(visible, equals(retro1to2GbIds.toSet()));
-      for (final id in [...highRam3dIds, ...unsupportedIds]) {
-        expect(visible, isNot(contains(id)), reason: '$id debe ocultarse en TV 2 GB');
+      expect(visible, equals(ArcadeDeviceKind.tvLightConsoleIds));
+      for (final id in [...highRam3dIds, ...unsupportedIds, 'ps1', 'ps2', 'psp', 'n64', 'nds', 'saturn']) {
+        expect(visible, isNot(contains(id)), reason: '$id debe ocultarse en TV');
         expect(lowTv.isConsoleVisible(id), isFalse);
       }
       final games = ArcadeCatalogService.catalogClassicsForDevice(lowTv);
-      for (final id in [...highRam3dIds, ...unsupportedIds]) {
+      for (final id in [...highRam3dIds, ...unsupportedIds, 'ps2', 'psp']) {
         expect(games.any((g) => g.consoleId == id), isFalse);
       }
     });
 
-    test('TV con >=4 GB RAM añade Wii/GC/DC/3DS (17 reales) y nunca expone consolas sin core', () {
+    test('TV con >=4 GB RAM también mantiene vista TV ligera (7 2D) y nunca expone pesadas', () {
       const tv4Gb = ArcadeDeviceKind(isTv: true, totalRamGb: 4.0);
       final visible =
           ArcadeCatalogService.consolesForDevice(tv4Gb).map((c) => c.id).toSet();
 
-      expect(visible, equals({...retro1to2GbIds, ...highRam3dIds}));
-      expect(visible.length, equals(17));
+      expect(visible, equals(ArcadeDeviceKind.tvLightConsoleIds));
+      expect(visible.length, equals(7));
       for (final id in unsupportedIds) {
         expect(visible, isNot(contains(id)));
       }
     });
 
-    test('Teléfono Android muestra 20 consolas nativas (17 GLES + Xbox/360/Wii U Vulkan) + Switch puente externo (oculta Xbox One)', () {
+    test('Teléfono Android muestra 21 consolas nativas integradas (17 GLES + Xbox/360/Wii U/Switch Vulkan; oculta Xbox One)', () {
       const phone = ArcadeDeviceKind(
         isTv: false,
         totalRamGb: 8.0,
@@ -82,8 +82,8 @@ void main() {
 
       for (final c in visible) {
         if (c.id == 'switch') {
-          expect(c.statusBadge, equals('Emulador externo'));
-          continue;
+          expect(c.statusBadge, equals('Vulkan · 8 GB'));
+          expect(c.coreFile, equals('libyuzu-android.so'));
         }
         final profile = ArcadeConsoleProfiles.byId(c.id);
         expect(profile.supported, isTrue, reason: '${c.id} debe estar 100% soportada');
@@ -151,7 +151,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('13 sistemas'), findsOneWidget);
+      expect(find.text('7 sistemas'), findsOneWidget);
 
       await tester.pumpWidget(
         MaterialApp(

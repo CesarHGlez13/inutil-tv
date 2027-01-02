@@ -287,9 +287,15 @@ class InutilFirestoreService {
   /// Construye la URI de PATCH con `updateMask.fieldPaths` para actualizaciones
   /// parciales seguras (sin borrar campos existentes como `email`, `role`, etc.).
   @visibleForTesting
-  static Uri buildPatchUri(String path, Iterable<String> fieldPaths,
-      {bool merge = true}) {
-    final base = Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path');
+  static Uri buildPatchUri(
+    String path,
+    Iterable<String> fieldPaths, {
+    bool merge = true,
+    String? baseUrlOverride,
+  }) {
+    final base = Uri.parse(
+      '${baseUrlOverride ?? FirebaseConfig.firestoreBaseUrl}/$path',
+    );
     if (!merge || fieldPaths.isEmpty) return base;
     return base.replace(
       queryParameters: {
@@ -304,32 +310,49 @@ class InutilFirestoreService {
   Future<Map<String, dynamic>?> getDocument(
     String path, {
     String? overrideToken,
+    String? baseUrlOverride,
   }) async {
-    var response = await _sendWithRelayFallback(
-      label: 'GET $path',
-      urlBuilder: () => Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
-      send: (url) => _client
-          .get(
-            url,
-            headers: _headers(overrideToken: overrideToken),
-          )
-          .timeout(const Duration(seconds: 8)),
-    );
+    Future<http.Response> sendGet() => baseUrlOverride != null
+        ? _client
+            .get(
+              Uri.parse('$baseUrlOverride/$path'),
+              headers: _headers(overrideToken: overrideToken),
+            )
+            .timeout(const Duration(seconds: 8))
+        : _sendWithRelayFallback(
+            label: 'GET $path',
+            urlBuilder: () =>
+                Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
+            send: (url) => _client
+                .get(
+                  url,
+                  headers: _headers(overrideToken: overrideToken),
+                )
+                .timeout(const Duration(seconds: 8)),
+          );
+    var response = await sendGet();
     if (response.statusCode == 401 && overrideToken == null) {
       final refreshed =
           await InutilAuthService.instance.ensureFreshIdToken(force: true);
       if (refreshed) {
-        response = await _sendWithRelayFallback(
-          label: 'GET $path (reauth)',
-          urlBuilder: () =>
-              Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
-          send: (url) => _client
-              .get(
-                url,
-                headers: _headers(overrideToken: overrideToken),
-              )
-              .timeout(const Duration(seconds: 8)),
-        );
+        response = baseUrlOverride != null
+            ? await _client
+                .get(
+                  Uri.parse('$baseUrlOverride/$path'),
+                  headers: _headers(overrideToken: overrideToken),
+                )
+                .timeout(const Duration(seconds: 8))
+            : await _sendWithRelayFallback(
+                label: 'GET $path (reauth)',
+                urlBuilder: () =>
+                    Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
+                send: (url) => _client
+                    .get(
+                      url,
+                      headers: _headers(overrideToken: overrideToken),
+                    )
+                    .timeout(const Duration(seconds: 8)),
+              );
       }
     }
     if (response.statusCode == 404) return null;
@@ -387,34 +410,62 @@ class InutilFirestoreService {
     Map<String, dynamic> data, {
     bool merge = true,
     String? overrideToken,
+    String? baseUrlOverride,
   }) async {
     final body = jsonEncode(_encodeFields(data));
-    var response = await _sendWithRelayFallback(
-      label: 'PATCH $path',
-      urlBuilder: () => buildPatchUri(path, data.keys, merge: merge),
-      send: (url) => _client
-          .patch(
-            url,
-            headers: _headers(overrideToken: overrideToken),
-            body: body,
-          )
-          .timeout(const Duration(seconds: 8)),
-    );
+    Future<http.Response> sendPatch() => baseUrlOverride != null
+        ? _client
+            .patch(
+              buildPatchUri(
+                path,
+                data.keys,
+                merge: merge,
+                baseUrlOverride: baseUrlOverride,
+              ),
+              headers: _headers(overrideToken: overrideToken),
+              body: body,
+            )
+            .timeout(const Duration(seconds: 8))
+        : _sendWithRelayFallback(
+            label: 'PATCH $path',
+            urlBuilder: () => buildPatchUri(path, data.keys, merge: merge),
+            send: (url) => _client
+                .patch(
+                  url,
+                  headers: _headers(overrideToken: overrideToken),
+                  body: body,
+                )
+                .timeout(const Duration(seconds: 8)),
+          );
+    var response = await sendPatch();
     if (response.statusCode == 401 && overrideToken == null) {
       final refreshed =
           await InutilAuthService.instance.ensureFreshIdToken(force: true);
       if (refreshed) {
-        response = await _sendWithRelayFallback(
-          label: 'PATCH $path (reauth)',
-          urlBuilder: () => buildPatchUri(path, data.keys, merge: merge),
-          send: (url) => _client
-              .patch(
-                url,
-                headers: _headers(overrideToken: overrideToken),
-                body: body,
-              )
-              .timeout(const Duration(seconds: 8)),
-        );
+        response = baseUrlOverride != null
+            ? await _client
+                .patch(
+                  buildPatchUri(
+                    path,
+                    data.keys,
+                    merge: merge,
+                    baseUrlOverride: baseUrlOverride,
+                  ),
+                  headers: _headers(overrideToken: overrideToken),
+                  body: body,
+                )
+                .timeout(const Duration(seconds: 8))
+            : await _sendWithRelayFallback(
+                label: 'PATCH $path (reauth)',
+                urlBuilder: () => buildPatchUri(path, data.keys, merge: merge),
+                send: (url) => _client
+                    .patch(
+                      url,
+                      headers: _headers(overrideToken: overrideToken),
+                      body: body,
+                    )
+                    .timeout(const Duration(seconds: 8)),
+              );
       }
     }
     if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -428,14 +479,26 @@ class InutilFirestoreService {
     return false;
   }
 
-  Future<bool> deleteDocument(String path, {String? overrideToken}) async {
-    final response = await _sendWithRelayFallback(
-      label: 'DELETE $path',
-      urlBuilder: () => Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
-      send: (url) => _client
-          .delete(url, headers: _headers(overrideToken: overrideToken))
-          .timeout(const Duration(seconds: 8)),
-    );
+  Future<bool> deleteDocument(
+    String path, {
+    String? overrideToken,
+    String? baseUrlOverride,
+  }) async {
+    final response = baseUrlOverride != null
+        ? await _client
+            .delete(
+              Uri.parse('$baseUrlOverride/$path'),
+              headers: _headers(overrideToken: overrideToken),
+            )
+            .timeout(const Duration(seconds: 8))
+        : await _sendWithRelayFallback(
+            label: 'DELETE $path',
+            urlBuilder: () =>
+                Uri.parse('${FirebaseConfig.firestoreBaseUrl}/$path'),
+            send: (url) => _client
+                .delete(url, headers: _headers(overrideToken: overrideToken))
+                .timeout(const Duration(seconds: 8)),
+          );
     return response.statusCode >= 200 && response.statusCode < 300;
   }
 

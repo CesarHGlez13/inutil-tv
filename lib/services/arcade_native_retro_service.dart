@@ -255,9 +255,8 @@ class ArcadeNativeRetroService {
         .cast<Uint8List>();
   }
 
-  /// Las 20 consolas soportadas de forma 100% nativa en C++ (OpenGL ES 3.0 +
-  /// Vulkan HW Render + Google Oboe + Rollback): retro 2D/3D + GC/3DS/DC/Saturn +
-  /// Xbox Clásico / Xbox 360 / Wii U (Vulkan).
+  /// Las 21 consolas soportadas de forma 100% nativa en Android arm64-v8a
+  /// (OpenGL ES 3.0 + Vulkan HW Render + Motor Switch Vulkan + Google Oboe + Rollback).
   static const Set<String> nativeConsoleIds = {
     'wii',
     'gc',
@@ -267,6 +266,7 @@ class ArcadeNativeRetroService {
     'xbox',
     'xbox360',
     'wiiu',
+    'switch',
     'psp',
     'ps2',
     'arcade',
@@ -281,16 +281,17 @@ class ArcadeNativeRetroService {
     'gb',
   };
 
-  /// Mapa único consola -> biblioteca compartida Libretro esperada en `jniLibs`.
+  /// Mapa único consola -> biblioteca compartida nativa esperada en `jniLibs`.
   static const Map<String, String> consoleCoreFiles = {
     'wii': 'libretro_dolphin.so',
     'gc': 'libretro_dolphin.so',
     '3ds': 'libretro_citra.so',
     'dc': 'libretro_flycast.so',
     'saturn': 'libretro_yabasanshiro.so',
-    'xbox': 'libretro_xemu.so',
-    'xbox360': 'libretro_xenia_edge.so',
+    'xbox': 'libhakuxcore.so',
+    'xbox360': 'libe.so',
     'wiiu': 'libretro_cemu.so',
+    'switch': 'libyuzu-android.so',
     'snes': 'libretro_snes9x.so',
     'nes': 'libretro_fceumm.so',
     'md': 'libretro_genesis_plus_gx.so',
@@ -461,6 +462,9 @@ class ArcadeNativeRetroService {
     }
   }
 
+  String? lastStartErrorCode;
+  String? lastStartErrorMessage;
+
   Future<ArcadeNativeSessionInfo?> startSession({
     required String consoleId,
     required String romPath,
@@ -472,6 +476,8 @@ class ArcadeNativeRetroService {
       _slotMasks[i] = 0;
     }
     _rollbackActive = false;
+    lastStartErrorCode = null;
+    lastStartErrorMessage = null;
     try {
       _activeConsoleId = consoleId.toLowerCase();
       final res = await _ch.invokeMethod<Map<Object?, Object?>>('startSession', {
@@ -490,7 +496,14 @@ class ArcadeNativeRetroService {
         coreFile: (res['coreFile'] ?? '').toString(),
         rollbackReady: res['rollbackReady'] == true,
       );
+    } on PlatformException catch (e) {
+      lastStartErrorCode = e.code;
+      lastStartErrorMessage = e.message;
+      debugPrint('[NativeRetro] startSession error (${e.code}): ${e.message}');
+      return null;
     } catch (e) {
+      lastStartErrorCode = 'start_failed';
+      lastStartErrorMessage = '$e';
       debugPrint('[NativeRetro] startSession fallback: $e');
       return null;
     }
@@ -532,7 +545,8 @@ class ArcadeNativeRetroService {
             _activeConsoleId == '3ds' ||
             _activeConsoleId == 'xbox' ||
             _activeConsoleId == 'xbox360' ||
-            _activeConsoleId == 'wiiu';
+            _activeConsoleId == 'wiiu' ||
+            _activeConsoleId == 'switch';
         if (!is3dAnalogConsole || _rollbackActive) {
           if (idx == 16) {
             mask = val >= 10000 ? (mask | (1 << 7)) : (mask & ~(1 << 7));
@@ -1084,6 +1098,71 @@ class ArcadeNativeRetroService {
     } catch (_) {
       return const ArcadeNativeMetrics();
     }
+  }
+
+  /// Consulta el estado del motor nativo Switch embebido (`corePresent`, `keysPresent`, `firmwareVersion`, etc.).
+  static Future<Map<String, dynamic>> getSwitchRuntimeStatus() async {
+    if (!_isAndroid) {
+      return const {
+        'corePresent': false,
+        'keysPresent': false,
+        'firmwareVersion': '',
+      };
+    }
+    try {
+      final res = await _ch
+          .invokeMethod<Map<Object?, Object?>>('getSwitchRuntimeStatus');
+      if (res == null) {
+        return const {
+          'corePresent': false,
+          'keysPresent': false,
+          'firmwareVersion': '',
+        };
+      }
+      return {
+        'corePresent': res['coreReady'] == true || res['corePresent'] == true,
+        'keysPresent': res['keysPresent'] == true,
+        'firmwareVersion': (res['firmwareVersion'] ?? '').toString(),
+        'gpuName': (res['gpuModel'] ?? res['gpuName'] ?? '').toString(),
+      };
+    } catch (_) {
+      return const {
+        'corePresent': false,
+        'keysPresent': false,
+        'firmwareVersion': '',
+      };
+    }
+  }
+
+  /// Abre el selector nativo de Android para importar `prod.keys` / `title.keys`
+  /// dentro del motor Switch integrado.
+  static Future<Map<String, dynamic>> pickSwitchKeys() async {
+    if (!_isAndroid) return const {'ok': false, 'cancelled': true};
+    final res = await _ch.invokeMethod<Map<Object?, Object?>>('pickSwitchKeys');
+    if (res == null) return const {'ok': false, 'cancelled': true};
+    return {
+      'ok': res['ok'] == true,
+      'cancelled': res['cancelled'] == true,
+      'keysPresent': res['keysPresent'] == true,
+      'fileName': (res['fileName'] ?? '').toString(),
+    };
+  }
+
+  /// Abre el selector nativo de Android para importar un ZIP de firmware de Switch.
+  static Future<Map<String, dynamic>> pickSwitchFirmware() async {
+    if (!_isAndroid) return const {'ok': false, 'cancelled': true};
+    final res =
+        await _ch.invokeMethod<Map<Object?, Object?>>('pickSwitchFirmware');
+    if (res == null) return const {'ok': false, 'cancelled': true};
+    return {
+      'ok': res['ok'] == true,
+      'cancelled': res['cancelled'] == true,
+      'installedFiles':
+          ((res['ncaCount'] ?? res['installedFiles']) as num?)?.toInt() ?? 0,
+      'firmwareVersion':
+          (res['version'] ?? res['firmwareVersion'] ?? '').toString(),
+      'error': (res['error'] ?? '').toString(),
+    };
   }
 
   static Future<String?> getInstalledExternalEmulator(String consoleId) async {

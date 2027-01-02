@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #define VKLOGI(...) __android_log_print(ANDROID_LOG_INFO, "InutixVk", __VA_ARGS__)
@@ -13,6 +14,92 @@
 namespace inutix {
 
 namespace {
+
+// Guardia lock-free para drivers móviles Vulkan (especialmente Qualcomm Adreno 7xx/8xx):
+// vkResetCommandPool(dev, pool, 0) en vulkan.adreno.so retiene bloques KGSL internos
+// de alto consumo hasta causar OOM/SIGKILL por lmkd. Cada 16 resets agregamos
+// VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT + vkTrimCommandPool() para devolver
+// memoria KGSL al kernel sin costo notable por frame.
+struct VkPoolTrimGuard {
+    PFN_vkGetInstanceProcAddr realGipa = nullptr;
+    PFN_vkGetDeviceProcAddr realGdpa = nullptr;
+    PFN_vkResetCommandPool realResetCp = nullptr;
+    PFN_vkTrimCommandPool realTrimCp = nullptr;
+
+    std::atomic<uint64_t> resetCount{0};
+    std::atomic<uint64_t> trimCount{0};
+    std::atomic<bool> active{false};
+
+    void reset() {
+        realResetCp = nullptr;
+        realTrimCp = nullptr;
+        resetCount = 0;
+        trimCount = 0;
+        active.store(true, std::memory_order_relaxed);
+    }
+};
+
+static VkPoolTrimGuard gVkPoolGuard;
+
+static VKAPI_ATTR VkResult VKAPI_CALL hookResetCommandPool(
+    VkDevice dev, VkCommandPool pool, VkCommandPoolResetFlags flags) {
+    if (!gVkPoolGuard.realResetCp) return VK_ERROR_INITIALIZATION_FAILED;
+    const uint64_t n = gVkPoolGuard.resetCount.fetch_add(1, std::memory_order_relaxed) + 1u;
+    const bool shouldTrim = gVkPoolGuard.active.load(std::memory_order_relaxed) && ((n & 15u) == 0u);
+    VkCommandPoolResetFlags effFlags = shouldTrim
+        ? (flags | VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT)
+        : flags;
+    VkResult r = gVkPoolGuard.realResetCp(dev, pool, effFlags);
+    if (shouldTrim && r == VK_SUCCESS && gVkPoolGuard.realTrimCp) {
+        gVkPoolGuard.realTrimCp(dev, pool, 0);
+        gVkPoolGuard.trimCount.fetch_add(1, std::memory_order_relaxed);
+    }
+    return r;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hookedGetDeviceProcAddr(VkDevice dev, const char* name) {
+    if (!gVkPoolGuard.realGdpa || !name) return nullptr;
+    PFN_vkVoidFunction fn = gVkPoolGuard.realGdpa(dev, name);
+    if (!fn) return nullptr;
+    if (std::strcmp(name, "vkResetCommandPool") == 0) {
+        gVkPoolGuard.realResetCp = reinterpret_cast<PFN_vkResetCommandPool>(fn);
+        if (!gVkPoolGuard.realTrimCp && dev != VK_NULL_HANDLE) {
+            auto trim = reinterpret_cast<PFN_vkTrimCommandPool>(
+                gVkPoolGuard.realGdpa(dev, "vkTrimCommandPool"));
+            if (!trim) {
+                trim = reinterpret_cast<PFN_vkTrimCommandPool>(
+                    gVkPoolGuard.realGdpa(dev, "vkTrimCommandPoolKHR"));
+            }
+            gVkPoolGuard.realTrimCp = trim;
+        }
+        return reinterpret_cast<PFN_vkVoidFunction>(hookResetCommandPool);
+    }
+    return fn;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hookedGetInstanceProcAddr(VkInstance inst, const char* name) {
+    if (!gVkPoolGuard.realGipa || !name) return nullptr;
+    PFN_vkVoidFunction fn = gVkPoolGuard.realGipa(inst, name);
+    if (!fn) return nullptr;
+    if (std::strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        gVkPoolGuard.realGdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(hookedGetDeviceProcAddr);
+    }
+    if (std::strcmp(name, "vkResetCommandPool") == 0) {
+        gVkPoolGuard.realResetCp = reinterpret_cast<PFN_vkResetCommandPool>(fn);
+        if (!gVkPoolGuard.realTrimCp && inst != VK_NULL_HANDLE) {
+            auto trim = reinterpret_cast<PFN_vkTrimCommandPool>(
+                gVkPoolGuard.realGipa(inst, "vkTrimCommandPool"));
+            if (!trim) {
+                trim = reinterpret_cast<PFN_vkTrimCommandPool>(
+                    gVkPoolGuard.realGipa(inst, "vkTrimCommandPoolKHR"));
+            }
+            gVkPoolGuard.realTrimCp = trim;
+        }
+        return reinterpret_cast<PFN_vkVoidFunction>(hookResetCommandPool);
+    }
+    return fn;
+}
 
 static void cbSetImage(
     void* handle,
@@ -173,6 +260,10 @@ bool VkRenderer::init(
 
     negotiation_ = negotiation;
     lastWindow_ = window;
+    presentedFrames_ = 0;
+    isQualcommGpu_ = false;
+    gVkPoolGuard.reset();
+    gVkPoolGuard.realGipa = pfnGetInstanceProcAddr_;
 
     VkApplicationInfo defaultApp{};
     defaultApp.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -222,10 +313,12 @@ bool VkRenderer::init(
     LOAD_INST(pfnDestroyInstance_, "vkDestroyInstance");
     LOAD_INST(pfnGetDeviceProcAddr_, "vkGetDeviceProcAddr");
     LOAD_INST(pfnEnumeratePhysicalDevices_, "vkEnumeratePhysicalDevices");
+    LOAD_INST(pfnGetPhysicalDeviceProps_, "vkGetPhysicalDeviceProperties");
     LOAD_INST(pfnGetQueueFamilyProps_, "vkGetPhysicalDeviceQueueFamilyProperties");
     LOAD_INST(pfnGetSurfaceSupport_, "vkGetPhysicalDeviceSurfaceSupportKHR");
     LOAD_INST(pfnGetSurfaceCaps_, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     LOAD_INST(pfnGetSurfaceFormats_, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+    LOAD_INST(pfnGetSurfacePresentModes_, "vkGetPhysicalDeviceSurfacePresentModesKHR");
     LOAD_INST(pfnCreateAndroidSurface_, "vkCreateAndroidSurfaceKHR");
     LOAD_INST(pfnDestroySurface_, "vkDestroySurfaceKHR");
     LOAD_INST(pfnCreateDevice_, "vkCreateDevice");
@@ -256,6 +349,18 @@ bool VkRenderer::init(
     std::vector<VkPhysicalDevice> gpus(gpuCount);
     pfnEnumeratePhysicalDevices_(instance_, &gpuCount, gpus.data());
     gpu_ = gpus[0];
+
+    if (pfnGetPhysicalDeviceProps_) {
+        VkPhysicalDeviceProperties props{};
+        pfnGetPhysicalDeviceProps_(gpu_, &props);
+        isQualcommGpu_ = (props.vendorID == 0x5143u);
+        VKLOGI("Vulkan GPU: %s (vendor=0x%04x, api=%u.%u.%u, qualcommGuard=%d)",
+               props.deviceName, props.vendorID,
+               VK_VERSION_MAJOR(props.apiVersion),
+               VK_VERSION_MINOR(props.apiVersion),
+               VK_VERSION_PATCH(props.apiVersion),
+               isQualcommGpu_ ? 1 : 0);
+    }
 
     // Pick graphics+present queue family
     uint32_t qfCount = 0;
@@ -295,7 +400,7 @@ bool VkRenderer::init(
             instance_,
             gpu_,
             surface_,
-            pfnGetInstanceProcAddr_,
+            hookedGetInstanceProcAddr,
             reinterpret_cast<void*>(defaultCreateDeviceWrapper),
             &devOpaque);
     } else if (negotiation_ && negotiation_->create_device) {
@@ -306,7 +411,7 @@ bool VkRenderer::init(
             instance_,
             gpu_,
             surface_,
-            pfnGetInstanceProcAddr_,
+            hookedGetInstanceProcAddr,
             reqExts,
             1,
             nullptr,
@@ -364,6 +469,13 @@ bool VkRenderer::init(
     LOAD_DEV(pfnQueuePresent_, "vkQueuePresentKHR");
     LOAD_DEV(pfnCreateCommandPool_, "vkCreateCommandPool");
     LOAD_DEV(pfnDestroyCommandPool_, "vkDestroyCommandPool");
+    LOAD_DEV(pfnTrimCommandPool_, "vkTrimCommandPool");
+    if (!pfnTrimCommandPool_) {
+        LOAD_DEV(pfnTrimCommandPool_, "vkTrimCommandPoolKHR");
+    }
+    if (!gVkPoolGuard.realTrimCp && pfnTrimCommandPool_) {
+        gVkPoolGuard.realTrimCp = pfnTrimCommandPool_;
+    }
     LOAD_DEV(pfnAllocateCommandBuffers_, "vkAllocateCommandBuffers");
     LOAD_DEV(pfnResetCommandBuffer_, "vkResetCommandBuffer");
     LOAD_DEV(pfnBeginCommandBuffer_, "vkBeginCommandBuffer");
@@ -433,8 +545,9 @@ bool VkRenderer::init(
     iface_.instance = instance_;
     iface_.gpu = gpu_;
     iface_.device = device_;
-    iface_.get_device_proc_addr = pfnGetDeviceProcAddr_;
-    iface_.get_instance_proc_addr = pfnGetInstanceProcAddr_;
+    gVkPoolGuard.realGdpa = pfnGetDeviceProcAddr_;
+    iface_.get_device_proc_addr = hookedGetDeviceProcAddr;
+    iface_.get_instance_proc_addr = hookedGetInstanceProcAddr;
     iface_.queue = queue_;
     iface_.queue_index = queueFamily_;
     iface_.set_image = cbSetImage;
@@ -492,9 +605,35 @@ bool VkRenderer::createSurfaceAndSwapchain(ANativeWindow* window) {
     }
     swapchainExtent_ = extent;
 
-    uint32_t imgCount = std::max(caps.minImageCount, 2u);
+    uint32_t imgCount = std::max(caps.minImageCount, 3u);
     if (caps.maxImageCount > 0 && imgCount > caps.maxImageCount) {
         imgCount = caps.maxImageCount;
+    }
+
+    VkPresentModeKHR chosenPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+    if (pfnGetSurfacePresentModes_) {
+        uint32_t pmCount = 0;
+        pfnGetSurfacePresentModes_(gpu_, surface_, &pmCount, nullptr);
+        if (pmCount > 0) {
+            std::vector<VkPresentModeKHR> modes(pmCount);
+            pfnGetSurfacePresentModes_(gpu_, surface_, &pmCount, modes.data());
+            // Preferir MAILBOX (0 tearing, sin caída de 60->30 FPS), luego FIFO_RELAXED, luego IMMEDIATE.
+            bool hasMailbox = false;
+            bool hasFifoRelaxed = false;
+            bool hasImmediate = false;
+            for (VkPresentModeKHR m : modes) {
+                if (m == VK_PRESENT_MODE_MAILBOX_KHR) hasMailbox = true;
+                else if (m == VK_PRESENT_MODE_FIFO_RELAXED_KHR) hasFifoRelaxed = true;
+                else if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) hasImmediate = true;
+            }
+            if (hasMailbox) {
+                chosenPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+            } else if (hasFifoRelaxed) {
+                chosenPresentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+            } else if (hasImmediate) {
+                chosenPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+            }
+        }
     }
 
     VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -522,7 +661,7 @@ bool VkRenderer::createSurfaceAndSwapchain(ANativeWindow* window) {
         ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
         : caps.currentTransform;
     sc.compositeAlpha = compositeAlpha;
-    sc.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    sc.presentMode = chosenPresentMode;
     sc.clipped = VK_TRUE;
     sc.oldSwapchain = swapchain_;
 
@@ -626,7 +765,13 @@ void VkRenderer::presentFrame(unsigned width, unsigned height) {
     pfnResetFences_(device_, 1, &fences_[slot]);
 
     VkCommandBuffer cmd = cmdBufs_[slot];
-    pfnResetCommandBuffer_(cmd, 0);
+    const bool trimFrontendPool = ((presentedFrames_ & 63u) == 63u);
+    pfnResetCommandBuffer_(
+        cmd,
+        trimFrontendPool ? VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT : 0);
+    if (trimFrontendPool && pfnTrimCommandPool_ && cmdPool_ != VK_NULL_HANDLE) {
+        pfnTrimCommandPool_(device_, cmdPool_, 0);
+    }
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -806,6 +951,7 @@ void VkRenderer::presentFrame(unsigned width, unsigned height) {
     coreWaitSems_.clear();
     coreSignalSem_ = VK_NULL_HANDLE;
     currentSyncIndex_ = (currentSyncIndex_ + 1u) % kMaxFramesInFlight;
+    ++presentedFrames_;
 }
 
 void VkRenderer::shutdown() {

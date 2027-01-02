@@ -6,6 +6,7 @@ import '../services/arcade_catalog_service.dart';
 import '../services/arcade_console_profiles.dart';
 import '../services/arcade_device_kind_service.dart';
 import '../services/arcade_native_retro_service.dart';
+import '../screens/arcade_emulator_manager_screen.dart';
 import '../services/tv_mode_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_ui.dart';
@@ -80,7 +81,8 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
   final _service = ArcadeCatalogService.instance;
   bool _hasSave = false;
   bool? _coreInstalled;
-  String? _externalEmulatorPkg;
+  bool? _switchKeysPresent;
+  bool _importingSwitchKeys = false;
   ArcadeDeviceKind? _deviceKind;
   late List<ArcadeGame> _similar;
 
@@ -99,41 +101,56 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
 
   Future<void> _checkCoreInstalled() async {
     final console = ArcadeCatalogService.consoleById(widget.game.consoleId);
-    if (!console.isHeavyPlatform) return;
     final kind = await ArcadeDeviceKindService.instance.getDeviceKind();
-    if (widget.game.consoleId == 'switch') {
-      final pkg = await ArcadeNativeRetroService.getInstalledExternalEmulator(
-        'switch',
-      );
-      if (mounted) {
-        setState(() {
-          _deviceKind = kind;
-          _externalEmulatorPkg = pkg;
-          _coreInstalled = false;
-        });
-      }
-      return;
-    }
     final exists =
         await ArcadeNativeRetroService.getCoreExists(widget.game.consoleId);
+    if (!console.isHeavyPlatform && exists) return;
+    bool? switchKeys;
+    if (widget.game.consoleId == 'switch') {
+      final st = await ArcadeNativeRetroService.getSwitchRuntimeStatus();
+      switchKeys = st['keysPresent'] == true;
+    }
     if (mounted) {
       setState(() {
         _deviceKind = kind;
         _coreInstalled = exists;
+        if (switchKeys != null) _switchKeysPresent = switchKeys;
       });
     }
   }
 
-  static String _friendlyExternalName(String pkg) {
-    final p = pkg.toLowerCase();
-    if (p.contains('eden')) return 'Eden';
-    if (p.contains('citron')) return 'Citron';
-    if (p.contains('sudachi')) return 'Sudachi';
-    if (p.contains('yuzu')) return 'Yuzu';
-    if (p.contains('kenji')) return 'Kenji-NX';
-    if (p.contains('skyline')) return 'Skyline';
-    if (p.contains('strato')) return 'Strato';
-    return 'Emulador Switch';
+  Future<void> _importSwitchKeys() async {
+    if (_importingSwitchKeys || !mounted) return;
+    setState(() => _importingSwitchKeys = true);
+    try {
+      final res = await ArcadeNativeRetroService.pickSwitchKeys();
+      if (!mounted) return;
+      if (res['cancelled'] == true) return;
+      final ok = res['ok'] == true || res['keysPresent'] == true;
+      setState(() => _switchKeysPresent = ok);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Llaves prod.keys importadas en el motor Switch.'
+                : 'No se detectaron llaves válidas en el archivo seleccionado.',
+          ),
+        ),
+      );
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.message?.trim().isNotEmpty == true
+                ? e.message!
+                : 'No se pudieron importar las llaves prod.keys.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _importingSwitchKeys = false);
+    }
   }
 
   @override
@@ -154,7 +171,10 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
     return Scaffold(
       backgroundColor: scaffoldBg,
       body: ListenableBuilder(
-        listenable: _service,
+        listenable: Listenable.merge([
+          _service,
+          _service.downloadProgressNotifier,
+        ]),
         builder: (context, _) {
           final downloaded = _service.isDownloaded(game);
           final dl = _service.downloadStateOf(game.id);
@@ -348,11 +368,52 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                     border: border,
                                   ),
                                 if (_coreInstalled == false)
+                                  GestureDetector(
+                                    onTap: () {
+                                      unawaited(
+                                        Navigator.of(context)
+                                            .push(
+                                              MaterialPageRoute<void>(
+                                                builder: (_) =>
+                                                    const ArcadeEmulatorManagerScreen(),
+                                              ),
+                                            )
+                                            .then((_) {
+                                          if (mounted) {
+                                            unawaited(_checkCoreInstalled());
+                                          }
+                                        }),
+                                      );
+                                    },
+                                    child: const _MetaPill(
+                                      label: 'Core no instalado · Descargar',
+                                      bg: Color(0x28EF4444),
+                                      fg: Color(0xFFFCA5A5),
+                                      border: Color(0x66EF4444),
+                                    ),
+                                  ),
+                                if (game.consoleId == 'switch' &&
+                                    _switchKeysPresent == true)
                                   const _MetaPill(
-                                    label: 'Core no instalado',
-                                    bg: Color(0x28EF4444),
-                                    fg: Color(0xFFFCA5A5),
-                                    border: Color(0x66EF4444),
+                                    label: '✓ prod.keys listas',
+                                    bg: Color(0x2810B981),
+                                    fg: Color(0xFF34D399),
+                                    border: Color(0x6610B981),
+                                  ),
+                                if (game.consoleId == 'switch' &&
+                                    _switchKeysPresent == false)
+                                  GestureDetector(
+                                    onTap: _importingSwitchKeys
+                                        ? null
+                                        : _importSwitchKeys,
+                                    child: _MetaPill(
+                                      label: _importingSwitchKeys
+                                          ? 'Importando llaves…'
+                                          : 'Importar prod.keys',
+                                      bg: accent.withValues(alpha: 0.18),
+                                      fg: accent,
+                                      border: accent.withValues(alpha: 0.45),
+                                    ),
                                   ),
                               ],
                               if (game.isPendingRom)
@@ -730,30 +791,23 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                               builder: (_) {
                                 final profile =
                                     ArcadeConsoleProfiles.findAny(game.consoleId);
-                                final isSwitchBridge = game.consoleId == 'switch';
                                 final dev = _deviceKind;
                                 final missingVulkan = console.requiresVulkan &&
                                     dev != null &&
                                     dev.apiLevel > 0 &&
                                     !dev.supportsVulkan;
                                 final lowApi = console.isHeavyPlatform &&
-                                    !isSwitchBridge &&
                                     dev != null &&
                                     dev.apiLevel > 0 &&
                                     dev.apiLevel < console.minApi;
-                                final blockedHeavy = !isSwitchBridge &&
-                                    console.isHeavyPlatform &&
-                                    (_coreInstalled != true ||
-                                        missingVulkan ||
-                                        lowApi);
+                                final noCoreAtAll = console.isHeavyPlatform &&
+                                    profile?.coreFile.isEmpty == true;
+                                final blockedHeavy = console.isHeavyPlatform &&
+                                    (noCoreAtAll || missingVulkan || lowApi);
                                 final blocked =
-                                    !isSwitchBridge && (game.isPendingRom || blockedHeavy);
+                                    game.isPendingRom || blockedHeavy;
                                 final String label;
-                                if (isSwitchBridge) {
-                                  label = _externalEmulatorPkg != null
-                                      ? 'Abrir en ${_friendlyExternalName(_externalEmulatorPkg!)}'
-                                      : 'Instala Eden / Citron / Sudachi';
-                                } else if (dl.isDownloading) {
+                                if (dl.isDownloading) {
                                   label = 'Descargando ${(dl.progress * 100).round()}%';
                                 } else if (game.isPendingRom) {
                                   label = 'ROM pendiente';
@@ -761,10 +815,10 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                   label = 'Requiere Vulkan';
                                 } else if (lowApi) {
                                   label = 'Requiere Android API ${console.minApi}+';
-                                } else if (blockedHeavy) {
-                                  label = profile?.coreFile.isEmpty == true
-                                      ? 'Sin core estable'
-                                      : 'Core no instalado';
+                                } else if (noCoreAtAll) {
+                                  label = 'Sin core estable';
+                                } else if (_coreInstalled == false) {
+                                  label = 'Descargar emulador y jugar';
                                 } else if (_hasSave) {
                                   label = 'Continuar partida';
                                 } else if (downloaded) {
@@ -777,36 +831,6 @@ class _ArcadeDetailModalState extends State<ArcadeDetailModal> {
                                   onTap: (dl.isDownloading || blocked)
                                       ? null
                                       : () async {
-                                          if (isSwitchBridge) {
-                                            final res =
-                                                await ArcadeNativeRetroService
-                                                    .launchExternalEmulator(
-                                              consoleId: 'switch',
-                                            );
-                                            if (res['launched'] == true) return;
-                                            if (!context.mounted) return;
-                                            await showDialog<void>(
-                                              context: context,
-                                              builder: (dCtx) => AlertDialog(
-                                                title: const Text(
-                                                  'Nintendo Switch (emulador externo)',
-                                                ),
-                                                content: const Text(
-                                                  'No existe un núcleo libretro arm64 de Switch embebible. '
-                                                  'Instala Eden, Citron, Sudachi, Yuzu o Kenji-NX en tu teléfono Android '
-                                                  'con tus prod.keys y juegos .nsp/.xci locales, y este botón lo abrirá al instante.',
-                                                ),
-                                                actions: [
-                                                  TextButton(
-                                                    onPressed: () =>
-                                                        Navigator.of(dCtx).pop(),
-                                                    child: const Text('Entendido'),
-                                                  ),
-                                                ],
-                                              ),
-                                            );
-                                            return;
-                                          }
                                           Navigator.of(context).pop();
                                           await widget.onPlay(game);
                                         },

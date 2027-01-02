@@ -1,0 +1,26 @@
+SDL3_0.0.0 {
+  global:
+    SDL_GetAtomicInt;
+    SDL_SetAtomicInt;
+    SDL_SetHint;
+    SDL_Init;
+    SDL_GetError;
+    SDL_CreateWindow;
+    SDL_GetWindowProperties;
+    SDL_GetPointerProperty;
+    SDL_PollEvent;
+    SDL_Delay;
+    SDL_OpenGamepad;
+    SDL_CloseGamepad;
+    SDL_GetGamepadName;
+    SDL_GetGamepadID;
+    SDL_GetGamepadButton;
+    SDL_GetGamepadAxis;
+    SDL_RumbleGamepad;
+    Java_dev_cesar_tubotv_InutixXboxNative_nativeSetSurface;
+    Java_dev_cesar_tubotv_InutixXboxNative_nativeClearSurface;
+    Java_dev_cesar_tubotv_InutixXboxNative_nativeRequestQuit;
+    Java_dev_cesar_tubotv_InutixXboxNative_nativeRunMain;
+  local:
+    *;
+};

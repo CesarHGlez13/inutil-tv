@@ -73,7 +73,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Android teléfono muestra los 21 sistemas (20 nativos + Switch externo) sin overflow en 360x640', (tester) async {
+    testWidgets('Android teléfono muestra los 21 sistemas nativos integrados sin overflow en 360x640', (tester) async {
       await pumpConsoleMode(
         tester,
         size: const Size(360, 640),

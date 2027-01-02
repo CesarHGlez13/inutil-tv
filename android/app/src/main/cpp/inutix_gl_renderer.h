@@ -70,11 +70,19 @@ public:
     void presentHwFrameAspect(unsigned width, unsigned height, bool bottomLeftOrigin,
                               float aspectRatio);
 
-    /// Activa rotación 90° CW del framebuffer vertical (arcade vertical -> horizontal).
+    /// Activa rotación 4 vías estándar de libretro (`RETRO_ENVIRONMENT_SET_ROTATION`):
+    /// 0 = 0°, 1 = 90° CCW (arcade vertical estándar), 2 = 180°, 3 = 270° CCW (90° CW).
+    void setRotation(unsigned rot) { rotation_ = rot & 3u; }
+    unsigned rotation() const { return rotation_; }
+
+    /// Activa rotación 90° del framebuffer vertical (arcade vertical -> horizontal).
     /// RetroArch/GGPOZ: FBNeo entrega 240x320 (alto) y el frontend lo rota 90° para
     /// mostrarlo en horizontal. Sin esto, el juego se ve de lado.
-    void setRotate90Cw(bool enabled) { rotate90Cw_ = enabled; }
-    bool rotate90Cw() const { return rotate90Cw_; }
+    void setRotate90Cw(bool enabled) { rotation_ = enabled ? 1u : 0u; }
+    bool rotate90Cw() const { return rotation_ == 1u || rotation_ == 3u; }
+
+    /// Re-consulta las dimensiones reales del EGLSurface (solo en resize/resume).
+    void refreshSurfaceSize();
 
     static retro_proc_address_t getProcAddress(const char* sym);
 
@@ -87,7 +95,8 @@ private:
                      float vMax,
                      bool flipY,
                      float aspectRatio = 0.0f,
-                     bool rotate90Cw = false);
+                     unsigned rotation = 0u,
+                     bool sharpPixel = false);
 
     ANativeWindow* window_ = nullptr;
     EGLDisplay display_ = EGL_NO_DISPLAY;
@@ -98,20 +107,26 @@ private:
     bool isGles3_ = false;
     bool crtFilter_ = false;
     bool surfaceLost_ = false;
-    bool rotate90Cw_ = false;
+    unsigned rotation_ = 0u;
 
     GLuint program_ = 0;
+    GLuint quadVbo_ = 0;
     GLint locPos_ = -1;
     GLint locUv_ = -1;
     GLint locTex_ = -1;
     GLint locCrt_ = -1;
     GLint locTexSize_ = -1;
+    GLint locSharpPixel_ = -1;
+    GLint locScale_ = -1;
 
     // Textura para núcleos software
     GLuint swTex_ = 0;
     unsigned swW_ = 0;
     unsigned swH_ = 0;
+    GLenum swGlFmt_ = 0;
+    GLenum swGlType_ = 0;
     std::vector<uint32_t> rgbaBuf_;
+    std::vector<uint16_t> rgb565Buf_;
 
     // FBO offscreen para núcleos 3D HW_RENDER (PSP / N64)
     GLuint hwFbo_ = 0;

@@ -31,6 +31,16 @@ public:
     /// Verifica y reactiva el stream Oboe al volver de segundo plano en Android/MIUI.
     void ensureRunning();
 
+    /// Ajusta el límite máximo de muestras en cola (estéreo int16) para controlar latencia.
+    /// 6144 (~64 ms a 48 kHz) ideal para arcade/2D; 8192 (~85 ms) para núcleos 3D pesados.
+    void setMaxQueuedSamples(size_t maxSamples);
+
+    /// Ocupación actual del ring buffer [0..100] respecto al límite activo (para auto-frameskip libretro).
+    unsigned fillPercent() const;
+
+    /// Devuelve true si hubo underrun desde la última consulta y limpia la bandera.
+    bool consumeUnderrunFlag();
+
     /// Escribe `frames` fotogramas estéreo (2 * int16 por frame) desde el hilo del core.
     void writeFrames(const int16_t* stereoData, size_t frames);
 
@@ -52,6 +62,8 @@ private:
     std::vector<int16_t> ring_;
     std::atomic<size_t> readPos_{0};
     std::atomic<size_t> writePos_{0};
+    std::atomic<size_t> maxQueuedSamples_{8192};
+    std::atomic<bool> underrunFlag_{false};
     std::atomic<bool> muted_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> running_{false};

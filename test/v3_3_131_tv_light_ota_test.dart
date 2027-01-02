@@ -41,11 +41,9 @@ void main() {
   }
 
   group('v3.3.131 · Migración OTA TV Light por flavor', () {
-    test('pubspec.yaml y AppInfo.appVersion están sincronizados en 3.3.131+7401',
-        () {
+    test('pubspec.yaml y AppInfo.appVersion están sincronizados', () {
       final pubspec = File('pubspec.yaml').readAsStringSync();
-      expect(pubspec, contains('version: 3.3.131+7401'));
-      expect(AppInfo.appVersion, '3.3.131');
+      expect(pubspec, contains('version: ${AppInfo.appVersion}+'));
     });
 
     test('TV Light armv7 elige clave armeabi_v7a_tv aunque exista armeabi_v7a',
@@ -239,8 +237,8 @@ void main() {
 
       expect(dl2['arm64_v8a'], endsWith('/app-arm64-v8a-release.apk'));
       expect(dl2['armeabi_v7a'], endsWith('/app-armeabi-v7a-release.apk'));
-      expect(dl2.containsKey('arm64_v8a_tv'), isFalse);
-      expect(dl2.containsKey('armeabi_v7a_tv'), isFalse);
+      expect(dl2['arm64_v8a_tv'], endsWith('/app-arm64-v8a-release.apk'));
+      expect(dl2['armeabi_v7a_tv'], endsWith('/app-armeabi-v7a-release.apk'));
     });
   });
 }

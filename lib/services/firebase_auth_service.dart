@@ -354,6 +354,7 @@ class InutilAuthService extends ChangeNotifier {
   Timer? _validateTimer;
   bool _validating = false;
   bool _initialized = false;
+  bool _lastRefreshDefinitiveFailure = false;
   String _kickedOutReason = '';
   bool _inactivityPolicyEnabled = true;
   int _inactivityPolicyDays = defaultInactivityDays;
@@ -558,6 +559,13 @@ class InutilAuthService extends ChangeNotifier {
       }
     }
 
+    if (_currentUser != null && !testSkipOnlineValidation) {
+      final fresh = await _ensureFreshIdToken(force: true);
+      if (!fresh && _lastRefreshDefinitiveFailure) {
+        await _clearSession(prefs);
+      }
+    }
+
     _initialized = true;
     if (_currentUser != null) {
       await _notifyWrappedAccountSwitch();
@@ -570,7 +578,9 @@ class InutilAuthService extends ChangeNotifier {
     if (_currentUser == null) return;
 
     // 3. Refrescar idToken y validar licencia contra Firestore
-    await _ensureFreshIdToken();
+    if (testSkipOnlineValidation) {
+      await _ensureFreshIdToken();
+    }
     unawaited(_validateSession(reason: 'arranque'));
     if (!testSkipOnlineValidation) _startValidationTimer();
   }
@@ -790,14 +800,21 @@ class InutilAuthService extends ChangeNotifier {
     return bases;
   }
 
+  static bool _lastInutixRefreshDefinitiveFailure = false;
+
   /// Intercambia un `inutix_ref_*` contra `POST /auth/refresh` de Inutix Relay
   /// (probando primero relay LAN si está disponible y luego `api.inutix.com`).
   static Future<Map<String, dynamic>?> _exchangeInutixRefreshToken(
     String refreshToken,
   ) async {
+    _lastInutixRefreshDefinitiveFailure = false;
     final override = inutixRefreshOverrideForTest;
     if (override != null) {
-      return await override(refreshToken);
+      final res = await override(refreshToken);
+      if (res == null) {
+        _lastInutixRefreshDefinitiveFailure = true;
+      }
+      return res;
     }
     for (final base in _inutixAuthBaseCandidates()) {
       final isLan = base.startsWith('http://');
@@ -816,6 +833,7 @@ class InutilAuthService extends ChangeNotifier {
         }
         // Si respondió 401/403 definitivo (token revocado/inválido), no insistir.
         if (res.statusCode == 401 || res.statusCode == 403) {
+          _lastInutixRefreshDefinitiveFailure = true;
           return null;
         }
       } catch (e) {
@@ -847,6 +865,7 @@ class InutilAuthService extends ChangeNotifier {
 
   /// Intercambio de `refreshToken` por un `idToken` nuevo.
   Future<bool> _ensureFreshIdToken({bool force = false}) async {
+    _lastRefreshDefinitiveFailure = false;
     final user = _currentUser;
     if (user == null || user.refreshToken.isEmpty) return false;
     if (testSkipOnlineValidation) {
@@ -861,9 +880,13 @@ class InutilAuthService extends ChangeNotifier {
       if (!force && user.idToken.startsWith('inutix_ses_')) return true;
       if (!isInutixToken(user.refreshToken)) return false;
       final refreshed = await _exchangeInutixRefreshToken(user.refreshToken);
-      if (refreshed == null) return false;
+      if (refreshed == null) {
+        _lastRefreshDefinitiveFailure = _lastInutixRefreshDefinitiveFailure;
+        return false;
+      }
       final idToken = (refreshed['idToken'] as String? ?? '').trim();
       if (idToken.isEmpty) return false;
+      _lastRefreshDefinitiveFailure = false;
       _currentUser = user.copyWith(
         idToken: idToken,
         refreshToken:
@@ -889,10 +912,16 @@ class InutilAuthService extends ChangeNotifier {
             }),
           )
           .timeout(const Duration(seconds: 10));
-      if (response.statusCode != 200) return false;
+      if (response.statusCode != 200) {
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          _lastRefreshDefinitiveFailure = true;
+        }
+        return false;
+      }
       final data = _tryDecode(response.body);
       final idToken = data['id_token'] as String? ?? '';
       if (idToken.isEmpty) return false;
+      _lastRefreshDefinitiveFailure = false;
       _currentUser = user.copyWith(
         idToken: idToken,
         refreshToken: (data['refresh_token'] as String?) ?? user.refreshToken,
@@ -1845,6 +1874,11 @@ class InutilAuthService extends ChangeNotifier {
       }
       await _syncServerLicenseTicket(force: reason == 'reanudada');
     } catch (e) {
+      if (e is FirestoreOperationException &&
+          (e.statusCode == 401 || e.statusCode == 403)) {
+        await _clearSession(await SharedPreferences.getInstance());
+        return;
+      }
       debugPrint('[InutilAuth] Validación ($reason) sin conexión: $e');
     } finally {
       _validating = false;

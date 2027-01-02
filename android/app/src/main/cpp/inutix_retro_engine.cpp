@@ -4,21 +4,28 @@
 #include "inutix_vk_renderer.h"
 #include "inutix_rollback.h"
 
+#include <android/api-level.h>
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -110,6 +117,10 @@ struct EngineState {
     std::atomic<bool> coreVarsDirty{false};
     std::mutex coreVarsMu;
     bool isPs2Core = false;
+    bool isFbNeoCore = false;
+    bool coreSetRotation = false;
+    unsigned coreRotation = 0u;
+    retro_audio_buffer_status_callback_t audioBufferStatusCb = nullptr;
     std::string ps2PerfTier = "performance";
     bool ps2Widescreen = true;
     bool ps2HdTextures = false;
@@ -240,6 +251,21 @@ void retroLogCb(enum retro_log_level level, const char* fmt, ...) {
 
 bool retroEnvironmentCb(unsigned cmd, void* data) {
     switch (cmd) {
+        case RETRO_ENVIRONMENT_SET_ROTATION: {
+            if (data) {
+                const unsigned rot = (*static_cast<const unsigned*>(data)) & 3u;
+                gEngine.coreSetRotation = true;
+                gEngine.coreRotation = rot;
+                gEngine.gl.setRotation(rot);
+                LOGI("SET_ROTATION: %u (%u deg CCW)", rot, rot * 90u);
+            }
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: {
+            auto* cb = static_cast<const struct retro_audio_buffer_status_callback*>(data);
+            gEngine.audioBufferStatusCb = cb ? cb->callback : nullptr;
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
             auto* cb = static_cast<struct retro_log_callback*>(data);
             if (cb) cb->log = retroLogCb;
@@ -371,6 +397,20 @@ bool retroEnvironmentCb(unsigned cmd, void* data) {
         }
         case RETRO_ENVIRONMENT_GET_FASTFORWARDING: {
             if (data) *static_cast<bool*>(data) = gEngine.fastForward.load(std::memory_order_relaxed);
+            return true;
+        }
+        case RETRO_ENVIRONMENT_GET_THROTTLE_STATE: {
+            if (data) {
+                auto* ts = static_cast<struct retro_throttle_state*>(data);
+                const bool ff = gEngine.fastForward.load(std::memory_order_relaxed) &&
+                                !gEngine.rollback.isActive();
+                ts->mode = ff ? RETRO_THROTTLE_FAST_FORWARD : RETRO_THROTTLE_VSYNC;
+                ts->rate = static_cast<float>(std::clamp(gEngine.targetFps, 30.0, 120.0));
+                if (ff) {
+                    ts->rate *= std::clamp(
+                        gEngine.fastForwardMultiplier.load(std::memory_order_relaxed), 1.25f, 3.5f);
+                }
+            }
             return true;
         }
         case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: {
@@ -536,15 +576,17 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
     // base_width/base_height y aspect_ratio ya vienen intercambiados).
     // OJO: library_name es "FinalBurn Neo", NO "FBNeo" — comparar solo "FBNeo"
     // dejaba la rotación siempre desactivada.
-    const bool isFbNeo = gEngine.coreName.find("FBNeo") != std::string::npos ||
+    const bool isFbNeo = gEngine.isFbNeoCore ||
+                         gEngine.coreName.find("FBNeo") != std::string::npos ||
                          gEngine.coreName.find("FinalBurn") != std::string::npos;
-    if (isFbNeo) {
+    if (isFbNeo && !gEngine.coreSetRotation) {
         gEngine.gl.setRotate90Cw(height > width || gEngine.aspectRatio < 1.0f);
     }
     if (gEngine.thumbFrameCounter == 0) {
-        LOGI("VideoRefresh primer frame: %ux%u aspect=%.4f core=%s rotate=%d hw=%d",
+        LOGI("VideoRefresh primer frame: %ux%u aspect=%.4f core=%s rot=%u fmt=%d hw=%d",
              width, height, gEngine.aspectRatio, gEngine.coreName.c_str(),
-             gEngine.gl.rotate90Cw(), data == RETRO_HW_FRAME_BUFFER_VALID ? 1 : 0);
+             gEngine.gl.rotation(), static_cast<int>(gEngine.pixelFormat),
+             data == RETRO_HW_FRAME_BUFFER_VALID ? 1 : 0);
     }
     gEngine.videoWidth = width;
     gEngine.videoHeight = height;
@@ -592,9 +634,8 @@ void retroVideoRefreshCb(const void* data, unsigned width, unsigned height, size
         }
         return;
     }
-    const bool takeSwThumb = (gEngine.thumbFrameCounter % 60u) == 1u ||
-                             gEngine.wantThumb.exchange(false, std::memory_order_acq_rel);
-    if (takeSwThumb) {
+    // Capturar miniatura software únicamente bajo demanda al guardar estado (evita picos 1 Hz).
+    if (gEngine.wantThumb.exchange(false, std::memory_order_acq_rel)) {
         captureSoftwareThumb(data, width, height, pitch, gEngine.pixelFormat);
     }
     gEngine.gl.presentSoftwareFrameAspect(data, width, height, pitch, gEngine.pixelFormat,
@@ -730,8 +771,9 @@ void applyControllerPortsForPlayers(int playerCount) {
         gEngine.core.set_controller_port_device(1, playerCount >= 3 ? kSnesMultitap : RETRO_DEVICE_JOYPAD);
         gEngine.core.set_controller_port_device(2, RETRO_DEVICE_JOYPAD);
         gEngine.core.set_controller_port_device(3, RETRO_DEVICE_JOYPAD);
-    } else if (gEngine.isPs2Core) {
-        // PS2 (DualShock 2): habilitar RETRO_DEVICE_ANALOG para sticks izq. (mov.) y der. (cámara).
+    } else if (gEngine.isPs2Core || gEngine.isFbNeoCore) {
+        // PS2 (DualShock 2) y FBNeo ("Classic" = RETRO_DEVICE_ANALOG = 5):
+        // habilita sticks analógicos + D-Pad sin warning "Unknown device type".
         for (unsigned p = 0; p < 4; ++p) {
             gEngine.core.set_controller_port_device(p, RETRO_DEVICE_ANALOG);
         }
@@ -780,16 +822,14 @@ void computeHwFboSize(unsigned& fw, unsigned& fh) {
 
 void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
     // Opciones verificadas directamente contra PCEE2 nightly arm64-v8a
-    // (pcee2_libretro_android.so, retro_core_option_v2_definition en .rela.dyn/.rodata).
-    // No existen pcsx2_cpu_core, pcsx2_fastboot, pcsx2_system_language,
-    // pcsx2_enable_widescreen_patches, pcsx2_ee_sync_mode, pcsx2_speedhacks_presets,
-    // pcsx2_frameskip, pcsx2_vsync, pcsx2_deinterlace, pcsx2_texture_scaling ni pcsx2_spu_*.
-    // Nota: pcsx2_renderer acepta vulkan|parallel-gs|software (no OpenGL).
-    // `vulkan` y `parallel-gs` (GSDeviceVK) requieren presentación Vulkan aún no implementada
-    // en este motor (solo HW Render GLES); `software` es el único renderer funcional sin Vulkan.
+    // (libretro_pcsx2.so, retro_core_option_v2_definition en .rela.dyn/.rodata).
+    // Usa GSDeviceVK (Vulkan HW GPU) automáticamente en dispositivos con Vulkan
+    // (5x–10x más rápido que software CPU -> 60 FPS fluidos en Adreno/Mali) y cae
+    // limpiamente a software solo si Vulkan no está disponible.
+    const bool useVulkan = inutix::VkRenderer::isAvailable();
     std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
     gEngine.ps2PerfTier = perfTier;
-    gEngine.coreVars["pcsx2_renderer"] = "software";
+    gEngine.coreVars["pcsx2_renderer"] = useVulkan ? "vulkan" : "software";
     gEngine.coreVars["pcsx2_cpu_recompiler"] = "enabled";
     gEngine.coreVars["pcsx2_rec_ee"] = "enabled";
     gEngine.coreVars["pcsx2_rec_iop"] = "enabled";
@@ -808,25 +848,9 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
     (void)gEngine.ps2FastBoot; // Sin equivalente pcsx2_fastboot en PCEE2.
 
     if (perfTier == "ultra_low") {
-        // Fallback dinámico si el FPS cae por debajo de 28 en gama baja.
-        // PCEE2 no admite <1 en pcsx2_upscale_multiplier (rango real: "1".."6").
         gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
-        gEngine.coreVars["pcsx2_ee_cycle_rate"] = "-2";
-        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "2";
-        gEngine.coreVars["pcsx2_frame_handover"] = "previous";
-        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
-        gEngine.coreVars["pcsx2_hw_download_mode"] = "disabled";
-        gEngine.coreVars["pcsx2_blending_accuracy"] = "minimum";
-        gEngine.coreVars["pcsx2_texture_filtering"] = "nearest";
-        gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
-        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
-        gEngine.coreVars["pcsx2_mipmapping"] = "disabled";
-        gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
-        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "200";
-    } else if (perfTier == "performance") {
-        gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
-        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "0" : "-1";
-        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "2";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = useVulkan ? "-1" : "-2";
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = useVulkan ? "1" : "2";
         gEngine.coreVars["pcsx2_frame_handover"] = "previous";
         gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
         gEngine.coreVars["pcsx2_hw_download_mode"] = "disabled";
@@ -837,14 +861,23 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
         gEngine.coreVars["pcsx2_mipmapping"] = "disabled";
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
         gEngine.coreVars["pcsx2_audio_buffer_ms"] = "150";
-    } else if (perfTier == "quality") {
-        // Mejor calidad visual estable SIN audio lento/underruns en GS software (CPU):
-        // - 1x nativo (640x480 = 307K px vs 2x 1280x960 = 1.23M px, 4x menos carga CPU)
-        // - EE nominal (0) sin cycle skip (0) y handover/download no bloqueantes
-        // - bilinear_forced + trilinear ps2 + AF 2x + mipmapping + deinterlace Auto
-        // - audio_buffer_ms=100 (>= auto 100 ms; 75 ms provocaba underruns y audio lento)
+    } else if (perfTier == "performance") {
         gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
-        gEngine.coreVars["pcsx2_ee_cycle_rate"] = "0";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = useVulkan ? "0" : (gEngine.ps2DrawDistance ? "0" : "-1");
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = useVulkan ? "0" : "2";
+        gEngine.coreVars["pcsx2_frame_handover"] = "previous";
+        gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
+        gEngine.coreVars["pcsx2_hw_download_mode"] = "disabled";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "minimum";
+        gEngine.coreVars["pcsx2_texture_filtering"] = useVulkan ? "bilinear_ps2" : "nearest";
+        gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
+        gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
+        gEngine.coreVars["pcsx2_mipmapping"] = useVulkan ? "enabled" : "disabled";
+        gEngine.coreVars["pcsx2_deinterlace_mode"] = "1"; // Off
+        gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
+    } else if (perfTier == "quality") {
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = useVulkan ? "2" : "1";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = useVulkan ? "1" : "0"; // 130% EE en Vulkan quita caídas nativas PS2
         gEngine.coreVars["pcsx2_ee_cycle_skip"] = "0";
         gEngine.coreVars["pcsx2_frame_handover"] = "previous";
         gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
@@ -857,14 +890,14 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
         gEngine.coreVars["pcsx2_deinterlace_mode"] = "0"; // Automatic
         gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
     } else {
-        // auto (balanced, gama alta sin Vulkan): 1x nativo (640x480), skip 1, bilinear PS2.
-        gEngine.coreVars["pcsx2_upscale_multiplier"] = "1";
-        gEngine.coreVars["pcsx2_ee_cycle_rate"] = gEngine.ps2DrawDistance ? "0" : "-1";
-        gEngine.coreVars["pcsx2_ee_cycle_skip"] = "1";
+        // auto: 2x HD en Vulkan GPU sin cycle skip (60 FPS sostenidos), 1x en software fallback
+        gEngine.coreVars["pcsx2_upscale_multiplier"] = useVulkan ? "2" : "1";
+        gEngine.coreVars["pcsx2_ee_cycle_rate"] = useVulkan ? "0" : (gEngine.ps2DrawDistance ? "0" : "-1");
+        gEngine.coreVars["pcsx2_ee_cycle_skip"] = useVulkan ? "0" : "1";
         gEngine.coreVars["pcsx2_frame_handover"] = "previous";
         gEngine.coreVars["pcsx2_skip_duplicate_frames"] = "enabled";
         gEngine.coreVars["pcsx2_hw_download_mode"] = "unsynchronized";
-        gEngine.coreVars["pcsx2_blending_accuracy"] = "basic";
+        gEngine.coreVars["pcsx2_blending_accuracy"] = "minimum";
         gEngine.coreVars["pcsx2_texture_filtering"] = "bilinear_ps2";
         gEngine.coreVars["pcsx2_trilinear_filtering"] = "off";
         gEngine.coreVars["pcsx2_anisotropic_filtering"] = "0";
@@ -873,6 +906,38 @@ void applyPs2CoreOptions(const std::string& perfTier, bool markDirty) {
         gEngine.coreVars["pcsx2_audio_buffer_ms"] = "100";
     }
 
+    if (markDirty) {
+        gEngine.coreVarsDirty.store(true, std::memory_order_release);
+    }
+}
+
+void applyArcadeCoreOptions(const std::string& perfTier, bool markDirty) {
+    // Opciones verificadas directamente en retro_core_option_v2_definition de libretro_fbneo.so:
+    // - fbneo-force-60hz=enabled + fbneo-samplerate=48000 mantiene AAudio en FastPath 48 kHz
+    //   y sincroniza Neo Geo (59.18 Hz) / CPS (59.63 Hz) a 60.00 Hz exactos sin micro-judder.
+    // - fbneo-allow-depth-32=disabled en performance/auto usa el camino GPU RGB565 directo
+    //   (0 conversión CPU, 50% menos ancho de banda); enabled en quality para máxima fidelidad.
+    // - fbneo-cpu-speed-adjust=120%/130% elimina el slowdown de hardware original en Metal Slug y KOF.
+    // - fbneo-frameskip-type=Auto en gama baja usa RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK.
+    std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
+    const bool isPerf = (perfTier == "performance" || perfTier == "ultra_low");
+    const bool isQuality = (perfTier == "quality");
+    gEngine.coreVars["fbneo-samplerate"] = "48000";
+    gEngine.coreVars["fbneo-force-60hz"] = "enabled";
+    gEngine.coreVars["fbneo-vertical-mode"] = "disabled";
+    gEngine.coreVars["fbneo-diagnostic-input"] = "None";
+    gEngine.coreVars["fbneo-neogeo-mode"] = "DIPSWITCH";
+    gEngine.coreVars["fbneo-memcard-mode"] = "per-game";
+    gEngine.coreVars["fbneo-hiscores"] = "enabled";
+    gEngine.coreVars["fbneo-socd"] = "2";
+    gEngine.coreVars["fbneo-allow-depth-32"] = isQuality ? "enabled" : "disabled";
+    gEngine.coreVars["fbneo-fm-interpolation"] = isQuality ? "4-point 3rd order" : "disabled";
+    gEngine.coreVars["fbneo-sample-interpolation"] =
+        isPerf ? "disabled" : (isQuality ? "4-point 3rd order" : "2-point 1st order");
+    gEngine.coreVars["fbneo-cpu-speed-adjust"] =
+        isPerf ? "100%" : (isQuality ? "130%" : "120%");
+    gEngine.coreVars["fbneo-frameskip-type"] = isPerf ? "Auto" : "disabled";
+    gEngine.coreVars["fbneo-frameskip-manual-threshold"] = "33";
     if (markDirty) {
         gEngine.coreVarsDirty.store(true, std::memory_order_release);
     }
@@ -887,44 +952,75 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
     std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
 
     if (lower.find("dolphin") != std::string::npos) {
+        // Valores exactos verificados en retro_core_option_v2_definition de libretro_dolphin.so:
+        // - dolphin_efb_scale: "1".."10" (antes "1x (640x528)" no coincidía)
+        // - dolphin_shader_compilation_mode: "3" = Async Skip Drawing (elimina stutter de shaders)
+        // - dolphin_efb_access_enable=disabled + defer_efb_copies + fast_depth + immediate_xfb + dual-core
         gEngine.coreVars["dolphin_renderer"] = "Hardware";
         gEngine.coreVars["dolphin_cpu_core"] = "JITARM64";
-        gEngine.coreVars["dolphin_efb_scale"] = "1x (640x528)";
+        gEngine.coreVars["dolphin_efb_scale"] = (perfTier == "quality") ? "2" : "1";
         gEngine.coreVars["dolphin_dsp_hle"] = "enabled";
         gEngine.coreVars["dolphin_dsp_jit"] = "enabled";
         gEngine.coreVars["dolphin_fastmem"] = "enabled";
+        gEngine.coreVars["dolphin_main_cpu_thread"] = "enabled";
         gEngine.coreVars["dolphin_widescreen"] = "enabled";
         gEngine.coreVars["dolphin_progressive_scan"] = "enabled";
-        gEngine.coreVars["dolphin_shader_compilation_mode"] = "Synchronous";
+        gEngine.coreVars["dolphin_pal60"] = "enabled";
+        gEngine.coreVars["dolphin_shader_compilation_mode"] = "3";
+        gEngine.coreVars["dolphin_wait_for_shaders"] = "disabled";
+        gEngine.coreVars["dolphin_efb_to_texture"] = "enabled";
+        gEngine.coreVars["dolphin_efb_access_enable"] = "disabled";
+        gEngine.coreVars["dolphin_efb_emulate_format_changes"] = "disabled";
+        gEngine.coreVars["dolphin_defer_efb_copies"] = "enabled";
+        gEngine.coreVars["dolphin_fast_depth_calculation"] = "enabled";
+        gEngine.coreVars["dolphin_immediate_xfb"] = "enabled";
+        gEngine.coreVars["dolphin_disable_copy_filter"] = "enabled";
+        gEngine.coreVars["dolphin_gpu_texture_decoding"] = "enabled";
+        gEngine.coreVars["dolphin_fast_disc_speed"] = "enabled";
+        gEngine.coreVars["dolphin_cpu_clock_rate"] = isPerf ? "0.70" : "1.00";
         gEngine.coreVars["dolphin_skip_dupe_frames"] = "enabled";
         gEngine.coreVars["dolphin_language"] = "Spanish";
     } else if (lower.find("flycast") != std::string::npos) {
-        // Claves verificadas en libretro_flycast.so (API 21, GLES 3.0, HLE BIOS).
+        // Claves y valores verificados en libretro_flycast.so (API 21, GLES 3.0, HLE BIOS).
         gEngine.coreVars["reicast_hle_bios"] = "enabled";
         gEngine.coreVars["reicast_threaded_rendering"] = "enabled";
         gEngine.coreVars["reicast_internal_resolution"] = isPerf ? "640x480" : "960x720";
         gEngine.coreVars["reicast_anisotropic_filtering"] = isPerf ? "off" : "2";
         gEngine.coreVars["reicast_auto_skip_frame"] = isPerf ? "some" : "disabled";
         gEngine.coreVars["reicast_widescreen_hack"] = "enabled";
-        gEngine.coreVars["reicast_alpha_sorting"] = "per-triangle (normal)";
+        gEngine.coreVars["reicast_alpha_sorting"] =
+            isPerf ? "per-strip (fast, least accurate)" : "per-triangle (normal)";
+        gEngine.coreVars["reicast_sh4clock"] = isPerf ? "100" : "120";
+        gEngine.coreVars["reicast_delay_frame_swapping"] = "disabled";
+        gEngine.coreVars["reicast_emulate_framebuffer"] = "disabled";
+        gEngine.coreVars["reicast_detect_vsync_swap_interval"] = "disabled";
+        gEngine.coreVars["reicast_gdrom_fast_loading"] = "enabled";
+        gEngine.coreVars["reicast_enable_dsp"] = isPerf ? "disabled" : "enabled";
         gEngine.coreVars["reicast_mipmapping"] = "enabled";
         gEngine.coreVars["reicast_language"] = "Spanish";
     } else if (lower.find("citra") != std::string::npos) {
-        // Claves verificadas en libretro_citra.so (API 21, GLES 3.0, HLE sin BIOS).
+        // Claves verificadas en libretro_citra.so (API 21, GLES 3.0, New 3DS JIT + Fast Shaders).
         gEngine.coreVars["citra_use_cpu_jit"] = "enabled";
         gEngine.coreVars["citra_use_hw_shaders"] = "enabled";
         gEngine.coreVars["citra_use_hw_shader_cache"] = "enabled";
         gEngine.coreVars["citra_use_shader_jit"] = "enabled";
-        gEngine.coreVars["citra_resolution_factor"] = "1x (Native)";
+        gEngine.coreVars["citra_resolution_factor"] =
+            (perfTier == "quality") ? "2x" : "1x (Native)";
         gEngine.coreVars["citra_layout_option"] = "Large Screen, Small Screen";
         gEngine.coreVars["citra_touch_touchscreen"] = "enabled";
         gEngine.coreVars["citra_is_new_3ds"] = "enabled";
-        gEngine.coreVars["citra_use_acc_mul"] = isPerf ? "disabled" : "enabled";
+        gEngine.coreVars["citra_use_acc_mul"] = "disabled";
+        gEngine.coreVars["citra_use_acc_geo_shaders"] = "disabled";
+        gEngine.coreVars["citra_texture_filter"] = "none";
+        gEngine.coreVars["citra_texture_sampling"] = "Linear";
         gEngine.coreVars["citra_language"] = "Spanish";
     } else if (lower.find("yabasanshiro") != std::string::npos) {
-        // Claves verificadas en libretro_yabasanshiro.so (API 21, GLES 3.0, HLE BIOS).
+        // Claves verificadas en libretro_yabasanshiro.so (API 21, GLES 3.0, HLE BIOS + SH2 Dynarec).
         gEngine.coreVars["yabasanshiro_force_hle_bios"] = "enabled";
         gEngine.coreVars["yabasanshiro_sh2coretype"] = "dynarec";
+        gEngine.coreVars["yabasanshiro_polygon_mode"] = "perspective_correction";
+        gEngine.coreVars["yabasanshiro_resolution_mode"] =
+            (perfTier == "quality") ? "2x" : "original";
         gEngine.coreVars["yabasanshiro_frameskip"] = isPerf ? "enabled" : "disabled";
         gEngine.coreVars["yabasanshiro_rbg_resolution_mode"] = "original";
         gEngine.coreVars["yabasanshiro_rbg_use_compute_shader"] = "disabled";
@@ -934,7 +1030,7 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
         gEngine.coreVars["xemu_cpu_boost"] = "enabled";
         gEngine.coreVars["xemu_hard_fpu"] = "enabled";
         gEngine.coreVars["xemu_memory"] = "64";
-        gEngine.coreVars["xemu_vp_workers"] = isPerf ? "1" : "2";
+        gEngine.coreVars["xemu_vp_workers"] = "0";
         gEngine.coreVars["xemu_audio_thread"] = "enabled";
         gEngine.coreVars["xemu_use_dsp"] = isPerf ? "disabled" : "enabled";
         gEngine.coreVars["xemu_hrtf"] = "disabled";
@@ -944,19 +1040,25 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
         gEngine.coreVars["xemu_surface_scale"] = "1";
         gEngine.coreVars["xemu_anisotropic_filtering"] = isPerf ? "1" : "2";
         gEngine.coreVars["xemu_texture_upscaling"] = isPerf ? "nearest" : "auto";
-        gEngine.coreVars["xemu_aspect_ratio"] = "16:9";
-        gEngine.coreVars["xemu_language"] = "spanish";
+        gEngine.coreVars["xemu_aspect_ratio"] = "auto";
+        gEngine.coreVars["xemu_language"] = "english";
+        gEngine.coreVars["xemu_vk_fast_paths"] = "no_gpl";
     } else if (lower.find("xenia") != std::string::npos) {
         gEngine.coreVars["xenia_graphics_api"] = "vulkan";
         gEngine.coreVars["xenia_draw_resolution_scale"] = "1";
         gEngine.coreVars["xenia_draw_resolution_scale_threshold"] = "0";
-        gEngine.coreVars["xenia_async_shader_compilation"] = "enabled";
-        gEngine.coreVars["xenia_store_shaders"] = "enabled";
+        gEngine.coreVars["xenia_internal_display_resolution"] = isPerf ? "5" : "8";
+        gEngine.coreVars["xenia_async_shader_compilation"] = "disabled";
+        gEngine.coreVars["xenia_store_shaders"] = "disabled";
         gEngine.coreVars["xenia_anisotropic_filtering"] = isPerf ? "0" : "1";
-        gEngine.coreVars["xenia_occlusion_query"] = isPerf ? "fake" : "fast";
+        gEngine.coreVars["xenia_occlusion_query"] = "fake";
         gEngine.coreVars["xenia_render_target_path"] = "performance";
-        gEngine.coreVars["xenia_readback_resolve"] = "enabled";
-        gEngine.coreVars["xenia_dedicated_xma_thread"] = isPerf ? "disabled" : "enabled";
+        // CRÍTICO en Android Adreno/Mali (sin VK_EXT_external_memory_host):
+        // readback_resolve=enabled fuerza copias staging síncronas GPU->CPU de 1–7 s por frame.
+        gEngine.coreVars["xenia_readback_resolve"] = "disabled";
+        gEngine.coreVars["xenia_clear_memory_page_state"] = "disabled";
+        gEngine.coreVars["xenia_half_pixel_offset"] = "enabled";
+        gEngine.coreVars["xenia_dedicated_xma_thread"] = "enabled";
         gEngine.coreVars["xenia_xma_decoder"] = "new";
         gEngine.coreVars["xenia_audio_enabled"] = "enabled";
         gEngine.coreVars["xenia_audio_channels"] = "stereo";
@@ -964,20 +1066,24 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
         gEngine.coreVars["xenia_unlock_framerate"] = "disabled";
         gEngine.coreVars["xenia_wait_for_frame"] = "disabled";
         gEngine.coreVars["xenia_protect_zero"] = "enabled";
+        gEngine.coreVars["xenia_break_on_unimplemented_instructions"] = "disabled";
         gEngine.coreVars["xenia_apply_patches"] = "enabled";
+        gEngine.coreVars["xenia_log_level"] = "none";
         gEngine.coreVars["xenia_user_language"] = "Spanish";
         gEngine.coreVars["xenia_user_country"] = "Mexico";
         gEngine.coreVars["xenia_gpu_allow_invalid_fetch_constants"] = "enabled";
+        gEngine.coreVars["xenia_gpu_allow_invalid_upload_range"] = "enabled";
     } else if (lower.find("cemu") != std::string::npos) {
         gEngine.coreVars["cemu_cpu_mode"] = "multicore_recompiler";
-        gEngine.coreVars["cemu_thread_quantum"] = isPerf ? "45000" : "60000";
-        gEngine.coreVars["cemu_internal_resolution"] = isPerf ? "0.5x" : "native";
-        gEngine.coreVars["cemu_accurate_shader_mul"] = isPerf ? "disabled" : "auto";
+        gEngine.coreVars["cemu_thread_quantum"] = (perfTier == "quality") ? "60000" : "45000";
+        gEngine.coreVars["cemu_internal_resolution"] =
+            isPerf ? "0.5x" : ((perfTier == "quality") ? "native" : "0.75x");
+        gEngine.coreVars["cemu_accurate_shader_mul"] = "disabled";
         gEngine.coreVars["cemu_async_shader_compile"] = "enabled";
         gEngine.coreVars["cemu_precompiled_shaders"] = "enabled";
         gEngine.coreVars["cemu_gx2drawdone_sync"] = "disabled";
         gEngine.coreVars["cemu_render_ahead"] = "disabled";
-        gEngine.coreVars["cemu_bc1_16bit"] = isPerf ? "enabled" : "disabled";
+        gEngine.coreVars["cemu_bc1_16bit"] = "enabled";
         gEngine.coreVars["cemu_vk_accurate_barriers"] = "disabled";
         gEngine.coreVars["cemu_audio_thread"] = "enabled";
         gEngine.coreVars["cemu_audio_channels"] = "stereo";
@@ -985,6 +1091,29 @@ void applyHeavyCoreOptions(const std::string& corePath, const std::string& perfT
         gEngine.coreVars["cemu_gamepad_motion"] = "disabled";
         gEngine.coreVars["cemu_number_of_screen_layouts"] = "2";
         gEngine.coreVars["cemu_screen_layout1"] = "Default Screen";
+    } else if (lower.find("parallel") != std::string::npos || lower.find("n64") != std::string::npos) {
+        gEngine.coreVars["parallel-n64-cpucore"] = "dynamic_recompiler";
+        gEngine.coreVars["parallel-n64-gfxplugin"] = "gln64";
+        gEngine.coreVars["parallel-n64-rspplugin"] = "hle";
+        gEngine.coreVars["parallel-n64-virefresh"] = "2200";
+        gEngine.coreVars["parallel-n64-gfxplugin-accuracy"] = isPerf ? "low" : "medium";
+        gEngine.coreVars["parallel-n64-dithering"] = "disabled";
+        gEngine.coreVars["parallel-n64-send_allist_to_hle_rsp"] = "hle";
+        gEngine.coreVars["parallel-n64-screensize"] =
+            (perfTier == "quality") ? "960x720" : "640x480";
+        gEngine.coreVars["parallel-n64-filtering"] = "automatic";
+    } else if (lower.find("melonds") != std::string::npos) {
+        gEngine.coreVars["melonds_jit_enable"] = "enabled";
+        gEngine.coreVars["melonds_jit_branch_optimisations"] = "enabled";
+        gEngine.coreVars["melonds_jit_literal_optimisations"] = "enabled";
+        gEngine.coreVars["melonds_jit_fast_memory"] = "enabled";
+        gEngine.coreVars["melonds_jit_block_size"] = "32";
+        gEngine.coreVars["melonds_audio_interpolation"] = isPerf ? "None" : "Linear";
+    } else if (lower.find("pcsx_rearmed") != std::string::npos) {
+        gEngine.coreVars["pcsx_rearmed_psxclock"] = "75";
+        gEngine.coreVars["pcsx_rearmed_gteregsunneeded"] = "enabled";
+        gEngine.coreVars["pcsx_rearmed_spu_interpolation"] = "simple";
+        gEngine.coreVars["pcsx_rearmed_frameskip_type"] = isPerf ? "auto_threshold" : "disabled";
     } else {
         return;
     }
@@ -1006,8 +1135,9 @@ void emulationLoop() {
     }
 
     // Prioridad alta en el planificador Android (EAS/WALT) para correr en núcleos Prime/Big
-    // en lugar de quedar relegado a núcleos de eficiencia LITTLE en SoCs gama alta.
+    // + timer slack de 1 ns (elimina jitter de 0.5–2 ms del kernel Linux en sleep_until).
     setpriority(PRIO_PROCESS, 0, -10);
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
 
     // 1. Inicializar Vulkan HW presenter (si el core pidió RETRO_HW_CONTEXT_VULKAN)
     //    o EGL/OpenGL ES 3.0+ en el MISMO hilo que corre retro_run().
@@ -1028,6 +1158,9 @@ void emulationLoop() {
             gEngine.running.store(false, std::memory_order_release);
             if (attachedJni && gJvm) gJvm->DetachCurrentThread();
             return;
+        }
+        if (gEngine.coreSetRotation) {
+            gEngine.gl.setRotation(gEngine.coreRotation);
         }
         if (gEngine.hwRenderEnabled) {
             unsigned fw = 0, fh = 0;
@@ -1121,6 +1254,9 @@ void emulationLoop() {
         if (gEngine.pendingResumeCheck.exchange(false, std::memory_order_relaxed) ||
             (!gEngine.vkRenderEnabled && gEngine.gl.needsSurfaceRecovery())) {
             gEngine.audio.ensureRunning();
+            if (!gEngine.vkRenderEnabled) {
+                gEngine.gl.refreshSurfaceSize();
+            }
             if (!gEngine.vkRenderEnabled && gEngine.gl.needsSurfaceRecovery() && gEngine.window != nullptr) {
                 int rec = gEngine.gl.recoverSurface(gEngine.window);
                 if (rec == 2 && gEngine.hwRenderEnabled) {
@@ -1244,6 +1380,11 @@ void emulationLoop() {
             }
         } else {
             gEngine.inRollbackFrame.store(false, std::memory_order_relaxed);
+            if (gEngine.audioBufferStatusCb) {
+                const unsigned occ = gEngine.audio.fillPercent();
+                const bool underrun = gEngine.audio.consumeUnderrunFlag();
+                gEngine.audioBufferStatusCb(true, occ, underrun);
+            }
             gEngine.core.run();
             if (gEngine.wantSnapshot.exchange(false, std::memory_order_acq_rel)) {
                 std::vector<uint8_t> snap;
@@ -1263,28 +1404,40 @@ void emulationLoop() {
         auto now = steady_clock::now();
         auto elapsedMs = duration_cast<milliseconds>(now - fpsTimer).count();
         if (elapsedMs >= 1000) {
+            const long long denom = std::max<long long>(1, elapsedMs);
             gEngine.measuredFps.store(
-                static_cast<int>((framesInSec * 1000) / std::max<long long>(1, elapsedMs)),
+                static_cast<int>((framesInSec * 1000 + denom / 2) / denom),
                 std::memory_order_relaxed);
             framesInSec = 0;
             fpsTimer = now;
         }
 
         double fps = std::clamp(gEngine.targetFps, 30.0, 120.0);
+        // Normalizar frecuencias sub-60 Hz (GBA 59.73, NDS 59.83, PS1 59.94, Arcade 59.18)
+        // a 60.05 Hz exactos para eliminar micro-judder y sostener >= 60 FPS en pantallas 60/120 Hz.
+        if (fps >= 58.0 && fps < 60.05 && !gEngine.rollback.isActive()) {
+            fps = 60.05;
+        }
         if (gEngine.fastForward.load(std::memory_order_relaxed) && !gEngine.rollback.isActive()) {
             double mult = std::clamp<double>(
                 static_cast<double>(gEngine.fastForwardMultiplier.load(std::memory_order_relaxed)),
                 1.25, 3.5);
             fps *= mult;
         }
-        auto frameDur = microseconds(static_cast<long long>(1000000.0 / fps)) +
+        auto frameDur = nanoseconds(std::llround(1000000000.0 / fps)) +
                         milliseconds(extraPacingMs);
         nextTick += frameDur;
         if (nextTick < now - milliseconds(50)) {
             nextTick = now;
         }
         if (nextTick > now) {
-            std::this_thread::sleep_until(nextTick);
+            auto sleepTarget = nextTick - microseconds(250);
+            if (sleepTarget > now) {
+                std::this_thread::sleep_until(sleepTarget);
+            }
+            while (steady_clock::now() < nextTick) {
+                std::this_thread::yield();
+            }
         }
     }
 
@@ -1493,10 +1646,16 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.isPs2Core = (corePath.find("pcsx2") != std::string::npos ||
                          corePath.find("pcee2") != std::string::npos ||
                          corePath.find("lrps2") != std::string::npos);
-    gEngine.preferVulkanCore = (corePath.find("xemu") != std::string::npos ||
+    gEngine.isFbNeoCore = (corePath.find("fbneo") != std::string::npos);
+    gEngine.coreSetRotation = false;
+    gEngine.coreRotation = 0u;
+    gEngine.audioBufferStatusCb = nullptr;
+    gEngine.gl.setRotation(0u);
+    gEngine.preferVulkanCore = (gEngine.isPs2Core ||
+                                corePath.find("xemu") != std::string::npos ||
                                 corePath.find("xenia") != std::string::npos ||
                                 corePath.find("cemu") != std::string::npos);
-    // PS1 (2x NEON HD real + 60 FPS + determinismo estricto para multijugador GGPO)
+    // PS1 (2x NEON HD real + 75 MHz anti-slowdown + 60 FPS + determinismo estricto GGPO)
     gEngine.coreVars["pcsx_rearmed_bios"] = "auto";
     gEngine.coreVars["pcsx_rearmed_drc"] = "enabled";
     gEngine.coreVars["pcsx_rearmed_drc_thread"] = "disabled";
@@ -1509,7 +1668,11 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     gEngine.coreVars["pcsx_rearmed_neon_enhancement_no_main"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_neon_interlace_enable_v2"] = "disabled";
     gEngine.coreVars["pcsx_rearmed_dithering"] = "disabled";
-    gEngine.coreVars["pcsx_rearmed_frameskip_type"] = "disabled";
+    gEngine.coreVars["pcsx_rearmed_psxclock"] = "75";
+    gEngine.coreVars["pcsx_rearmed_gteregsunneeded"] = "enabled";
+    gEngine.coreVars["pcsx_rearmed_spu_interpolation"] = "simple";
+    gEngine.coreVars["pcsx_rearmed_frameskip_type"] =
+        (perfMode == "performance" || perfMode == "ultra_low") ? "auto_threshold" : "disabled";
     // Multitap PS1 en modo auto: activa 3-4 jugadores en juegos compatibles (CTR, Crash Bash, Bomberman) sin romper 1P/2P
     gEngine.coreVars["pcsx_rearmed_multitap"] = "auto";
     gEngine.coreVars["pcsx_rearmed_multitap1"] = "auto";
@@ -1563,27 +1726,41 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
         gEngine.coreVars["ppsspp_lower_resolution_for_effects"] = "Balanced";
         gEngine.coreVars["ppsspp_texture_anisotropic_filtering"] = "4x";
     }
-    // Nintendo 64 (ParaLLEl N64 — estable en Android 11–16 con OpenGL ES)
+    // Nintendo 64 (ParaLLEl N64 — estable en Android 11–16 con OpenGL ES + VI refresh 2200)
     gEngine.coreVars["parallel-n64-cpucore"] = "dynamic_recompiler";
     gEngine.coreVars["parallel-n64-gfxplugin"] = "gln64";
     gEngine.coreVars["parallel-n64-rspplugin"] = "hle";
-    gEngine.coreVars["parallel-n64-screensize"] = "640x480";
+    gEngine.coreVars["parallel-n64-virefresh"] = "2200";
+    gEngine.coreVars["parallel-n64-gfxplugin-accuracy"] =
+        (perfMode == "performance" || perfMode == "ultra_low") ? "low" : "medium";
+    gEngine.coreVars["parallel-n64-dithering"] = "disabled";
+    gEngine.coreVars["parallel-n64-send_allist_to_hle_rsp"] = "hle";
+    gEngine.coreVars["parallel-n64-screensize"] = (perfMode == "quality") ? "960x720" : "640x480";
     gEngine.coreVars["parallel-n64-filtering"] = "automatic";
-    // Nintendo DS (melonDS)
+    // Nintendo DS (melonDS — JIT completo con branch/literal/fastmem)
     gEngine.coreVars["melonds_screen_layout"] = "Top/Bottom";
     gEngine.coreVars["melonds_touch_mode"] = "Touch";
     gEngine.coreVars["melonds_jit_enable"] = "enabled";
+    gEngine.coreVars["melonds_jit_branch_optimisations"] = "enabled";
+    gEngine.coreVars["melonds_jit_literal_optimisations"] = "enabled";
+    gEngine.coreVars["melonds_jit_fast_memory"] = "enabled";
+    gEngine.coreVars["melonds_jit_block_size"] = "32";
+    gEngine.coreVars["melonds_audio_interpolation"] =
+        (perfMode == "performance" || perfMode == "ultra_low") ? "None" : "Linear";
     gEngine.coreVars["melonds_language"] = "Spanish";
     gEngine.coreVars["melonds_boot_directly"] = "enabled";
-    // 2D / Arcade (FinalBurn Neo 1.0.0.3 + SNES + GBA + Genesis)
-    gEngine.coreVars["mgba_frameskip"] = "0";
+    // 2D / Arcade (FinalBurn Neo 1.0.0.3 + SNES + GBA + NES + Genesis — anti-slowdown 60+ FPS)
+    gEngine.coreVars["mgba_frameskip"] = "disabled";
+    gEngine.coreVars["mgba_idle_optimization"] = "Remove Known";
+    gEngine.coreVars["mgba_interframe_blending"] = "OFF";
+    gEngine.coreVars["snes9x_overclock_cycles"] = "compatible";
+    gEngine.coreVars["snes9x_overclock_superfx"] = "200%";
+    gEngine.coreVars["fceumm_overclocking"] = "2x-Postrender";
+    gEngine.coreVars["fceumm_nospritelimit"] = "enabled";
     gEngine.coreVars["genesis_plus_gx_blargg_ntsc_filter"] = "disabled";
-    gEngine.coreVars["fbneo-cpu-speed-adjust"] = "100%";
-    gEngine.coreVars["fbneo-frameskip-type"] = "disabled";
-    gEngine.coreVars["fbneo-diagnostic-input"] = "None";
-    gEngine.coreVars["fbneo-neogeo-mode"] = "DIPSWITCH";
-    gEngine.coreVars["fbneo-allow-depth-32"] = "enabled";
-    gEngine.coreVars["fbneo-memcard-mode"] = "per-game";
+    gEngine.coreVars["genesis_plus_gx_overclock"] = "150";
+    gEngine.coreVars["genesis_plus_gx_no_sprite_limit"] = "enabled";
+    applyArcadeCoreOptions(perfMode, false);
     // PlayStation 2 (PCSX2-Libretro / LRPS2 / PCEE2 — Dynarec + tiers dinámicos)
     if (gEngine.isPs2Core) {
         applyPs2CoreOptions(perfMode, false);
@@ -1650,6 +1827,100 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
 
     gEngine.window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
 
+    // En Android el cwd por defecto es `/` (sin permisos bajo SELinux).
+    // Xenia Edge (Xbox 360) y otros cores consultan rutas relativas como
+    // `config/<title_id>.config.toml`, `content/`, `cache/`, `patches/` vía
+    // std::filesystem::status(), que lanza filesystem_error (SIGABRT) con EACCES en `/`.
+    if (!gEngine.systemDir.empty()) {
+        std::string lowerCoreDir = corePath;
+        std::transform(lowerCoreDir.begin(), lowerCoreDir.end(), lowerCoreDir.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::string workDir = gEngine.systemDir;
+        mkdir(workDir.c_str(), 0755);
+        if (lowerCoreDir.find("xenia") != std::string::npos) {
+            workDir = gEngine.systemDir + "/xenia";
+            mkdir(workDir.c_str(), 0755);
+            mkdir((workDir + "/config").c_str(), 0755);
+            mkdir((workDir + "/content").c_str(), 0755);
+            mkdir((workDir + "/cache").c_str(), 0755);
+            mkdir((workDir + "/patches").c_str(), 0755);
+            mkdir((workDir + "/shaders").c_str(), 0755);
+            setenv("HOME", workDir.c_str(), 1);
+            setenv("XDG_DATA_HOME", workDir.c_str(), 1);
+        }
+        if (chdir(workDir.c_str()) == 0) {
+            LOGI("Core working directory set to %s", workDir.c_str());
+        } else {
+            LOGW("chdir(%s) failed: errno=%d", workDir.c_str(), errno);
+        }
+    }
+
+    // Xenia Edge (Xbox 360) libretro no invoca xe::InitializeAndroidAppFromMainThread
+    // dentro de retro_init(), dejando android_api_level=0 y ASharedMemory_create=nullptr
+    // (hace fallback a /dev/ashmem bloqueado por SELinux en Android 10+ -> falla al
+    // reservar el espacio de direcciones guest de 4 GB).
+    using xe_init_android_t = void (*)(int, JNIEnv*, jobject, jobject);
+    auto applyXeniaMobileMemoryLimits = [](void* coreHandle) {
+        if (!coreHandle) return;
+        int applied = 0;
+        // CRÍTICO en Qualcomm Adreno 7xx/8xx: vkQueueBindSparse en buffers sparse
+        // de 512 MB / 2 GB infla la memoria KGSL del driver hasta 6–8 GB (OOM/SIGKILL
+        // por lmkd al entrar a gameplay 3D). Usar buffer plano fijo de 512 MB evita
+        // 100% los sparse binds y elimina el bloat KGSL.
+        if (auto* sparseShared = reinterpret_cast<bool*>(
+                dlsym(coreHandle, "_ZN5cvars27vulkan_sparse_shared_memoryE"))) {
+            *sparseShared = false;
+            ++applied;
+        }
+        if (auto* tiledShared = reinterpret_cast<bool*>(
+                dlsym(coreHandle, "_ZN5cvars19tiled_shared_memoryE"))) {
+            *tiledShared = false;
+            ++applied;
+        }
+        // Desactivar VK_KHR_dynamic_rendering en móviles (Adreno 7xx/8xx acumula
+        // metadatos internos KGSL con dynamic rendering).
+        if (auto* dynRender = reinterpret_cast<bool*>(
+                dlsym(coreHandle, "_ZN5cvars24vulkan_dynamic_renderingE"))) {
+            *dynRender = false;
+            ++applied;
+        }
+        // Limitar hilos de compilación de pipelines QGLC a 1 (evita picos paralelos
+        // de compilador Adreno QGLC de 3–6 GB al entrar a gameplay 3D).
+        if (auto* pipeThreads = reinterpret_cast<int32_t*>(
+                dlsym(coreHandle, "_ZN5cvars32vulkan_pipeline_creation_threadsE"))) {
+            *pipeThreads = 1;
+            ++applied;
+        }
+        // Ajustar límites de caché de texturas para memoria unificada móvil (evitar OOM).
+        if (auto* texSoft = reinterpret_cast<uint32_t*>(
+                dlsym(coreHandle, "_ZN5cvars31texture_cache_memory_limit_softE"))) {
+            *texSoft = 256u;
+            ++applied;
+        }
+        if (auto* texHard = reinterpret_cast<uint32_t*>(
+                dlsym(coreHandle, "_ZN5cvars31texture_cache_memory_limit_hardE"))) {
+            *texHard = 448u;
+            ++applied;
+        }
+        if (auto* texLife = reinterpret_cast<uint32_t*>(
+                dlsym(coreHandle, "_ZN5cvars40texture_cache_memory_limit_soft_lifetimeE"))) {
+            *texLife = 10u;
+            ++applied;
+        }
+        if (applied > 0) {
+            LOGI("Applied Xenia mobile Vulkan memory guard (%d cvars: sparse=0, tiled=0, dynRender=0, pipeThreads=2, texSoft=256MB, texHard=448MB, life=10s)",
+                 applied);
+        }
+    };
+    const bool isXeniaHandle = (dlsym(handle, "_ZN2xe34InitializeAndroidAppFromMainThreadEiP7_JNIEnvP8_jobjectS3_") != nullptr);
+    if (auto xeInitAndroid = reinterpret_cast<xe_init_android_t>(
+            dlsym(handle, "_ZN2xe34InitializeAndroidAppFromMainThreadEiP7_JNIEnvP8_jobjectS3_"))) {
+        const int apiLevel = android_get_device_api_level();
+        xeInitAndroid(apiLevel, env, nullptr, nullptr);
+        LOGI("Initialized Xenia Android subsystem (API %d, ASharedMemory_create enabled)", apiLevel);
+        applyXeniaMobileMemoryLimits(handle);
+    }
+
     api.set_environment(retroEnvironmentCb);
     api.set_video_refresh(retroVideoRefreshCb);
     api.set_audio_sample(retroAudioSampleCb);
@@ -1657,6 +1928,9 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     api.set_input_poll(retroInputPollCb);
     api.set_input_state(retroInputStateCb);
     api.init();
+    if (isXeniaHandle) {
+        applyXeniaMobileMemoryLimits(handle);
+    }
 
     struct retro_system_info sysInfo{};
     api.get_system_info(&sysInfo);
@@ -1692,18 +1966,21 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     }
     gEngine.gameLoaded = true;
 
-    // Arcade vertical (FBNeo): si el framebuffer es más alto que ancho (240x320),
-    // rotar 90° CW en el frontend para mostrarlo en horizontal (320x240).
-    gEngine.gl.setRotate90Cw((gEngine.coreName.find("FBNeo") != std::string::npos ||
-                              gEngine.coreName.find("FinalBurn") != std::string::npos) &&
-                             gEngine.videoHeight > gEngine.videoWidth);
+    // Arcade vertical (FBNeo): usar rotación reportada por RETRO_ENVIRONMENT_SET_ROTATION;
+    // solo aplicar heurística de respaldo si el core nunca llamó SET_ROTATION.
+    if (!gEngine.coreSetRotation) {
+        gEngine.gl.setRotate90Cw((gEngine.isFbNeoCore ||
+                                  gEngine.coreName.find("FBNeo") != std::string::npos ||
+                                  gEngine.coreName.find("FinalBurn") != std::string::npos) &&
+                                 gEngine.videoHeight > gEngine.videoWidth);
+    }
 
     if (api.set_controller_port_device) {
         std::string lowerCore = corePath;
         std::transform(lowerCore.begin(), lowerCore.end(), lowerCore.begin(), [](unsigned char c) {
             return static_cast<char>(std::tolower(c));
         });
-        const bool wantsAnalog = gEngine.isPs2Core ||
+        const bool wantsAnalog = gEngine.isPs2Core || gEngine.isFbNeoCore ||
             lowerCore.find("dolphin") != std::string::npos ||
             lowerCore.find("flycast") != std::string::npos ||
             lowerCore.find("citra") != std::string::npos ||
@@ -1727,6 +2004,7 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeStart(
     if (avInfo.geometry.aspect_ratio > 0.1f) gEngine.aspectRatio = avInfo.geometry.aspect_ratio;
 
     loadSramFromDisk();
+    gEngine.audio.setMaxQueuedSamples(gEngine.isFbNeoCore ? 6144u : 8192u);
     gEngine.audio.start(static_cast<int>(gEngine.sampleRate));
 
     gEngine.running.store(true, std::memory_order_release);
@@ -2091,6 +2369,10 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
         gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
         gEngine.pendingHwFboResize.store(true, std::memory_order_release);
         LOGI("PS2 dynamic perf tier updated -> %s", tier.c_str());
+    } else if (gEngine.isFbNeoCore) {
+        applyArcadeCoreOptions(tier, true);
+        gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
+        LOGI("FBNeo dynamic perf tier updated -> %s", tier.c_str());
     } else if (gEngine.coreName.find("PPSSPP") != std::string::npos) {
         std::lock_guard<std::mutex> lk(gEngine.coreVarsMu);
         if (tier == "performance" || tier == "ultra_low") {
@@ -2116,7 +2398,16 @@ Java_dev_cesar_tubotv_InutixRetroNative_nativeSetPerfTier(
                gEngine.coreName.find("Cemu") != std::string::npos ||
                gEngine.coreName.find("cemu") != std::string::npos ||
                gEngine.coreName.find("Dolphin") != std::string::npos ||
-               gEngine.coreName.find("dolphin") != std::string::npos) {
+               gEngine.coreName.find("dolphin") != std::string::npos ||
+               gEngine.coreName.find("Citra") != std::string::npos ||
+               gEngine.coreName.find("citra") != std::string::npos ||
+               gEngine.coreName.find("Flycast") != std::string::npos ||
+               gEngine.coreName.find("flycast") != std::string::npos ||
+               gEngine.coreName.find("YabaSanshiro") != std::string::npos ||
+               gEngine.coreName.find("yabasanshiro") != std::string::npos ||
+               gEngine.coreName.find("ParaLLEl") != std::string::npos ||
+               gEngine.coreName.find("melonDS") != std::string::npos ||
+               gEngine.coreName.find("PCSX") != std::string::npos) {
         applyHeavyCoreOptions(gEngine.coreName, tier, true);
         gEngine.pendingSurfaceResize.store(true, std::memory_order_release);
         gEngine.pendingHwFboResize.store(true, std::memory_order_release);

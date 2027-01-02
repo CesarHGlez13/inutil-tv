@@ -44,3 +44,35 @@ target_link_libraries(
     ${z-lib}
     dl
 )
+
+# Shim mínimo SDL3 (17 símbolos @SDL3_0.0.0 + bridge ANativeWindow/SDL_main)
+# para ejecutar libhakuxcore.so (Xbox clásico) embebido en proceso :xbox.
+add_library(
+    SDL3
+    SHARED
+    inutix_sdl3_shim.cpp
+)
+
+target_compile_options(
+    SDL3
+    PRIVATE
+    -O3
+    -DNDEBUG
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+target_link_options(
+    SDL3
+    PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/inutix_sdl3_shim.map"
+)
+
+target_link_libraries(
+    SDL3
+    PRIVATE
+    ${log-lib}
+    ${android-lib}
+    dl
+)

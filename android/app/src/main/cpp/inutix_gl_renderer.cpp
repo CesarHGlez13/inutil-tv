@@ -25,9 +25,19 @@ precision mediump float;
 varying vec2 vUv;
 uniform sampler2D uTex;
 uniform float uCrt;
+uniform float uSharpPixel;
 uniform vec2 uTexSize;
+uniform vec2 uScale;
 void main() {
-    vec4 c = texture2D(uTex, vUv);
+    vec2 uv = vUv;
+    if (uSharpPixel > 0.5) {
+        vec2 t = vUv * uTexSize - 0.5;
+        vec2 fl = floor(t);
+        vec2 fr = fract(t);
+        vec2 frSharp = clamp((fr - 0.5) * uScale + 0.5, 0.0, 1.0);
+        uv = (fl + 0.5 + frSharp) / uTexSize;
+    }
+    vec4 c = texture2D(uTex, uv);
     if (uCrt > 0.5) {
         float scan = sin(vUv.y * uTexSize.y * 3.14159265) * 0.5 + 0.5;
         float shade = mix(0.84, 1.04, scan);
@@ -155,10 +165,16 @@ bool GlRenderer::init(ANativeWindow* window, bool requestGles3) {
 
     glGenTextures(1, &swTex_);
     glBindTexture(GL_TEXTURE_2D, swTex_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    // GL_LINEAR + shader Sharp-Bilinear: píxeles nítidos sin shimmer ni letras borrosas
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glGenBuffers(1, &quadVbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+    glBufferData(GL_ARRAY_BUFFER, 16 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     ready_ = true;
     surfaceLost_ = false;
@@ -245,7 +261,20 @@ bool GlRenderer::buildShaders() {
     locTex_ = glGetUniformLocation(program_, "uTex");
     locCrt_ = glGetUniformLocation(program_, "uCrt");
     locTexSize_ = glGetUniformLocation(program_, "uTexSize");
+    locSharpPixel_ = glGetUniformLocation(program_, "uSharpPixel");
+    locScale_ = glGetUniformLocation(program_, "uScale");
     return true;
+}
+
+void GlRenderer::refreshSurfaceSize() {
+    if (!ready_ || display_ == EGL_NO_DISPLAY || surface_ == EGL_NO_SURFACE) return;
+    EGLint qW = 0, qH = 0;
+    if (eglQuerySurface(display_, surface_, EGL_WIDTH, &qW) &&
+        eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH) &&
+        qW > 16 && qH > 16) {
+        surfaceW_ = static_cast<unsigned>(qW);
+        surfaceH_ = static_cast<unsigned>(qH);
+    }
 }
 
 bool GlRenderer::ensureHwFramebuffer(unsigned width, unsigned height, bool depth, bool stencil) {
@@ -304,19 +333,13 @@ void GlRenderer::drawTexture(GLuint tex,
                              float vMax,
                              bool flipY,
                              float aspectRatio,
-                             bool rotate90Cw) {
+                             unsigned rotation,
+                             bool sharpPixel) {
     if (!ready_ || !program_ || tex == 0 || texW == 0 || texH == 0) return;
 
-    // Re-consultar siempre la superficie EGL: si setDefaultBufferSize cambió en vivo
-    // (ej. gobernador FPS / cambio de tier PS2), el viewport debe seguir al tamaño real.
-    {
-        EGLint qW = 0, qH = 0;
-        if (eglQuerySurface(display_, surface_, EGL_WIDTH, &qW) &&
-            eglQuerySurface(display_, surface_, EGL_HEIGHT, &qH) &&
-            qW > 16 && qH > 16) {
-            surfaceW_ = static_cast<unsigned>(qW);
-            surfaceH_ = static_cast<unsigned>(qH);
-        } else if (surfaceW_ == 0 || surfaceH_ == 0) {
+    if (surfaceW_ == 0 || surfaceH_ == 0) {
+        refreshSurfaceSize();
+        if (surfaceW_ == 0 || surfaceH_ == 0) {
             surfaceW_ = 960;
             surfaceH_ = 720;
         }
@@ -331,44 +354,55 @@ void GlRenderer::drawTexture(GLuint tex,
     glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-    // ── ROTACIÓN 90° CW (arcade vertical -> horizontal) ──────────────────────────────────
-    // RetroArch/GGPOZ: FBNeo entrega el framebuffer 240x320 (alto). El frontend lo rota
-    // 90° en sentido horario para mostrarlo en horizontal (320x240). Sin rotación, el
-    // juego se ve de lado. La rotación se aplica en el quad de vértices/UV (0 costo GPU).
-    // Mapeo CW: (x,y) -> (h-1-y, x); en UV: u' = 1 - v, v' = u.
-    const bool rot = rotate90Cw || rotate90Cw_;
-    const unsigned dispW = rot ? texH : texW;
-    const unsigned dispH = rot ? texW : texH;
-
-    // ── ASPECT-RATIO FIT (letterbox/pillarbox): delega proporción exacta a Flutter ─────────
-    // Tras rotar 90°, el aspect_ratio reportado (vertical, <1) se invierte.
-    // Llenamos el SurfaceTexture completo (0,0,surfaceW_,surfaceH_) sin doble letterbox
-    // para que Flutter controle limpiamente Completa (edge-to-edge), 16:9 u Original.
-    (void)dispW;
-    (void)dispH;
+    const unsigned rot = rotation & 3u;
+    const bool swappedAxes = (rot == 1u || rot == 3u);
     (void)aspectRatio;
+
+    // El quad cubre 100% del SurfaceTexture en opaco (alpha=1.0, blend OFF): omitir glClear
+    // evita un pase completo de limpieza TBDR en GPUs Adreno/Mali cada fotograma.
     glViewport(0, 0, static_cast<GLsizei>(surfaceW_), static_cast<GLsizei>(surfaceH_));
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
 
     glUseProgram(program_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glUniform1i(locTex_, 0);
     glUniform1f(locCrt_, crtFilter_ ? 1.0f : 0.0f);
+    glUniform1f(locSharpPixel_, sharpPixel ? 1.0f : 0.0f);
     glUniform2f(locTexSize_, static_cast<float>(texW), static_cast<float>(texH));
+    if (locScale_ >= 0) {
+        const float sx = swappedAxes
+            ? std::max(1.0f, static_cast<float>(surfaceH_) / static_cast<float>(texW))
+            : std::max(1.0f, static_cast<float>(surfaceW_) / static_cast<float>(texW));
+        const float sy = swappedAxes
+            ? std::max(1.0f, static_cast<float>(surfaceW_) / static_cast<float>(texH))
+            : std::max(1.0f, static_cast<float>(surfaceH_) / static_cast<float>(texH));
+        glUniform2f(locScale_, sx, sy);
+    }
 
     const float vTop = flipY ? vMax : 0.0f;
     const float vBot = flipY ? 0.0f : vMax;
     float verts[16];
-    if (rot) {
-        // CW 90°: esquina inferior izquierda de la pantalla muestra la esquina superior
-        // izquierda de la textura original (u=0, v=vTop).
-        verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = 0.0f;    verts[3] = vTop;
-        verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = 0.0f;    verts[7] = vBot;
-        verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = uMax;   verts[11] = vTop;
-        verts[12] = 1.0f; verts[13] =  1.0f; verts[14] = uMax;  verts[15] = vBot;
+    if (rot == 1u) {
+        // 90° CCW (arcade vertical estándar FBNeo):
+        // BL -> (0, vTop), BR -> (0, vBot), TL -> (uMax, vTop), TR -> (uMax, vBot)
+        verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = 0.0f;   verts[3] = vTop;
+        verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = 0.0f;   verts[7] = vBot;
+        verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = uMax;  verts[11] = vTop;
+        verts[12] = 1.0f; verts[13] =  1.0f; verts[14] = uMax; verts[15] = vBot;
+    } else if (rot == 2u) {
+        // 180°
+        verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = uMax;   verts[3] = vTop;
+        verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = 0.0f;   verts[7] = vTop;
+        verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = uMax;  verts[11] = vBot;
+        verts[12] = 1.0f; verts[13] =  1.0f; verts[14] = 0.0f; verts[15] = vBot;
+    } else if (rot == 3u) {
+        // 270° CCW (90° CW)
+        verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = uMax;   verts[3] = vBot;
+        verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = uMax;   verts[7] = vTop;
+        verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = 0.0f;  verts[11] = vBot;
+        verts[12] = 1.0f; verts[13] =  1.0f; verts[14] = 0.0f; verts[15] = vTop;
     } else {
+        // 0° (normal)
         verts[0] = -1.0f; verts[1] = -1.0f; verts[2] = 0.0f;   verts[3] = vBot;
         verts[4] =  1.0f; verts[5] = -1.0f; verts[6] = uMax;   verts[7] = vBot;
         verts[8] = -1.0f; verts[9] =  1.0f; verts[10] = 0.0f;  verts[11] = vTop;
@@ -378,15 +412,30 @@ void GlRenderer::drawTexture(GLuint tex,
     if (isGles3_) {
         glBindVertexArray(0);
     }
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-    glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
-    glEnableVertexAttribArray(static_cast<GLuint>(locUv_));
-    glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts);
-    glVertexAttribPointer(static_cast<GLuint>(locUv_), 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts + 2);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glDisableVertexAttribArray(static_cast<GLuint>(locPos_));
-    glDisableVertexAttribArray(static_cast<GLuint>(locUv_));
+    if (quadVbo_ != 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, quadVbo_);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+        glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
+        glEnableVertexAttribArray(static_cast<GLuint>(locUv_));
+        glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE,
+                              4 * sizeof(float), reinterpret_cast<const void*>(0));
+        glVertexAttribPointer(static_cast<GLuint>(locUv_), 2, GL_FLOAT, GL_FALSE,
+                              4 * sizeof(float), reinterpret_cast<const void*>(2 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisableVertexAttribArray(static_cast<GLuint>(locPos_));
+        glDisableVertexAttribArray(static_cast<GLuint>(locUv_));
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    } else {
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
+        glEnableVertexAttribArray(static_cast<GLuint>(locUv_));
+        glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts);
+        glVertexAttribPointer(static_cast<GLuint>(locUv_), 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts + 2);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisableVertexAttribArray(static_cast<GLuint>(locPos_));
+        glDisableVertexAttribArray(static_cast<GLuint>(locUv_));
+    }
 
     if (!eglSwapBuffers(display_, surface_)) {
         EGLint err = eglGetError();
@@ -403,7 +452,7 @@ void GlRenderer::presentHwFrame(unsigned width, unsigned height, bool bottomLeft
     const unsigned h = height > 0 ? height : hwH_;
     const float uMax = std::clamp(static_cast<float>(w) / static_cast<float>(hwW_), 0.01f, 1.0f);
     const float vMax = std::clamp(static_cast<float>(h) / static_cast<float>(hwH_), 0.01f, 1.0f);
-    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin);
+    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin, 0.0f, 0u, /*sharpPixel=*/false);
 }
 
 void GlRenderer::presentHwFrameAspect(unsigned width, unsigned height, bool bottomLeftOrigin,
@@ -413,7 +462,7 @@ void GlRenderer::presentHwFrameAspect(unsigned width, unsigned height, bool bott
     const unsigned h = height > 0 ? height : hwH_;
     const float uMax = std::clamp(static_cast<float>(w) / static_cast<float>(hwW_), 0.01f, 1.0f);
     const float vMax = std::clamp(static_cast<float>(h) / static_cast<float>(hwH_), 0.01f, 1.0f);
-    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin, aspectRatio, rotate90Cw_);
+    drawTexture(hwColorTex_, w, h, uMax, vMax, /*flipY=*/bottomLeftOrigin, aspectRatio, rotation_, /*sharpPixel=*/false);
 }
 
 void GlRenderer::presentSoftwareFrame(const void* data,
@@ -432,46 +481,61 @@ void GlRenderer::presentSoftwareFrameAspect(const void* data,
                                             float aspectRatio) {
     if (!ready_ || !data || width == 0 || height == 0) return;
 
-    rgbaBuf_.resize(static_cast<size_t>(width) * height);
+    const void* uploadPtr = nullptr;
+    GLenum glFmt = GL_RGBA;
+    GLenum glType = GL_UNSIGNED_BYTE;
+    GLint unpackAlign = 4;
+
     if (fmt == RETRO_PIXEL_FORMAT_RGB565) {
-        for (unsigned y = 0; y < height; ++y) {
-            const auto* src = reinterpret_cast<const uint16_t*>(
-                static_cast<const uint8_t*>(data) + y * pitch);
-            uint32_t* dst = rgbaBuf_.data() + y * width;
-            for (unsigned x = 0; x < width; ++x) {
-                uint16_t p = src[x];
-                uint32_t r = ((p >> 11) & 0x1F) * 255 / 31;
-                uint32_t g = ((p >> 5) & 0x3F) * 255 / 63;
-                uint32_t b = (p & 0x1F) * 255 / 31;
-                dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+        // Camino nativo GPU RGB565: 0 divisiones CPU y 50% menos ancho de banda RAM->GPU.
+        glFmt = GL_RGB;
+        glType = GL_UNSIGNED_SHORT_5_6_5;
+        unpackAlign = 2;
+        const size_t rowBytes = static_cast<size_t>(width) * 2u;
+        if (pitch == rowBytes) {
+            uploadPtr = data;
+        } else {
+            rgb565Buf_.resize(static_cast<size_t>(width) * height);
+            const auto* srcBase = static_cast<const uint8_t*>(data);
+            auto* dstBase = reinterpret_cast<uint8_t*>(rgb565Buf_.data());
+            for (unsigned y = 0; y < height; ++y) {
+                std::memcpy(dstBase + y * rowBytes, srcBase + y * pitch, rowBytes);
             }
+            uploadPtr = rgb565Buf_.data();
         }
     } else if (fmt == RETRO_PIXEL_FORMAT_XRGB8888) {
+        rgbaBuf_.resize(static_cast<size_t>(width) * height);
         for (unsigned y = 0; y < height; ++y) {
             const auto* src = reinterpret_cast<const uint32_t*>(
                 static_cast<const uint8_t*>(data) + y * pitch);
             uint32_t* dst = rgbaBuf_.data() + y * width;
             for (unsigned x = 0; x < width; ++x) {
-                uint32_t p = src[x];
-                uint32_t r = (p >> 16) & 0xFF;
-                uint32_t g = (p >> 8) & 0xFF;
-                uint32_t b = p & 0xFF;
-                dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+                const uint32_t p = src[x];
+                dst[x] = 0xFF000000u |
+                         ((p & 0x000000FFu) << 16) |
+                         (p & 0x0000FF00u) |
+                         ((p & 0x00FF0000u) >> 16);
             }
         }
+        uploadPtr = rgbaBuf_.data();
     } else {
+        rgbaBuf_.resize(static_cast<size_t>(width) * height);
         for (unsigned y = 0; y < height; ++y) {
             const auto* src = reinterpret_cast<const uint16_t*>(
                 static_cast<const uint8_t*>(data) + y * pitch);
             uint32_t* dst = rgbaBuf_.data() + y * width;
             for (unsigned x = 0; x < width; ++x) {
-                uint16_t p = src[x];
-                uint32_t r = ((p >> 10) & 0x1F) * 255 / 31;
-                uint32_t g = ((p >> 5) & 0x1F) * 255 / 31;
-                uint32_t b = (p & 0x1F) * 255 / 31;
+                const uint16_t p = src[x];
+                const uint32_t r5 = (p >> 10) & 0x1Fu;
+                const uint32_t g5 = (p >> 5) & 0x1Fu;
+                const uint32_t b5 = p & 0x1Fu;
+                const uint32_t r = (r5 << 3) | (r5 >> 2);
+                const uint32_t g = (g5 << 3) | (g5 >> 2);
+                const uint32_t b = (b5 << 3) | (b5 >> 2);
                 dst[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
             }
         }
+        uploadPtr = rgbaBuf_.data();
     }
 
     if (isGles3_) {
@@ -479,17 +543,19 @@ void GlRenderer::presentSoftwareFrameAspect(const void* data,
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     }
     glBindTexture(GL_TEXTURE_2D, swTex_);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    if (swW_ != width || swH_ != height) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(width),
-                     static_cast<GLsizei>(height), 0, GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuf_.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, unpackAlign);
+    if (swW_ != width || swH_ != height || swGlFmt_ != glFmt || swGlType_ != glType) {
+        glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(glFmt), static_cast<GLsizei>(width),
+                     static_cast<GLsizei>(height), 0, glFmt, glType, uploadPtr);
         swW_ = width;
         swH_ = height;
+        swGlFmt_ = glFmt;
+        swGlType_ = glType;
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width),
-                        static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE, rgbaBuf_.data());
+                        static_cast<GLsizei>(height), glFmt, glType, uploadPtr);
     }
-    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false, aspectRatio, rotate90Cw_);
+    drawTexture(swTex_, width, height, 1.0f, 1.0f, /*flipY=*/false, aspectRatio, rotation_, /*sharpPixel=*/true);
 }
 
 void GlRenderer::destroy() {
@@ -500,6 +566,7 @@ void GlRenderer::destroy() {
         if (hwColorTex_) { glDeleteTextures(1, &hwColorTex_); hwColorTex_ = 0; }
         if (hwFbo_) { glDeleteFramebuffers(1, &hwFbo_); hwFbo_ = 0; }
         if (swTex_) { glDeleteTextures(1, &swTex_); swTex_ = 0; }
+        if (quadVbo_) { glDeleteBuffers(1, &quadVbo_); quadVbo_ = 0; }
         if (program_) { glDeleteProgram(program_); program_ = 0; }
         eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     }
@@ -514,6 +581,7 @@ void GlRenderer::destroy() {
     config_ = nullptr;
     window_ = nullptr;
     swW_ = swH_ = hwW_ = hwH_ = surfaceW_ = surfaceH_ = 0;
+    swGlFmt_ = swGlType_ = 0;
 }
 
 } // namespace inutix

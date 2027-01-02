@@ -548,14 +548,18 @@ class ArcadeTouchGamepad extends StatefulWidget {
 
   /// Nombre humano legible para la barra flotante del Editor Visual.
   static String displayNameForElement(String id, {String consoleId = ''}) {
+    final isXbox = consoleId == 'xbox' || consoleId == 'xbox360';
     if (id == 'dpad') return 'Cruceta (D-Pad)';
     if (id == 'stick') {
-      return consoleId == 'ps2' ? 'Stick Izquierdo (Mov.)' : 'Stick Analógico';
+      return (consoleId == 'ps2' || isXbox || consoleId == 'switch')
+          ? 'Stick Izquierdo (Mov.)'
+          : 'Stick Analógico';
     }
     if (id == 'stick_r') return 'Stick Derecho (Cámara)';
     if (id == 'SELECT') {
       if (consoleId == 'arcade') return 'Ficha';
       if (consoleId == 'md') return 'Mode';
+      if (isXbox) return 'Back';
       return 'Select';
     }
     if (id == 'START') return 'Start';
@@ -564,6 +568,12 @@ class ArcadeTouchGamepad extends StatefulWidget {
     if (id == 'MACRO') return 'Combo';
     if (id == 'L' || id == 'L1' || id == 'L2' || id == 'Z' || id == 'R' ||
         id == 'R1' || id == 'R2') {
+      if (isXbox) {
+        if (id == 'L1') return 'Gatillo LB';
+        if (id == 'L2') return 'Gatillo LT';
+        if (id == 'R1') return 'Gatillo RB';
+        if (id == 'R2') return 'Gatillo RT';
+      }
       return 'Gatillo $id';
     }
     if (id.startsWith('face_')) {
@@ -759,6 +769,7 @@ class ArcadeTouchGamepad extends StatefulWidget {
       case 'nds':
       case '3ds':
       case 'wiiu':
+      case 'switch':
         return const [
           ArcadeFaceButtonDef(
             label: 'X',
@@ -901,7 +912,8 @@ class ArcadeTouchGamepad extends StatefulWidget {
       consoleId == 'saturn' ||
       consoleId == 'xbox' ||
       consoleId == 'xbox360' ||
-      consoleId == 'wiiu';
+      consoleId == 'wiiu' ||
+      consoleId == 'switch';
 
   static bool hasDualTriggers(String consoleId) =>
       consoleId == 'ps1' ||
@@ -911,7 +923,8 @@ class ArcadeTouchGamepad extends StatefulWidget {
       consoleId == '3ds' ||
       consoleId == 'xbox' ||
       consoleId == 'xbox360' ||
-      consoleId == 'wiiu';
+      consoleId == 'wiiu' ||
+      consoleId == 'switch';
 
   static bool hasZTrigger(String consoleId) => consoleId == 'n64';
 
@@ -1085,6 +1098,9 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
   String _selectLabel() {
     if (widget.consoleId == 'arcade') return 'FICHA';
     if (widget.consoleId == 'md') return 'MODE';
+    if (widget.consoleId == 'xbox' || widget.consoleId == 'xbox360') {
+      return 'BACK';
+    }
     return 'SELECT';
   }
 
@@ -1099,9 +1115,13 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
       widget.consoleId,
       arcadeLayout: _cfg.arcadeLayout,
     );
+    final isXbox =
+        widget.consoleId == 'xbox' || widget.consoleId == 'xbox360';
     return base.map((b) {
       int idx = _cfg.touchButtonRemap[b.label] ?? b.inputIndex;
-      if (!_cfg.touchButtonRemap.containsKey(b.label) && _cfg.swapAB) {
+      if (!_cfg.touchButtonRemap.containsKey(b.label) &&
+          _cfg.swapAB &&
+          !isXbox) {
         if (idx == 8) {
           idx = 0;
         } else if (idx == 0) {
@@ -1195,11 +1215,12 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
 
     final items = <_PlacedControl>[];
 
-    // ── 1. D-Pad y/o Stick Analógico (+ Stick Derecho cámara en PS2/Xbox/Wii U) ──
+    // ── 1. D-Pad y/o Stick Analógico (+ Stick Derecho cámara en PS2/Xbox/Wii U/Switch) ──
     final bool hasDualSticks = widget.consoleId == 'ps2' ||
         widget.consoleId == 'xbox' ||
         widget.consoleId == 'xbox360' ||
-        widget.consoleId == 'wiiu';
+        widget.consoleId == 'wiiu' ||
+        widget.consoleId == 'switch';
     final bool dualPad = cfg.showBothDpadAndStick;
     final rawPad = (land
             ? math.min(W * 0.28, H * 0.50)
@@ -1282,10 +1303,10 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
           .toDouble();
       final rSz = Size(rStickSize, rStickSize);
       final defRX = land
-          ? (leftHanded ? W * 0.34 : W * 0.66)
+          ? (leftHanded ? W * 0.31 : W * 0.69)
           : (leftHanded ? W * 0.28 : W * 0.72);
       final defRY = land
-          ? (H - margin - 42 - rStickSize / 2)
+          ? (H - margin - 38 - rStickSize / 2)
           : (H - 42 - rStickSize / 2);
       items.add(_PlacedControl(
         id: 'stick_r',
@@ -1403,20 +1424,24 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
         ));
       }
 
-      final lLabel = hasDualLR ? 'L1' : 'L';
-      final rLabel = hasDualLR ? 'R1' : 'R';
+      final isXboxStyle =
+          widget.consoleId == 'xbox' || widget.consoleId == 'xbox360';
+      final lId = hasDualLR ? 'L1' : 'L';
+      final rId = hasDualLR ? 'R1' : 'R';
+      final lLabel = isXboxStyle ? 'LB' : lId;
+      final rLabel = isXboxStyle ? 'RB' : rId;
       final lX = leftHanded ? W - margin - baseTrW / 2 : margin + baseTrW / 2;
       final rX = leftHanded ? margin + baseTrW / 2 : W - margin - baseTrW / 2;
 
       addTrigger(
-        id: lLabel,
+        id: lId,
         label: lLabel,
         idx: _resolveShoulderIndex('L1', 10),
         tint: widget.accent,
         defCenter: Offset(lX, topY),
       );
       addTrigger(
-        id: rLabel,
+        id: rId,
         label: rLabel,
         idx: _resolveShoulderIndex('R1', 11),
         tint: widget.accent,
@@ -1433,14 +1458,14 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
         final secY = land ? (topY + baseTrH + 10) : topY;
         addTrigger(
           id: 'L2',
-          label: 'L2',
+          label: isXboxStyle ? 'LT' : 'L2',
           idx: _resolveShoulderIndex('L2', 12),
           tint: const Color(0xFF38BDF8),
           defCenter: Offset(l2X, secY),
         );
         addTrigger(
           id: 'R2',
-          label: 'R2',
+          label: isXboxStyle ? 'RT' : 'R2',
           idx: _resolveShoulderIndex('R2', 13),
           tint: const Color(0xFF38BDF8),
           defCenter: Offset(r2X, secY),
@@ -1619,7 +1644,8 @@ class _ArcadeTouchGamepadState extends State<ArcadeTouchGamepad> {
               : ((widget.consoleId == 'ps2' ||
                       widget.consoleId == 'xbox' ||
                       widget.consoleId == 'xbox360' ||
-                      widget.consoleId == 'wiiu')
+                      widget.consoleId == 'wiiu' ||
+                      widget.consoleId == 'switch')
                   ? 'L'
                   : null),
           accent: item.tint,
@@ -2370,7 +2396,8 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
         widget.consoleId == '3ds' ||
         widget.consoleId == 'xbox' ||
         widget.consoleId == 'xbox360' ||
-        widget.consoleId == 'wiiu';
+        widget.consoleId == 'wiiu' ||
+        widget.consoleId == 'switch';
     if ((isAnalogConsole || widget.isRightStick) && widget.useAnalog) {
       // Zona muerta suave para no comerse movimientos finos de caminata o cámara.
       final dead = dist < (dz * 0.55);
@@ -2440,9 +2467,28 @@ class _DirectionalPadProState extends State<_DirectionalPadPro> {
     }
   }
 
-  void _releaseAll() {
+  @override
+  void didUpdateWidget(covariant _DirectionalPadPro oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.useAnalog != widget.useAnalog ||
+        oldWidget.interactive != widget.interactive) {
+      _releaseAll(notifyUi: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _releaseAll(notifyUi: false);
+    super.dispose();
+  }
+
+  void _releaseAll({bool notifyUi = true}) {
     _activePointer = null;
-    setState(() => _thumbNorm = Offset.zero);
+    if (notifyUi && mounted) {
+      setState(() => _thumbNorm = Offset.zero);
+    } else {
+      _thumbNorm = Offset.zero;
+    }
     final batch = <List<int>>[];
     if (_up) {
       _up = false;
