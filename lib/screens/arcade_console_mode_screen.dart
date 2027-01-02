@@ -16,6 +16,7 @@ import '../widgets/arcade/arcade_mod_download_pill.dart';
 import '../widgets/arcade_detail_modal.dart';
 import '../widgets/arcade_poster_card.dart';
 import '../widgets/fast_artwork.dart';
+import 'arcade_homebrew_screen.dart';
 
 enum _ConsoleGameFilter { all, spanish, multiplayer, offline }
 
@@ -786,6 +787,63 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
       ),
     ];
 
+    final homebrewBtn = isNarrow
+        ? IconButton(
+            key: const ValueKey('console-mode-homebrew-btn'),
+            tooltip: 'Homebrew Legal',
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              unawaited(
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ArcadeHomebrewScreen(),
+                  ),
+                ),
+              );
+            },
+            style: IconButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+              foregroundColor: const Color(0xFF6EE7B7),
+              minimumSize: const Size(32, 32),
+              padding: EdgeInsets.zero,
+              side: BorderSide(
+                color: const Color(0xFF10B981).withValues(alpha: 0.45),
+              ),
+            ),
+            icon: const Icon(Icons.code_rounded, size: 16),
+          )
+        : TextButton.icon(
+            key: const ValueKey('console-mode-homebrew-btn'),
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              unawaited(
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ArcadeHomebrewScreen(),
+                  ),
+                ),
+              );
+            },
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF6EE7B7),
+              backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+              side: BorderSide(
+                color: const Color(0xFF10B981).withValues(alpha: 0.45),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: const Size(0, 30),
+              visualDensity: VisualDensity.compact,
+            ),
+            icon: const Icon(Icons.code_rounded, size: 14),
+            label: const Text(
+              'Homebrew Legal',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          );
+
     final modsBtn = showModsBtn
         ? TextButton.icon(
             key: const ValueKey('console-mode-gta-mods-top'),
@@ -951,6 +1009,8 @@ class _ArcadeConsoleModeScreenState extends State<ArcadeConsoleModeScreen> {
                   ],
                 ),
               ),
+              const SizedBox(width: 6),
+              homebrewBtn,
               if (modsBtn != null) ...[
                 const SizedBox(width: 6),
                 modsBtn,

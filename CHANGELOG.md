@@ -1,3 +1,8 @@
+## 3.3.121
+
+- Nueva sección aparte **Homebrew Legal** (100% legal, sin login, sin Archive.org): 16 ítems verificados HTTP 200/206 de Open Shop Channel (Wii), ForTheUsers (Switch/Wii U) y GitHub Releases (Xbox/Xbox 360), más RetroArch 1.22.2 directo de Libretro Buildbot para PS2/Wii/Wii U/Switch.
+- Entradas desde Arcade y Modo Consola (pantalla `ArcadeHomebrewScreen` con buscador, filtros por consola y descarga/juego).
+
 ## 3.3.120
 
 - Presentador nativo Vulkan (`RETRO_HW_CONTEXT_VULKAN`) en C++ para habilitar **Xbox Clásico** (`xemu` + BIOS/HDD incluidos), **Xbox 360** (`xenia_edge`) y **Nintendo Wii U** (`Cemu`) en teléfonos Android compatibles con Vulkan, más puente directo a emulador externo para **Nintendo Switch** (Eden/Citron/Sudachi/Yuzu/Kenji-NX). TV Box se mantiene estricto en retro/GLES.
